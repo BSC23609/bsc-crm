@@ -93,7 +93,8 @@ export default route(async (req, res) => {
     const rows = await sql`SELECT l.*, l.est_mt::float AS est_mt, k.ref AS kyc_ref, k.status AS kyc_status,
         (SELECT MAX(created_at) FROM crm_activities a WHERE a.lead_id = l.id) AS last_activity
       FROM crm_leads l LEFT JOIN crm_kyc k ON k.id = l.kyc_id ORDER BY l.updated_at DESC`;
-    return send(res, 200, { rows, stages: STAGES, sources: cfg.leadSources, products: cfg.products, lostReasons: cfg.lostReasons });
+    const sources = [...new Set([...cfg.leadSources, 'WhatsApp', 'WhatsApp ad', ...rows.map(r => r.source).filter(Boolean)])];
+    return send(res, 200, { rows, stages: STAGES, sources, products: cfg.products, lostReasons: cfg.lostReasons });
   }
   if (b.action === 'staff') {   // people to assign work to
     const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role FROM crm_users WHERE active AND role <> 'viewer' ORDER BY name, email`;

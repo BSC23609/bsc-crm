@@ -1,4 +1,7 @@
+import crypto from 'node:crypto';
 import { route, send, readBody, getSql, needUser, hashPassword, audit, loadConfig, DEFAULT_CFG, emailOk, clean, commonPassword, phoneDigits } from './_lib.js';
+import { TEMPLATES, tplName, tplReset, watiPing, whatsappReady, appUrl } from './_notify.js';
+import { handleWati } from './_leads.js';
 
 const ROLES = ['admin', 'sales', 'viewer'];
 
@@ -98,6 +101,50 @@ export default route(async (req, res) => {
     await audit(me.email, 'settings', {});
     return send(res, 200, { ok: true, config: next });
   }
+  /* ---------------- Admin → WATI ---------------- */
+  if (b.action === 'wati_get') {
+    const cfg = await loadConfig();
+    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, designation, mobile FROM crm_users WHERE active AND role <> 'viewer' ORDER BY name`;
+    const templates = [];
+    for (const [k, [envKey, def, label, params]] of Object.entries(TEMPLATES))
+      templates.push({ key: k, label, params, def, env: process.env[envKey] ? envKey : null, override: cfg.watiTemplates[k] || '', used: await tplName(k) });
+    const events = await sql`SELECT id, channel, received_at, phone, name, text, result, lead_id FROM crm_lead_events WHERE channel LIKE 'wati%' ORDER BY id DESC LIMIT 60`;
+    const [st] = await sql`SELECT COUNT(*) FILTER (WHERE result LIKE 'new lead%')::int AS leads, COUNT(*)::int AS events, MAX(received_at) AS last
+      FROM crm_lead_events WHERE channel = 'wati' AND received_at > now() - interval '30 days'`;
+    return send(res, 200, { wati: cfg.wati, templates, staff, events, stats: st, ready: whatsappReady(), baseSet: !!process.env.WATI_BASE_URL, tokenSet: !!process.env.WATI_TOKEN,
+      hookUrl: `${appUrl()}/hook/wati?t=${cfg.hookToken}` });
+  }
+  if (b.action === 'wati_save') {
+    const cur = await loadConfig(), w = b.wati || {};
+    const staffKeys = (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active`).map(r => r.k);
+    const wati = {
+      capture: !!w.capture, skipCustomers: w.skipCustomers !== false, skipStaff: w.skipStaff !== false, notifyOwner: !!w.notifyOwner, followUp: w.followUp !== false,
+      assign: ['none', 'fixed', 'round'].includes(w.assign) ? w.assign : 'none',
+      owners: (Array.isArray(w.owners) ? w.owners : []).map(x => clean(x, 120)).filter(x => staffKeys.includes(x)).slice(0, 30),
+      ignoreWords: (Array.isArray(w.ignoreWords) ? w.ignoreWords : []).map(x => clean(x, 40).toLowerCase()).filter(Boolean).slice(0, 40)
+    };
+    if (wati.assign !== 'none' && !wati.owners.length) return send(res, 400, { error: 'Pick at least one salesperson for lead assignment' });
+    const watiTemplates = {};
+    for (const k of Object.keys(TEMPLATES)) { const v = clean((b.templates || {})[k], 80); if (v && !/^[a-z0-9_]+$/.test(v)) return send(res, 400, { error: `Template name "${v}" can only have lower-case letters, numbers and _` }); if (v) watiTemplates[k] = v; }
+    await sql`UPDATE crm_config SET data = ${JSON.stringify({ ...cur, wati, watiTemplates })}::jsonb, updated_at = now(), updated_by = ${me.email} WHERE id = 1`;
+    tplReset();
+    await audit(me.email, 'wati_settings', { capture: wati.capture, assign: wati.assign });
+    return send(res, 200, { ok: true });
+  }
+  if (b.action === 'wati_token_new') {
+    await sql`UPDATE crm_config SET data = jsonb_set(data, '{hookToken}', to_jsonb(${crypto.randomBytes(18).toString('base64url')}::text)) WHERE id = 1`;
+    await audit(me.email, 'wati_token_new', {});
+    return send(res, 200, { ok: true });
+  }
+  if (b.action === 'wati_test') return send(res, 200, await watiPing());
+  if (b.action === 'wati_simulate') {   // runs a made-up incoming message through the same steps (works even with capture off)
+    const num = phoneDigits(b.phone);
+    if (!/^[6-9]\d{9}$/.test(num)) return send(res, 400, { error: 'Enter a 10-digit mobile number' });
+    const r = await handleWati({ eventType: 'message', id: 'test-' + Date.now(), waId: '91' + num, senderName: clean(b.name, 80) || 'Test contact',
+      text: clean(b.text, 500) || 'Hi, need price for HR plate 10mm, 5 MT', type: 'text', owner: false, sourceUrl: b.ad ? 'https://fb.me/test-ad' : null }, { test: true });
+    return send(res, 200, r);
+  }
+
   if (b.action === 'audit') {
     const rows = await sql`SELECT who, action, detail, at FROM crm_audit ORDER BY id DESC LIMIT 300`;
     return send(res, 200, { rows });

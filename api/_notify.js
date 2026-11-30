@@ -6,6 +6,24 @@ import nodemailer from 'nodemailer';
 import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { BSC_MARK } from './_logo.js';
+import { loadConfig } from './_lib.js';
+
+// WhatsApp template names: Admin → WATI override > Vercel env var > default
+export const TEMPLATES = {
+  ar: ['WATI_AR_TEMPLATE', 'bsc_payment_reminder', 'Payment reminder (Receivables)', '{{company}} {{amount}} {{bills}}'],
+  feedback: ['WATI_FEEDBACK_TEMPLATE', 'bsc_feedback_request', 'Feedback request', '{{company}} {{invoice}} {{link}}'],
+  enq: ['WATI_ENQ_TEMPLATE', 'bsc_enquiry_assigned', 'Enquiry assigned / transferred (to staff)', '{{name}} {{ref}} {{company}} {{details}} {{by}}'],
+  followup: ['WATI_FOLLOWUP_TEMPLATE', 'bsc_followup_reminder', 'Follow-up reminder (to staff)', '{{name}} {{customer}} {{task}} {{time}}'],
+  lead: ['WATI_LEAD_TEMPLATE', 'bsc_lead_assigned', 'New WhatsApp lead (to staff)', '{{name}} {{lead}} {{phone}} {{message}}'],
+  kyc: ['WATI_KYC_TEMPLATE', 'bsc_ledger_form_8', 'Ledger form link', '(existing template)']
+};
+let _tc = null, _tcAt = 0;
+export async function tplName(key) {
+  const [envKey, def] = TEMPLATES[key];
+  if (!_tc || Date.now() - _tcAt > 60000) { try { _tc = (await loadConfig()).watiTemplates || {}; } catch { _tc = {}; } _tcAt = Date.now(); }
+  return String(_tc[key] || '').trim() || env(envKey) || def;
+}
+export function tplReset() { _tc = null; }
 
 const env = (k, d = '') => String(process.env[k] ?? d).trim().replace(/^['"]|['"]$/g, '').trim();
 export const emailReady = () => !!(env('SMTP_HOST') && env('SMTP_USER') && env('SMTP_PASS'));
@@ -90,7 +108,7 @@ export async function sendKycWhatsApp({ phone, name, company }) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; BSC-CRM/1.0)',
                  Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` },
-      body: JSON.stringify({ template_name: env('WATI_KYC_TEMPLATE', 'bsc_ledger_form_8'), broadcast_name: `crm_kyc_${Date.now()}`,
+      body: JSON.stringify({ template_name: await tplName('kyc'), broadcast_name: `crm_kyc_${Date.now()}`,
         parameters: [{ name: 'name', value: name || 'Sir / Madam' }, { name: 'company', value: company || 'your company' }] }),
       signal: AbortSignal.timeout(15000)
     });
@@ -174,7 +192,7 @@ export function reminderText(g) {
   return `Dear ${g.company}, this is a gentle reminder from Bharat Steel (Chennai) Pvt. Ltd. An amount of ${inr(g.amount)} is overdue in your account with us against ${g.bills.length} bill(s) past the due date. Kindly arrange the payment at the earliest. Please ignore this message if already paid. For queries call 044 6791 7800.`;
 }
 export async function sendReminderWhatsApp(phone, g) {
-  return watiTemplate(phone, env('WATI_AR_TEMPLATE', 'bsc_payment_reminder'),
+  return watiTemplate(phone, await tplName('ar'),
     { company: g.company, amount: inr(g.amount), bills: g.bills.length }, 'crm_ar');
 }
 export async function sendReminderEmail(to, g, logoUrl) {
@@ -220,7 +238,7 @@ export async function sendReminderEmail(to, g, logoUrl) {
 //   Body: Dear {{company}}, thank you for buying from Bharat Steel (Chennai) Pvt. Ltd. We would value your feedback on invoice {{invoice}}.
 //         It takes 2 minutes: {{link}} Thank you.
 export async function sendFeedbackWhatsApp(phone, f) {
-  return watiTemplate(phone, env('WATI_FEEDBACK_TEMPLATE', 'bsc_feedback_request'), { company: f.company, invoice: f.invoice || '-', link: f.link }, 'crm_fb');
+  return watiTemplate(phone, await tplName('feedback'), { company: f.company, invoice: f.invoice || '-', link: f.link }, 'crm_fb');
 }
 export async function sendFeedbackEmail(to, f, logoUrl) {
   if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* settings)' };
@@ -260,10 +278,29 @@ export async function sendFeedbackEmail(to, f, logoUrl) {
 //   bsc_enquiry_assigned : {{name}} {{ref}} {{company}} {{details}} {{by}}
 //   bsc_followup_reminder: {{name}} {{customer}} {{task}} {{time}}
 export async function sendEnquiryAssigned(phone, f) {
-  return watiTemplate(phone, env('WATI_ENQ_TEMPLATE', 'bsc_enquiry_assigned'),
+  return watiTemplate(phone, await tplName('enq'),
     { name: f.name || 'Team', ref: f.ref, company: f.company, details: f.details || '-', by: f.by || 'CRM' }, 'crm_enq');
 }
 export async function sendFollowupReminder(phone, f) {
-  return watiTemplate(phone, env('WATI_FOLLOWUP_TEMPLATE', 'bsc_followup_reminder'),
+  return watiTemplate(phone, await tplName('followup'),
     { name: f.name || 'Team', customer: f.customer || '-', task: f.task || '-', time: f.time }, 'crm_fu');
+}
+
+// bsc_lead_assigned: {{name}} {{lead}} {{phone}} {{message}}  (body text in README section 11)
+export async function sendLeadAssigned(phone, f) {
+  return watiTemplate(phone, await tplName('lead'),
+    { name: f.name || 'Team', lead: f.lead || '-', phone: f.phone || '-', message: (f.message || '-').replace(/\s+/g, ' ').slice(0, 300) }, 'crm_lead');
+}
+// Admin → WATI → "Test connection": a read-only call that only succeeds with a working URL + token.
+export async function watiPing() {
+  if (!whatsappReady()) return { ok: false, message: 'WATI_BASE_URL / WATI_TOKEN are not set in Vercel' };
+  const token = env('WATI_TOKEN');
+  try {
+    const r = await fetch(`${watiBase()}/api/v1/getMessageTemplates?pageSize=100&pageNumber=1`, {
+      headers: { Accept: 'application/json', Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
+    const text = await r.text(); let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
+    if (!r.ok) return { ok: false, message: `WATI HTTP ${r.status}${r.status === 401 ? ' — WATI_TOKEN is wrong or expired' : r.status === 404 ? ' — check WATI_BASE_URL' : ''}` };
+    const list = (d.messageTemplates || []).map(t => ({ name: t.elementName, status: t.status }));
+    return { ok: true, message: 'Connected to WATI', templates: list };
+  } catch (e) { return { ok: false, message: 'Could not reach WATI: ' + e.message }; }
 }

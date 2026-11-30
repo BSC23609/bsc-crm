@@ -46,14 +46,19 @@ export const DEFAULT_CFG = {
   kycOpen: true,                 // public /kyc form accepts responses
   feedbackOpen: true,            // public /feedback form accepts responses
   dormantDays: 90,               // no invoice for this many days = dormant
-  leadSources: ['Website', 'WhatsApp', 'Phone call', 'Referral', 'Existing customer', 'IndiaMART', 'Exhibition', 'Field visit', 'Other'],
+  leadSources: ['Website', 'WhatsApp', 'WhatsApp ad', 'Phone call', 'Referral', 'Existing customer', 'IndiaMART', 'Exhibition', 'Field visit', 'Other'],
   products: ['HR Coil', 'HR Sheet / Plate', 'CR Coil / Sheet', 'Structural (Beam/Channel/Angle)', 'Chequered Plate', 'Slitting / CTL job work', 'Ready-to-use (base plates, flanges, webs, flats)', 'Other'],
   lostReasons: ['Price', 'Delivery time', 'Grade / size not available', 'Credit terms', 'Went to competitor', 'Requirement dropped', 'Other'],
+  // WhatsApp lead capture (WATI webhook) — edited in Admin → WATI
+  wati: { capture: false, skipCustomers: true, skipStaff: true, ignoreWords: ['resume', 'vacancy', 'career', 'internship'],
+          assign: 'none', owners: [], notifyOwner: false, followUp: true },
+  watiTemplates: {},             // template-name overrides: { ar, feedback, enq, followup, lead, kyc }
   rejectReasons: ['MOQ not met', 'Product not available', 'Grade / size not available', 'Price not matching', 'Delivery timeline not possible', 'Credit / payment terms', 'Customer not responding', 'Went to competitor', 'Requirement dropped', 'Other']
 };
 export async function loadConfig() {
   const rows = await getSql()`SELECT data FROM crm_config WHERE id = 1`;
-  return { ...DEFAULT_CFG, ...(rows[0]?.data || {}) };
+  const d = rows[0]?.data || {};
+  return { ...DEFAULT_CFG, ...d, wati: { ...DEFAULT_CFG.wati, ...(d.wati || {}) }, watiTemplates: { ...(d.watiTemplates || {}) } };
 }
 
 /* ============================== schema ============================== */
@@ -318,6 +323,16 @@ export function ensureSchema() {
     await sql`CREATE INDEX IF NOT EXISTS crm_ar_rem_card ON crm_ar_reminders(card_code, sent_at DESC)`;
     await sql`CREATE TABLE IF NOT EXISTS crm_mail_state (key TEXT PRIMARY KEY, value TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`INSERT INTO crm_config (id, data) VALUES (1, ${JSON.stringify(DEFAULT_CFG)}::jsonb) ON CONFLICT (id) DO NOTHING`;
+    // secret part of the inbound-lead webhook address (/hook/wati?t=...), made once
+    await sql`UPDATE crm_config SET data = jsonb_set(data, '{hookToken}', to_jsonb(${crypto.randomBytes(18).toString('base64url')}::text)) WHERE id = 1 AND NOT (data ? 'hookToken')`;
+    // every inbound lead event (WATI now; website / Google Ads later), deduplicated per channel + message id
+    await sql`CREATE TABLE IF NOT EXISTS crm_lead_events (
+      id SERIAL PRIMARY KEY, channel TEXT NOT NULL, ext_id TEXT NOT NULL, received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      phone TEXT, name TEXT, text TEXT, result TEXT, lead_id INT, payload JSONB, UNIQUE (channel, ext_id))`;
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS source_detail TEXT`;
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS channel TEXT`;
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS last_inbound_at TIMESTAMPTZ`;
+    await sql`CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_wa_phone ON crm_leads(phone) WHERE channel = 'whatsapp'`;
     // One-time change (Nov 2026): feedback discount Rs.50 -> Rs.100 per ton. Runs once; later edits in Admin → Settings stay.
     const [mig] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_discount_100', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (mig) await sql`UPDATE crm_config SET data = jsonb_set(data, '{discountPerTon}', '100'::jsonb) WHERE id = 1 AND (data->>'discountPerTon')::numeric = 50`;

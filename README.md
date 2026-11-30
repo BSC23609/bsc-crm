@@ -12,7 +12,7 @@
 | **Ledger forms (KYC)** | Same questions as the Google Form "SAP Ledger Creation Data Sheet". Public form at **/kyc** (with GST certificate + cancelled cheque upload, GSTIN check-digit validation, pincode → district/state and IFSC → bank lookup). Personal pre-filled links per customer/lead. Review flow *New → Under review → Approved → Created in SAP*, duplicate checks against SAP (same GSTIN / same PAN), state-vs-GSTIN and PAN-type warnings, SAP-ready Excel sheet, import of old Google Form responses. Auto-links to the SAP customer when the GSTIN appears in SAP |
 | **Feedback** | Same 9 questions as the Microsoft Form. Public form at **/feedback** (`/feedback?inv=…` pre-fills the invoice). Each response is matched to the SAP invoice → customer + salesperson. Analytics: average score, CSAT %, score by question (distribution), monthly trend, by salesperson, by segment, comments. Low scores open a follow-up automatically. Tracks the Rs.50/ton discount (due / given / not applicable). Import of old Microsoft Forms responses |
 | **Follow-ups** | Overdue / today / next 7 days, mine vs everyone; mark done and set the next one |
-| **Leads** | Pipeline board (New → Contacted → Quoted → Negotiation → Won / Lost) with MT/month potential, lost reasons, activity, and "send ledger form" when won |
+| **Leads** | WhatsApp leads captured automatically (section 11); pipeline board (New → Contacted → Quoted → Negotiation → Won / Lost) with MT/month potential, lost reasons, activity, and "send ledger form" when won |
 | **Receivables** | Open invoices from the same `receivables.csv` the MIS portal uses: ageing, overdue / over-60 totals, by executive, per-customer bills, WhatsApp payment reminder, log a payment call, Excel export |
 | **Mail** | info@bharatsteels.in read by Claude every 15 min: customer mails only, one data sheet per company (contact, phones, GSTIN, address, requirement), checked against SAP (In SAP / Check match / New), one-click lead or ledger form, Excel export, full log of every mail (section 7) |
 | **Enquiries** | Purchase enquiries with product lines, source, stages (received → quote shared / rejected → order received → BP created, auto from SAP), owner and transfer (WhatsApp to the new owner), SAP check, follow-up date + time with WhatsApp reminder, Excel export (section 10) |
@@ -188,6 +188,18 @@ Samples: name `Varsha`, ref `ENQ-26-0001`, company `ABC Steels Pvt Ltd`, details
 > Hello {{name}}, reminder: follow up with {{customer}} at {{time}}. Task: {{task}}. Please update the CRM once done.
 
 Samples: name `Varsha`, customer `ABC Steels Pvt Ltd`, time `30-11-2026 11:30 AM`, task `ENQ-26-0001 – Send quotation`.
+
+### 11. WhatsApp lead capture (WATI)
+
+New WhatsApp numbers that message the WATI number become **leads** automatically (source **WhatsApp**, or **WhatsApp ad** for Click-to-WhatsApp ads), checked against SAP. Set up in **Admin → WATI (WhatsApp)**:
+
+1. Copy the **webhook address** shown there (`https://crm.bharatsteels.in/hook/wati?t=…`). In WATI → **Webhooks** → Add webhook, paste it, choose event **Message Received**, status Enabled, save.
+2. Back in Admin → WATI: pick how new leads are assigned (unassigned / one person / round-robin), tick **Capture leads**, save.
+3. Optional: tick **Send the owner a WhatsApp alert**, after creating this template in WATI (category Utility), name `bsc_lead_assigned`:
+   `Hello {{name}}, a new WhatsApp lead has been assigned to you in the CRM: {{lead}} ({{phone}}). Their message: {{message}}. Please call them back today.`
+4. Use **Try it** to run a test message through the same steps (delete the test lead afterwards).
+
+Rules: a retried WATI delivery is counted once; numbers already in Leads get the message in that lead's timeline (one note per 2 hours, the full chat stays in WATI); SAP customers are skipped and the message goes to the customer's timeline; staff mobiles are skipped; first messages with the ignore words (default resume, vacancy, career, internship) are skipped. Every received message and what the CRM did with it is listed at the bottom of the page. Template names for all CRM WhatsApp messages can be changed on the same page (no redeploy needed).
 
 ## Files
 

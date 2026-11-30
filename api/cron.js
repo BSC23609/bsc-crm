@@ -2,12 +2,25 @@
 // Daily clean-up of abandoned ledger-form drafts (and their uploaded files). Called by Vercel Cron.
 //   GET /api/cron   header  Authorization: Bearer <CRON_SECRET>   (Vercel adds it automatically)
 import { del } from '@vercel/blob';
-import { route, send, getSql, query } from './_lib.js';
+import { route, send, getSql, query, readBody, loadConfig } from './_lib.js';
+import { handleWati } from './_leads.js';
 import { runMailSync } from './_mail.js';
 import { runReminders } from './_reminders.js';
 import { waitUntil } from '@vercel/functions';
 
 export default route(async (req, res) => {
+  // Inbound lead webhooks: /hook/wati?t=<token>  (rewritten to /api/cron?hook=wati). Token is in Admin → WATI.
+  const hook = query(req).get('hook');
+  if (hook) {
+    const cfg = await loadConfig();
+    if (!cfg.hookToken || query(req).get('t') !== cfg.hookToken) return send(res, 401, { error: 'bad token' });
+    if (req.method !== 'POST') return send(res, 200, { ok: true, hook, note: 'Webhook address is correct. WATI sends POST requests here.' });
+    if (hook === 'wati') {
+      let r; try { r = await handleWati(await readBody(req)); } catch (e) { console.error('wati hook', e); r = { result: 'error: ' + e.message }; }
+      return send(res, 200, { ok: true, ...r });   // always 200 so WATI does not keep retrying
+    }
+    return send(res, 404, { error: 'unknown hook' });
+  }
   const want = process.env.CRON_SECRET || '';
   if (!want || req.headers.authorization !== `Bearer ${want}`) return send(res, 401, { error: 'bad cron secret' });
   // Mailbox reader: called every 15 minutes by an external cron job (cron-job.org / Task Scheduler).

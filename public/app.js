@@ -1103,32 +1103,41 @@ async function enquiryModal(id, d, pre = {}) {
 
 /* ================================================================= LEADS */
 const STAGE_L = { new: 'New', contacted: 'Contacted', quoted: 'Quoted', negotiation: 'Negotiation', won: 'Won', lost: 'Lost' };
+let LF = { src: '', own: '' };
 async function viewLeads() {
   loading();
   const d = await api('/api/crm', { action: 'leads' });
   const focus = S.hq.get('id');
   const t = today();
   $('#main').innerHTML = `<h1 class="pg">Leads</h1><p class="pgsub">Your database of prospects for marketing — they may or may not have asked for anything yet. When a lead asks for a quote, open it and click <b>Create enquiry</b>. Each lead is checked against SAP customers.</p>
-    <div class="toolbar"><input type="search" id="lq" placeholder="Search leads"><span class="sp"></span>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
+    <div class="toolbar"><input type="search" id="lq" placeholder="Search leads"><select id="lfs">${opts([['', 'All sources'], ...d.sources.map(x => [x, x])], LF.src, null)}</select>
+      <select id="lfo">${opts([['', 'All owners'], ['-', 'Unassigned'], ['me', 'My leads'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], LF.own, null)}</select>
+      <span class="small muted" id="lcnt"></span><span class="sp"></span>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
     <div class="kanban" id="kb"></div>`;
   const draw = () => {
-    const q = norm($('#lq').value);
-    const rows = d.rows.filter(l => !q || norm([l.company, l.contact, l.city, l.phone, l.product].join(' ')).includes(q));
+    const q = norm($('#lq').value); LF.src = $('#lfs').value; LF.own = $('#lfo').value;
+    const rows = d.rows.filter(l => (!q || norm([l.company, l.contact, l.city, l.phone, l.product].join(' ')).includes(q)) && (!LF.src || l.source === LF.src)
+      && (!LF.own || (LF.own === '-' ? !l.owner_email : LF.own === 'me' ? l.owner_email === S.me.key : l.owner_email === LF.own)));
+    $('#lcnt').textContent = `${rows.length} lead${rows.length === 1 ? '' : 's'}${rows.some(l => !l.owner_email) ? ` · ${rows.filter(l => !l.owner_email).length} unassigned` : ''}`;
     $('#kb').innerHTML = d.stages.map(s => { const g = rows.filter(l => l.stage === s); return `<div class="col"><h3><span>${STAGE_L[s]}</span><span>${g.length}${g.some(l => l.est_mt) ? ' · ' + Math.round(g.reduce((a, l) => a + num(l.est_mt), 0)) + ' MT' : ''}</span></h3>
-      ${g.map(l => `<div class="lead" data-lead="${l.id}"><div class="c">${esc(l.company)} ${l.sap_status === 'existing' ? '<span class="chip ok" title="Already an SAP customer">SAP</span>' : l.sap_status === 'possible' ? '<span class="chip warn" title="Possibly an SAP customer">SAP?</span>' : ''}</div><div class="m">${esc([l.contact, l.city].filter(Boolean).join(' · '))}</div>
+      ${g.map(l => `<div class="lead" data-lead="${l.id}"><div class="c">${esc(l.company)} ${l.channel === 'whatsapp' ? `<span class="chip ok" title="Captured from WhatsApp${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${l.source === 'WhatsApp ad' ? 'WA ad' : 'WA'}</span>` : ''} ${l.sap_status === 'existing' ? '<span class="chip ok" title="Already an SAP customer">SAP</span>' : l.sap_status === 'possible' ? '<span class="chip warn" title="Possibly an SAP customer">SAP?</span>' : ''}</div><div class="m">${esc([l.contact, l.city].filter(Boolean).join(' · '))}</div>
         <div class="m">${esc(l.product || '')}${l.est_mt ? ` · ${num(l.est_mt)} MT/month` : ''}</div>
         ${l.next_action_at ? `<div class="m"><span class="chip ${d10(l.next_action_at) < t ? 'bad' : 'info'}">Next: ${fdate(l.next_action_at)}</span></div>` : ''}
+        <div class="m">${l.owner_email ? esc(staffName(l.owner_email)) : '<span class="chip warn">Unassigned</span>'}${l.last_inbound_at && l.channel === 'whatsapp' ? ` · last msg ${fdt(l.last_inbound_at)}` : ''}</div>
         ${l.kyc_ref ? `<div class="m">Ledger form ${esc(l.kyc_ref)} · ${kycChip(l.kyc_status)}</div>` : ''}${l.lost_reason ? `<div class="m">Lost: ${esc(l.lost_reason)}</div>` : ''}</div>`).join('')}</div>`; }).join('');
     $$('[data-lead]').forEach(e => e.onclick = () => leadModal(d.rows.find(l => l.id === +e.dataset.lead), d));
   };
-  $('#lq').oninput = draw; draw();
+  $('#lq').oninput = draw; $('#lfs').onchange = draw; $('#lfo').onchange = draw; draw();
   if ($('#lNew')) $('#lNew').onclick = () => leadModal({ stage: 'new' }, d);
   if (focus) { const l = d.rows.find(x => x.id === +focus); if (l) leadModal(l, d); }
 }
 async function leadModal(l, d) {
   const M = S.meta, ro = !canEdit();
   const acts = l.id ? (await api('/api/crm', { action: 'activities', lead_id: l.id })).rows : [];
+  const wa = l.phone && /^\d{10}$/.test(l.phone) ? 'https://wa.me/91' + l.phone : null;
   modal(`<h2>${l.id ? esc(l.company) : 'New lead'} ${l.id ? `<span class="chip">${STAGE_L[l.stage]}</span>` : ''}</h2>
+    ${l.channel === 'whatsapp' ? `<div class="banner ok small" style="margin-bottom:10px">Captured automatically from WhatsApp${l.source === 'WhatsApp ad' ? ' (Click-to-WhatsApp ad' + (l.source_detail ? ': ' + esc(l.source_detail) : '') + ')' : ''} on ${fdt(l.created_at)}.
+      Reply from the WATI team inbox${wa ? ` or <a href="${wa}" target="_blank" rel="noopener">open chat</a>` : ''}. Fill in the company name after the first call.</div>` : ''}
     <div class="fg"><div class="f"><label>Company *</label><input id="lc" value="${esc(l.company || '')}"></div><div class="f"><label>Contact person</label><input id="lp" value="${esc(l.contact || '')}"></div>
     <div class="f"><label>Designation</label><input id="lds" value="${esc(l.designation || '')}"></div>
     <div class="f"><label>Phone</label><input id="lph" value="${esc(l.phone || '')}"></div><div class="f"><label>Email</label><input id="le" value="${esc(l.email || '')}"></div>
@@ -1139,7 +1148,7 @@ async function leadModal(l, d) {
     <div class="f"><label>Product interest</label><select id="lpr">${opts(d.products, l.product, '—')}</select></div><div class="f"><label>Estimated MT / month</label><input id="lmt" type="number" min="0" step="0.5" value="${esc(l.est_mt ?? '')}"></div>
     <div class="f"><label>Source</label><select id="lso">${opts(d.sources, l.source, '—')}</select></div><div class="f"><label>Stage</label><select id="lst">${opts(d.stages.map(s => [s, STAGE_L[s]]), l.stage, null)}</select></div>
     <div class="f"><label>Lost reason</label><select id="llr">${opts(d.lostReasons, l.lost_reason, '—')}</select></div><div class="f"><label>Next action on</label><input id="lnx" type="date" value="${esc(d10(l.next_action_at))}"></div>
-    <div class="f"><label>Owner</label><select id="low">${opts(M.staff.map(s => [s.email, s.name || s.email]), l.owner_email || S.me.key, null)}</select></div><div class="f"><label>SAP code (once created)</label><input id="lcc" value="${esc(l.card_code || '')}" placeholder="e.g. C10234"></div></div>
+    <div class="f"><label>Owner</label><select id="low">${opts(M.staff.map(s => [s.email, s.name || s.email]), l.owner_email || (l.id ? '' : S.me.key), l.id && !l.owner_email ? '— unassigned (saving assigns it to you) —' : null)}</select></div><div class="f"><label>SAP code (once created)</label><input id="lcc" value="${esc(l.card_code || '')}" placeholder="e.g. C10234"></div></div>
     <div id="lSap" data-k="L${l.id || 'new'}-${Date.now()}" style="margin:0 0 10px">${l.id && l.sap_status ? sapBox({ status: l.sap_status, code: l.sap_status === 'existing' ? l.suggest_code : null, suggest: l.suggest_code, basis: l.match_basis }) : '<div class="small muted">SAP check runs when you fill company, GSTIN, phone or pincode.</div>'}</div>
     <div class="f"><label>Notes</label><textarea id="ln">${esc(l.notes || '')}</textarea></div>
     ${l.id ? `<h2 style="font-size:14px;margin-top:6px">Activity ${canEdit() ? '<button class="btn sm sec" id="lAct">+ Log</button>' : ''}</h2>${acts.length ? timeline(acts, true) : '<div class="muted small">No activity yet.</div>'}` : ''}
@@ -1536,7 +1545,7 @@ async function viewAdmin() {
   loading();
   const [u, c] = await Promise.all([api('/api/users', { action: 'list' }), api('/api/users', { action: 'config' })]);
   const cfg = c.config, slpOpts = u.slps.map(s => [s.slp_code, `${s.slp_name || 'Code ' + s.slp_code} (${s.customers})`]);
-  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
+  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
   $$('[data-ad]').forEach(b => b.onclick = () => { ADtab = b.dataset.ad; viewAdmin(); });
   if (ADtab === 'users') {
     const inp = (x, k, v, w) => `<input data-u="${x.id}" data-k="${k}" value="${esc(v || '')}" style="width:${w};border:1px solid var(--line);border-radius:6px;padding:5px">`;
@@ -1592,10 +1601,89 @@ async function viewAdmin() {
       <button class="btn" id="sGo">Save settings</button></div>`;
     const lines = id => $(id).value.split('\n').map(s => s.trim()).filter(Boolean);
     $('#sGo').onclick = async () => { await api('/api/users', { action: 'save_config', config: { discountPerTon: +$('#sD').value, lowScore: +$('#sL').value, dormantDays: +$('#sDd').value, kycOpen: $('#sK').checked, feedbackOpen: $('#sF').checked, leadSources: lines('#sSo'), products: lines('#sPr'), lostReasons: lines('#sLr') } }); S.meta = await api('/api/crm', { action: 'meta' }); toast('Settings saved'); };
+  } else if (ADtab === 'wati') {
+    await adminWati();
   } else {
     const { rows } = await api('/api/users', { action: 'audit' });
     $('#adb').innerHTML = `<div class="card"><div class="tw"><table><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th></tr>${rows.map(r => `<tr><td class="nowrap">${fdt(r.at)}</td><td>${esc(r.who || '')}</td><td>${esc(r.action)}</td><td class="small muted">${esc(JSON.stringify(r.detail || {}))}</td></tr>`).join('')}</table></div></div>`;
   }
+}
+
+async function adminWati() {
+  const d = await api('/api/users', { action: 'wati_get' }), w = d.wati;
+  const chk = (id, on, label, hint) => `<label style="display:block;margin:0 0 8px"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${label}${hint ? `<div class="small muted" style="margin-left:22px">${hint}</div>` : ''}</label>`;
+  const evChip = r => /^new lead/.test(r || '') ? 'ok' : /^existing/.test(r || '') ? 'info' : /^(ignored|not captured|duplicate)/.test(r || '') ? '' : 'bad';
+  $('#adb').innerHTML = `
+  <div class="card" style="max-width:980px"><h2>Connection <span class="sp"></span><button class="btn sm sec" id="wTest">Test connection</button></h2>
+    <p class="small">WATI_BASE_URL: ${d.baseSet ? '<span class="chip ok">set</span>' : '<span class="chip bad">missing</span>'} &nbsp; WATI_TOKEN: ${d.tokenSet ? '<span class="chip ok">set</span>' : '<span class="chip bad">missing</span>'}
+      <span class="muted">— these two stay in Vercel → Settings → Environment Variables (the token is a password, never paste it here or in chat).</span></p>
+    <div id="wTestR"></div></div>
+
+  <div class="card" style="max-width:980px"><h2>WhatsApp lead capture</h2>
+    <p class="small muted">Every new WhatsApp number that messages our WATI number becomes a lead (source <b>WhatsApp</b>, or <b>WhatsApp ad</b> when it came from a Click-to-WhatsApp ad), checked against SAP. Messages from numbers that are already leads go into that lead's timeline.</p>
+    <div class="f"><label>Webhook address — paste in WATI → Webhooks → Add webhook, event <b>Message Received</b></label>
+      <div class="toolbar" style="margin:0"><input id="wUrl" readonly value="${esc(d.hookUrl)}" style="flex:1;font-family:monospace;font-size:12px"><button class="btn sm sec" id="wCopy">Copy</button><button class="btn sm sec" id="wNewTok">New address</button></div>
+      <div class="small muted">Keep it private — anyone with it could add leads. "New address" makes the old one stop working (then update it in WATI).</div></div>
+    ${d.stats?.events ? `<p class="small">Last 30 days: <b>${d.stats.events}</b> messages received, <b>${d.stats.leads}</b> new leads. Last message ${fdt(d.stats.last)}.</p>` : '<p class="small muted">No messages received from WATI yet.</p>'}
+    ${chk('wCap', w.capture, '<b>Capture leads</b> (turn on after adding the webhook in WATI)')}
+    ${chk('wSkC', w.skipCustomers, 'Skip numbers that are already SAP customers', 'their message is added to the customer\'s timeline instead')}
+    ${chk('wSkS', w.skipStaff, 'Skip staff numbers (mobiles in Admin → Users)')}
+    ${chk('wFu', w.followUp, 'Create a "call back" follow-up for the owner, due today')}
+    <div class="fg">
+      <div class="f"><label>Assign new leads</label><select id="wAs">${opts([['none', 'Leave unassigned (pick up from Leads → Unassigned)'], ['fixed', 'Always to one person'], ['round', 'Round-robin between the people below']], w.assign, null)}</select></div>
+      <div class="f" style="grid-column:span 2"><label>Ignore first messages containing (comma separated)</label><input id="wIg" value="${esc((w.ignoreWords || []).join(', '))}" placeholder="resume, vacancy, career"><div class="small muted">e.g. job seekers. Whole words only, so "job" would also block "job work" — avoid it.</div></div></div>
+    <div id="wOwn" class="f"><label>Salespeople ${w.assign === 'fixed' ? '(the first ticked person gets every lead)' : ''}</label>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px 14px">${d.staff.map(x => `<label class="small"><input type="checkbox" data-wo="${esc(x.k)}" ${w.owners.includes(x.k) ? 'checked' : ''}> ${esc(x.name || x.k)}${x.mobile ? '' : ' <span class="muted">(no mobile)</span>'}</label>`).join('')}</div></div>
+    ${chk('wNo', w.notifyOwner, 'Send the owner a WhatsApp alert for each new lead', 'uses the <b>New WhatsApp lead</b> template below — create and get it approved in WATI first')}
+  </div>
+
+  <div class="card" style="max-width:980px"><h2>Template names</h2>
+    <p class="small muted">Leave blank to use the default (or the Vercel variable if set). Fill in only if you named the template differently in WATI. Each name must match WATI exactly, and the template must use these parameter names.</p>
+    <div class="tw"><table><tr><th>Message</th><th>Parameters</th><th>Name in WATI</th><th>In use now</th></tr>${d.templates.map(t => `<tr><td>${esc(t.label)}</td><td class="small muted">${esc(t.params)}</td>
+      <td><input data-wt="${t.key}" value="${esc(t.override)}" placeholder="${esc(t.def)}" style="width:210px;border:1px solid var(--line);border-radius:6px;padding:5px"></td>
+      <td class="small"><code>${esc(t.used)}</code>${t.env && !t.override ? `<div class="muted">from ${esc(t.env)}</div>` : ''}<span data-wst="${esc(t.used)}"></span></td></tr>`).join('')}</table></div></div>
+  <div style="max-width:980px;margin:0 0 16px" class="toolbar"><span class="sp"></span><span class="err" id="wErr"></span><button class="btn" id="wSave">Save WATI settings</button></div>
+
+  <div class="card" style="max-width:980px"><h2>Try it <span class="sp"></span></h2>
+    <p class="small muted">Runs a made-up incoming message through the same steps (even while capture is off). It creates a real lead — delete it afterwards from Leads.</p>
+    <div class="fg"><div class="f"><label>Mobile</label><input id="wsP" maxlength="10" inputmode="numeric" placeholder="98xxxxxxxx"></div><div class="f"><label>WhatsApp name</label><input id="wsN" value="Test contact"></div>
+      <div class="f"><label><input type="checkbox" id="wsA"> came from a WhatsApp ad</label></div>
+      <div class="f" style="grid-column:1/-1"><label>Message</label><input id="wsT" value="Hi, need price for HR plate 10mm, 5 MT"></div></div>
+    <button class="btn sec" id="wSim">Send test message</button> <span id="wSimR" class="small"></span></div>
+
+  <div class="card"><h2>Received from WATI <span class="sp"></span><button class="btn sm sec" id="wRef">Refresh</button></h2>
+    ${d.events.length ? `<div class="tw"><table><tr><th>When</th><th>From</th><th>Message</th><th>Result</th></tr>${d.events.map(e => `<tr><td class="nowrap small">${fdt(e.received_at)}${e.channel === 'wati-test' ? ' <span class="chip">test</span>' : ''}</td>
+      <td class="small">${esc(e.name || '')}<div class="muted">${esc(e.phone || '')}</div></td><td class="small">${esc((e.text || '').slice(0, 140))}</td>
+      <td class="small"><span class="chip ${evChip(e.result)}">${esc(e.result || '…')}</span>${e.lead_id ? ` <a href="#/leads?id=${e.lead_id}">open lead</a>` : ''}</td></tr>`).join('')}</table></div>` : '<p class="muted small">Nothing yet.</p>'}</div>`;
+
+  $('#wCopy').onclick = () => { $('#wUrl').select(); navigator.clipboard?.writeText($('#wUrl').value); toast('Copied'); };
+  $('#wNewTok').onclick = async () => { if (!confirm('Make a new webhook address? The old one stops working at once, so you must update it in WATI.')) return; await api('/api/users', { action: 'wati_token_new' }); toast('New address made — update it in WATI'); viewAdmin(); };
+  $('#wRef').onclick = () => viewAdmin();
+  $('#wTest').onclick = async () => {
+    $('#wTestR').innerHTML = '<div class="small muted">Checking…</div>';
+    const r = await api('/api/users', { action: 'wati_test' });
+    if (!r.ok) { $('#wTestR').innerHTML = `<div class="banner bad">${esc(r.message)}</div>`; return; }
+    const by = Object.fromEntries((r.templates || []).map(t => [t.name, t.status]));
+    $('#wTestR').innerHTML = `<div class="banner ok">${esc(r.message)} — ${r.templates.length} templates in WATI.</div>`;
+    $$('[data-wst]').forEach(el => { const st = by[el.dataset.wst]; el.innerHTML = st ? ` <span class="chip ${/approved/i.test(st) ? 'ok' : 'warn'}">${esc(st)}</span>` : ' <span class="chip bad">not found in WATI</span>'; });
+  };
+  const ownUi = () => { $('#wOwn').style.display = $('#wAs').value === 'none' ? 'none' : ''; }; $('#wAs').onchange = ownUi; ownUi();
+  $('#wSave').onclick = async () => {
+    $('#wErr').textContent = '';
+    const templates = {}; $$('[data-wt]').forEach(i => templates[i.dataset.wt] = i.value.trim());
+    try {
+      await api('/api/users', { action: 'wati_save', templates, wati: { capture: $('#wCap').checked, skipCustomers: $('#wSkC').checked, skipStaff: $('#wSkS').checked, followUp: $('#wFu').checked,
+        notifyOwner: $('#wNo').checked, assign: $('#wAs').value, owners: $$('[data-wo]').filter(i => i.checked).map(i => i.dataset.wo),
+        ignoreWords: $('#wIg').value.split(',').map(x => x.trim()).filter(Boolean) } });
+      toast('WATI settings saved'); viewAdmin();
+    } catch (e) { $('#wErr').textContent = e.message; }
+  };
+  $('#wSim').onclick = async () => {
+    $('#wSimR').textContent = 'Running…';
+    try { const r = await api('/api/users', { action: 'wati_simulate', phone: $('#wsP').value, name: $('#wsN').value, text: $('#wsT').value, ad: $('#wsA').checked });
+      $('#wSimR').innerHTML = `<b>${esc(r.result)}</b>${r.lead_id ? ` — <a href="#/leads?id=${r.lead_id}">open lead</a>` : ''}`; }
+    catch (e) { $('#wSimR').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  };
 }
 
 /* ================================================================= BOOT */

@@ -23,6 +23,10 @@
     {
       "source": "/f",
       "destination": "/feedback.html"
+    },
+    {
+      "source": "/hook/:src",
+      "destination": "/api/cron?hook=:src"
     }
   ],
   "crons": [
