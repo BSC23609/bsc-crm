@@ -183,7 +183,8 @@ export default route(async (req, res) => {
         e.created_by, e.created_at, e.updated_at, jsonb_array_length(e.transfers) AS transfers,
         COALESCE(c.name, s2.name) AS sap_name,
         (SELECT MIN(COALESCE(a.follow_up_ts, (a.follow_up_at + time '09:30') AT TIME ZONE 'Asia/Kolkata')) FROM crm_activities a WHERE a.enquiry_id = e.id AND NOT a.done AND a.follow_up_at IS NOT NULL) AS next_follow,
-        (SELECT MAX(a.created_at) FROM crm_activities a WHERE a.enquiry_id = e.id) AS last_activity
+        (SELECT MAX(a.created_at) FROM crm_activities a WHERE a.enquiry_id = e.id) AS last_activity,
+        (SELECT MAX((x->>'at')::timestamptz) FROM jsonb_array_elements(COALESCE(e.stage_log, '[]'::jsonb)) x WHERE x->>'status' = 'quoted') AS quoted_at
       FROM crm_enquiries e LEFT JOIN crm_customers c ON c.card_code = e.card_code LEFT JOIN crm_customers s2 ON s2.card_code = e.suggest_code
       ORDER BY e.enq_date DESC, e.id DESC LIMIT 3000`;
     return send(res, 200, { rows, statuses: ENQ_STATUS, pick: ENQ_PICK, sources: ENQ_SOURCES, rejectReasons: (await loadConfig()).rejectReasons });

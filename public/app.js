@@ -300,7 +300,7 @@ function sapWarn(s) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, leads: viewLeads, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin };
+const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, leads: viewLeads, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin };
 function route() {
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
   S.hq = new URLSearchParams(qs || '');
@@ -1006,6 +1006,66 @@ async function viewEnquiries() {
   draw();
   const focus = S.hq.get('id'); if (focus) enquiryModal(+focus, d);
 }
+/* ================================================================= QUOTATION
+   Every quote shared on an enquiry (stage "Quote shared" with a quote value), and what became of it. */
+let QF = { stage: 'open', owner: '', q: '' };
+async function viewQuotes() {
+  loading();
+  const d = await api('/api/crm', { action: 'enq_list' });
+  if (QF.owner === '' && S.me.role === 'sales') QF.owner = S.me.key;
+  const qd = e => e.quoted_at || (e.status === 'quoted' ? e.updated_at : null);
+  const all = d.rows.filter(e => num(e.quote_value) > 0 || e.quoted_at);
+  const STG = { open: ['quoted'], won: ['order_received', 'bp_created'], lost: ['rejected'] };
+  const stageOf = e => STG.won.includes(e.status) ? 'won' : e.status === 'rejected' ? 'lost' : e.status === 'quoted' ? 'open' : 'other';
+  const m0 = today().slice(0, 7), inM = v => v && d10(v).slice(0, 7) === m0;
+  const open = all.filter(e => stageOf(e) === 'open'), age = e => qd(e) ? Math.floor((Date.now() - new Date(qd(e))) / 864e5) : null;
+  const decided = all.filter(e => ['won', 'lost'].includes(stageOf(e)));
+  const k = {
+    open: open.length, openVal: open.reduce((a, e) => a + num(e.quote_value), 0),
+    old: open.filter(e => age(e) > 7).length,
+    month: all.filter(e => inM(qd(e))).length, monthVal: all.filter(e => inM(qd(e))).reduce((a, e) => a + num(e.quote_value), 0),
+    won: all.filter(e => stageOf(e) === 'won' && inM(e.order_at || e.updated_at)).length,
+    conv: decided.length ? Math.round(100 * decided.filter(e => stageOf(e) === 'won').length / decided.length) : null
+  };
+  $('#main').innerHTML = `<h1 class="pg">Quotation</h1>
+    <p class="pgsub">Every quote shared with a customer, from <b>Enquiries</b> (stage <b>Quote shared</b> with its quote value). Open one to update it, follow up, or mark the order received / rejected.</p>
+    <div class="kpis">
+      <div class="kpi"><div class="l">Open quotes</div><div class="v">${k.open}</div><div class="s">${inrShort(k.openVal)} waiting for the order</div></div>
+      <div class="kpi ${k.old ? 'alert' : ''}"><div class="l">Open over 7 days</div><div class="v">${k.old}</div><div class="s">follow up or close them</div></div>
+      <div class="kpi"><div class="l">Quotes this month</div><div class="v">${k.month}</div><div class="s">${inrShort(k.monthVal)}</div></div>
+      <div class="kpi"><div class="l">Orders from quotes</div><div class="v">${k.won}</div><div class="s">this month${k.conv !== null ? ` · ${k.conv}% of decided quotes won` : ''}</div></div>
+    </div>
+    <div class="toolbar"><input type="search" id="qq" placeholder="Search company, ref, product" value="${esc(QF.q)}">
+      <select id="qs">${opts([['open', 'Open (quote shared)'], ['won', 'Order received / BP created'], ['lost', 'Rejected'], ['all', 'All quotes']], QF.stage, null)}</select>
+      <select id="qo">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], QF.owner, null)}</select>
+      <span class="small muted" id="qcnt"></span><span class="sp"></span><button class="btn sec" id="qx">Export Excel</button></div>
+    <div id="qt"></div>`;
+  let shown = [];
+  const draw = () => {
+    QF.q = $('#qq').value; QF.stage = $('#qs').value; QF.owner = $('#qo').value;
+    const q = norm(QF.q);
+    shown = all.filter(e => (QF.stage === 'all' || stageOf(e) === QF.stage) && (!QF.owner || e.owner_email === QF.owner)
+      && (!q || norm([e.ref, e.company, e.contact, e.city, itemsText(e.items)].join(' ')).includes(q)))
+      .sort((a, b) => String(qd(b) || '').localeCompare(String(qd(a) || '')));
+    $('#qcnt').textContent = `${shown.length} quote${shown.length === 1 ? '' : 's'} · ${inrShort(shown.reduce((a, e) => a + num(e.quote_value), 0))}`;
+    $('#qt').innerHTML = shown.length ? `<div class="tw"><table><tr><th>Quote date</th><th>Enquiry</th><th>Company</th><th>Products</th><th class="r">Qty (MT)</th><th class="r">Quote value</th><th>Owner</th><th>Stage</th><th>Next follow-up</th></tr>
+      ${shown.map(e => { const a = age(e), od = e.next_follow && new Date(e.next_follow) < new Date(); return `<tr class="click" data-q="${e.id}">
+        <td class="nowrap">${qd(e) ? fdate(qd(e)) : '—'}${stageOf(e) === 'open' && a !== null ? `<div class="small ${a > 7 ? 'err' : 'muted'}">${a} day${a === 1 ? '' : 's'} ago</div>` : ''}</td>
+        <td class="nowrap">${esc(e.ref)}</td><td><b>${esc(e.company)}</b><div class="small muted">${esc([e.contact, e.city].filter(Boolean).join(' · '))}</div></td>
+        <td class="small">${esc(itemsText(e.items)).slice(0, 120)}</td><td class="r">${e.total_qty ? num(e.total_qty).toLocaleString('en-IN') : ''}</td>
+        <td class="r b">${num(e.quote_value) ? '₹' + num(e.quote_value).toLocaleString('en-IN') : '—'}</td><td class="small">${esc(staffName(e.owner_email))}</td>
+        <td><span class="chip ${ENQ_C[e.status] || ''}">${esc(ENQ_L[e.status] || e.status)}</span>${e.status === 'rejected' && e.lost_reason ? `<div class="small muted">${esc(e.lost_reason)}</div>` : ''}</td>
+        <td class="nowrap small">${e.next_follow ? `<span class="chip ${od ? 'bad' : 'info'}">${fdt(e.next_follow)}</span>` : stageOf(e) === 'open' ? '<span class="muted">not set</span>' : ''}</td></tr>`; }).join('')}</table></div>`
+      : `<div class="empty">No quotes here yet. A quote appears when an enquiry is moved to <b>Quote shared</b> with its value.</div>`;
+    $$('[data-q]').forEach(r => r.onclick = () => enquiryModal(+r.dataset.q, d));
+  };
+  $('#qq').oninput = draw; $('#qs').onchange = draw; $('#qo').onchange = draw; draw();
+  $('#qx').onclick = () => downloadXlsx(`BSC-quotations-${today()}.xlsx`, 'Quotations', [{ h: 'Quote date', v: r => qd(r) ? d10(qd(r)) : '', w: 12 }, { h: 'Enquiry', k: 'ref', w: 14 }, { h: 'Company', k: 'company', w: 30 },
+    { h: 'Contact', k: 'contact', w: 18 }, { h: 'City', k: 'city', w: 12 }, { h: 'Products', v: r => itemsText(r.items), w: 40 }, { h: 'Qty (MT)', k: 'total_qty', fmt: 'num', total: true, w: 10 },
+    { h: 'Quote (₹)', k: 'quote_value', fmt: 'inr', total: true, w: 14 }, { h: 'Owner', v: r => staffName(r.owner_email), w: 18 }, { h: 'Stage', v: r => ENQ_L[r.status], w: 16 },
+    { h: 'Rejection reason', v: r => [r.lost_reason, r.reject_note].filter(Boolean).join(' – '), w: 22 }, { h: 'PO ref', k: 'po_ref', w: 12 }, { h: 'SAP code', k: 'card_code', w: 10 }], shown, 'Bharat Steel — quotations');
+}
+
 async function enquiryModal(id, d, pre = {}) {
   const M = S.meta, ed = canEdit();
   const g = id ? await api('/api/crm', { action: 'enq_get', id }) : { enquiry: { status: 'received', items: [{ unit: 'MT' }], owner_email: S.me.key, enq_date: today(), ...pre }, activities: [] };
@@ -1080,7 +1140,7 @@ async function enquiryModal(id, d, pre = {}) {
   if (!id && (pre.company || pre.phone)) check();
   if ($('#eLog')) $('#eLog').onclick = () => activityModal({ enquiry_id: id, card_code: e.card_code, type: 'call', owner_email: e.owner_email }, () => enquiryModal(id, d));
   bindTimeline($('#eActs') || document.createElement('div'), () => enquiryModal(id, d), g.activities);
-  if ($('#eDel')) $('#eDel').onclick = async () => { if (!confirm(`Delete enquiry ${e.ref}? This cannot be undone.`)) return; await api('/api/crm', { action: 'enq_delete', id }); closeModal(); viewEnquiries(); };
+  if ($('#eDel')) $('#eDel').onclick = async () => { if (!confirm(`Delete enquiry ${e.ref}? This cannot be undone.`)) return; await api('/api/crm', { action: 'enq_delete', id }); closeModal(); route(); };
   if ($('#eKyc')) $('#eKyc').onclick = () => inviteKyc({ company: $('#eC').value, contact_person: $('#eP').value, phone: $('#eM').value, email: $('#eE').value });
   $('#eGo').onclick = async () => {
     const items = $$('.irow').map(r => ({ product: r.querySelector('.iP').value.trim(), grade: r.querySelector('.iG').value.trim(), size: r.querySelector('.iS').value.trim(),
@@ -1096,7 +1156,7 @@ async function enquiryModal(id, d, pre = {}) {
         lost_reason: $('#eLr').value, reject_note: $('#eRn').value, po_ref: $('#ePo').value, card_code: linkCode, follow_up_at: $('#eFd').value, follow_up_time: $('#eFt').value, follow_up_note: $('#eFn').value, lead_id: e.lead_id || pre.lead_id });
       const n = (r.notified || []).map(x => `${x.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${x.to}${x.ok ? '' : ': ' + x.message}`).join(' · ');
       toast(`${r.ref} saved${n ? ' — ' + n : ''}`, n && n.includes('⚠️') ? 6000 : 3000);
-      closeModal(); refreshBadges(); viewEnquiries();
+      closeModal(); refreshBadges(); route();
     } catch (err) { $('#eErr').textContent = err.message; $('#eGo').disabled = false; }
   };
 }
