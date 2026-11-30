@@ -242,7 +242,10 @@ export default route(async (req, res) => {
         k.token, k.data->>'segment' AS segment, k.data->>'segment_other' AS segment_other, k.data->>'usage' AS usage, k.data->>'phone' AS phone,
         k.data->>'email' AS email, k.data->>'bill_state' AS state, k.data->>'bill_district' AS district, k.data->'buyer_types' AS buyer_types,
         COALESCE(jsonb_array_length(k.data->'_warnings'), 0) AS warn_n, COALESCE(jsonb_array_length(k.data->'_checks'), 0) AS dup_n,
-        (SELECT COUNT(*)::int FROM crm_files f WHERE f.kind = 'kyc' AND f.ref = k.id::text) AS files, c.name AS sap_name
+        (SELECT COUNT(*)::int FROM crm_files f WHERE f.kind = 'kyc' AND f.ref = k.id::text) AS files, c.name AS sap_name,
+        -- how the form link was delivered: which channels worked / failed (newest attempt per channel)
+        (SELECT jsonb_agg(DISTINCT x->>'via') FROM jsonb_array_elements(COALESCE(k.data->'_sent', '[]'::jsonb)) x WHERE (x->>'ok')::boolean) AS sent_ok,
+        (SELECT jsonb_agg(x->>'message') FROM jsonb_array_elements(COALESCE(k.data->'_sent', '[]'::jsonb)) x WHERE NOT (x->>'ok')::boolean) AS sent_fail
       FROM crm_kyc k LEFT JOIN crm_customers c ON c.card_code = k.card_code
       WHERE k.status <> 'draft' ORDER BY COALESCE(k.submitted_at, k.created_at) DESC`;
     return send(res, 200, { rows, statuses: KYC_STATUSES });

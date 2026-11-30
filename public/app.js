@@ -1218,6 +1218,14 @@ async function leadModal(l, d) {
 const KYC_L = { invited: 'Link sent', submitted: 'New', review: 'Under review', approved: 'Approved', created: 'Created in SAP', rejected: 'Rejected' };
 const KYC_C = { invited: '', submitted: 'warn', review: 'info', approved: 'info', created: 'ok', rejected: 'bad' };
 const kycChip = s => `<span class="chip ${KYC_C[s] || ''}">${esc(KYC_L[s] || s)}</span>`;
+// a form link waiting for the customer: say whether it really reached them
+const kycSentChip = r => {
+  if (r.status !== 'invited') return kycChip(r.status);
+  const ok = r.sent_ok || [], bad = r.sent_fail || [];
+  if (ok.length) return `<span class="chip info">Link sent</span><div class="small muted">by ${esc(ok.map(v => v === 'whatsapp' ? 'WhatsApp' : 'email').join(' + '))}</div>`;
+  if (bad.length) return `<span class="chip bad" title="${esc(bad.join(' | '))}">Not delivered</span><div class="small muted">${esc(String(bad[bad.length - 1]).replace(/^(Email|WhatsApp) failed: /, '').slice(0, 70))}</div>`;
+  return '<span class="chip">Link created</span><div class="small muted">shared by hand (link / QR)</div>';
+};
 let KF = 'open';
 async function viewKyc(id) {
   if (id) return kycDetail(+id);
@@ -1238,7 +1246,7 @@ async function viewKyc(id) {
       ${rows.map(r => `<tr class="click" data-go="#/kyc/${r.id}"><td class="nowrap">${esc(r.ref || '#' + r.id)}<div class="small muted">${esc(r.source)}</div></td><td><b>${esc(r.company || '')}</b><div class="small muted">${esc(r.phone || '')} ${esc(r.email || '')}</div></td>
         <td>${esc(r.gstin || '')}</td><td>${esc(r.segment === 'Other' ? r.segment_other : r.segment || '')}<div class="small muted">${esc(r.usage || '')}</div></td><td>${esc([r.district, r.state].filter(Boolean).join(', '))}</td>
         <td class="n">${r.files || '—'}</td><td>${r.dup_n ? `<span class="chip bad">${r.dup_n} duplicate?</span> ` : ''}${r.warn_n ? `<span class="chip warn">${r.warn_n} to check</span>` : ''}</td>
-        <td>${kycChip(r.status)}${r.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(r.card_code)}">${esc(r.card_code)}</a></div>` : ''}</td><td class="nowrap">${fdate(r.submitted_at || r.created_at)}</td></tr>`).join('')}</table>` : '<div class="empty">Nothing here.</div>';
+        <td>${kycSentChip(r)}${r.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(r.card_code)}">${esc(r.card_code)}</a></div>` : ''}</td><td class="nowrap">${fdate(r.submitted_at || r.created_at)}</td></tr>`).join('')}</table>` : '<div class="empty">Nothing here.</div>';
     bindRowLinks($('#ktab'));
   };
   $$('.seg [data-k]').forEach(b => b.onclick = () => { KF = b.dataset.k; viewKyc(); });
