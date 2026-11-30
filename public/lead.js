@@ -89,8 +89,10 @@
     Array.prototype.forEach.call(document.querySelectorAll('a[href*="wa.me/"],a[href*="api.whatsapp.com/send"]'), function (a) {
       try {
         var u = new URL(a.href);
-        if (u.searchParams.get('text')) return;   // keep a message someone already wrote
-        u.searchParams.set('text', text); a.href = u.toString();
+        var cur = u.searchParams.get('text') || '';
+        if (/\((website|google ads)/i.test(cur)) return;
+        // keep a message already on the button and add the source tag after it
+        u.searchParams.set('text', cur ? cur.trim() + ' ' + (cameFromAds ? '(website - google ads)' : '(website)') : text); a.href = u.toString();
       } catch (e) { /* ignore */ }
     });
   }

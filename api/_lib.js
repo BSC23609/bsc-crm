@@ -56,7 +56,7 @@ export const DEFAULT_CFG = {
           notifyOwner: false, followUp: true, autoAssign: true, useAi: true,
           categories: [
             { key: 'plates', label: 'HR Plate & Structurals', owners: [], words: ['hr plate', 'plate', 'plates', 'ms plate', 'chequered', 'base plate', 'beam', 'beams', 'ismb', 'ismc', 'isa', 'npb', 'wpb', 'channel', 'angle', 'joist', 'structural', 'structurals', 'flat', 'flats', 'flange', 'web', 'e250', 'e350', 'e450', 'e550', 'is2062', 'is 2062', 'cut to length', 'ctl', 'slitting', 'shearing', 'profile cutting', 'job work', 'hr sheet'] },
-            { key: 'trading', label: 'Trading', owners: [], words: ['hr coil', 'cr coil', 'crca', 'coil', 'coils', 'cr sheet', 'gp sheet', 'gp coil', 'gi coil', 'gi sheet', 'galvanised', 'galvanized', 'hrpo', 'pipe', 'pipes', 'tube', 'tubes', 'sail', 'rinl', 'jsw', 'tata steel'] },
+            { key: 'trading', label: 'Trading', owners: [], words: ['ppgi', 'ppgl', 'pre painted', 'pre-painted', 'hr coil', 'cr coil', 'crca', 'coil', 'coils', 'cr sheet', 'gp sheet', 'gp coil', 'gi coil', 'gi sheet', 'galvanised', 'galvanized', 'hrpo', 'pipe', 'pipes', 'tube', 'tubes', 'sail', 'rinl', 'jsw', 'tata steel'] },
             { key: 'tmt', label: 'TMT', owners: [], words: ['tmt', 'rebar', 'rebars', 'fe500', 'fe 500', 'fe500d', 'fe550', 'fe 550', 'fe550d', 'saria', 'sariya', 'rod', 'rods', 'binding wire', 'tor steel'] }
           ],
           generalOwners: [],      // BSC chats whose category is not clear
@@ -66,7 +66,8 @@ export const DEFAULT_CFG = {
           },
           // pre-filled WhatsApp texts (website button, Google Ads message asset): first message containing the phrase
           // gets that lead source and is treated as a Bharat Steel chat straight away
-          tags: [{ phrase: '(website - google ads)', source: 'Google Ads – website WhatsApp' }, { phrase: '(website)', source: 'Website – WhatsApp' }, { phrase: '(google ads)', source: 'Google Ads – WhatsApp' }],
+          tags: [{ phrase: '(website - google ads)', source: 'Google Ads – website WhatsApp' }, { phrase: '(website)', source: 'Website – WhatsApp' }, { phrase: '(google ads)', source: 'Google Ads – WhatsApp' },
+                 { phrase: 'welcome to bharat steel', source: 'Website – WhatsApp' }],   // the site's existing WhatsApp button text
           operators: {},          // WATI operator email/name -> 'bsc' | 'bsc:plates' | 'metfraa' | 'crayon' | 'not_lead'
           ads: {} },              // ad id / ad link -> same values
   watiTemplates: {},
@@ -404,6 +405,16 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_wa_contacts ADD COLUMN IF NOT EXISTS src TEXT`;
     await sql`UPDATE crm_config SET data = jsonb_set(data, '{gadsKey}', to_jsonb(${crypto.randomBytes(15).toString('base64url')}::text)) WHERE id = 1 AND NOT (data ? 'gadsKey')`;
     await presetWatiOwners(sql);
+    const [m2] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_web_getquote', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
+    if (m2) {   // bharatsteels.in/get-quote: PPGI / PPGL product -> Trading; site WhatsApp button text -> Website – WhatsApp
+      const [row] = await sql`SELECT data FROM crm_config WHERE id = 1`;
+      const w = row?.data?.wati;
+      if (w) {
+        if (Array.isArray(w.categories)) for (const c of w.categories) if (c.key === 'trading') for (const x of ['ppgi', 'ppgl', 'pre painted', 'pre-painted']) if (!(c.words || []).includes(x)) (c.words ||= []).unshift(x);
+        if (Array.isArray(w.tags) && !w.tags.some(t => /welcome to bharat steel/i.test(t.phrase))) w.tags.push({ phrase: 'welcome to bharat steel', source: 'Website – WhatsApp' });
+        await sql`UPDATE crm_config SET data = jsonb_set(data, '{wati}', ${JSON.stringify(w)}::jsonb) WHERE id = 1`;
+      }
+    }
     await presetGeneralOwners(sql);
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS operator TEXT`;
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS ad TEXT`;

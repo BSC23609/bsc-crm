@@ -44,7 +44,7 @@ export function keywordSort(text, cfg) {
   const all = buckets.flatMap((b, i) => b.words.map(w => ({ w: String(w).toLowerCase().trim(), i }))).filter(x => x.w).sort((a, b) => b.w.length - a.w.length);
   const hits = buckets.map(() => []);
   for (const { w, i } of all) {
-    const re = new RegExp(`(?<=[^a-z0-9])${reEsc(w)}(?=[^a-z0-9])`, 'g');
+    const re = new RegExp(`(?<=[^a-z0-9])${reEsc(w)}(?:s|es)?(?=[^a-z0-9])`, 'g');   // plural forms count too
     if (re.test(t)) { hits[i].push(w); t = t.replace(re, ' # '); }
   }
   const byCo = {};
@@ -267,8 +267,8 @@ const FIELD = {
   phone: /phone|mobile|contact[_ -]?no|whatsapp|^tel/i,
   email: /e-?mail/i,
   city: /city|location|place|district/i,
-  product: /product|material|requirement|category|item|service/i,
-  message: /message|enquiry|inquiry|comments?|details|query|description|remarks/i
+  product: /product|material|category|item|service/i,
+  message: /message|enquiry|inquiry|comments?|details|query|description|remarks|requirement/i
 };
 // paid or organic, from what /lead.js remembered about the visitor's first landing (gclid / utm_*)
 export function webSource(a = {}) {
