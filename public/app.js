@@ -1677,6 +1677,7 @@ async function adminWati() {
       <b>1</b> who the chat is assigned to in WATI, <b>2</b> the ad it came from, <b>3</b> the keywords below, <b>4</b> Claude reading the messages${d.aiReady ? '' : ' <span class="chip warn">ANTHROPIC_API_KEY not set</span>'}.
       Chats still unclear (e.g. just "Hi") wait under <b>Leads → To sort</b> until more messages arrive or someone picks. Only Bharat Steel chats become leads.</p>
     ${d.sorted?.length ? `<p class="small">Last 30 days: ${d.sorted.map(x => `<span class="chip ${x.status === 'bsc' ? 'ok' : x.status === 'pending' ? 'warn' : ''}">${esc(SORT_L[x.status] || x.status)} ${x.n}</span>`).join(' ')}</p>` : ''}
+    ${w.ownerSetup && !w.ownersManual && (w.ownerSetup.missing.length || w.ownerSetup.ambiguous.length) ? `<div class="banner warn small">Salesperson set-up: ${w.ownerSetup.missing.length ? `<b>not found in Admin → Users:</b> ${esc(w.ownerSetup.missing.join(', '))}. ` : ''}${w.ownerSetup.ambiguous.length ? `<b>more than one match:</b> ${esc(w.ownerSetup.ambiguous.join('; '))}. ` : ''}Tick the right people below and save.</div>` : ''}
     ${chk('wAi', w.useAi, 'Use Claude when the keywords don\'t decide')}
     ${chk('wAa', w.autoAssign, 'Assign new BSC leads automatically to the salespeople of their category', 'more than one person = they take turns; none ticked = goes to the "category not clear" people, else unassigned')}
     <div class="tw"><table><tr><th style="width:190px">Bharat Steel category</th><th>Salespeople</th><th>Keywords (comma separated)</th></tr>

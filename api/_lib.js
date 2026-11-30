@@ -69,6 +69,32 @@ export const DEFAULT_CFG = {
   watiTemplates: {},             // template-name overrides: { ar, feedback, enq, followup, lead, kyc }
   rejectReasons: ['MOQ not met', 'Product not available', 'Grade / size not available', 'Price not matching', 'Delivery timeline not possible', 'Credit / payment terms', 'Customer not responding', 'Went to competitor', 'Requirement dropped', 'Other']
 };
+// One-time owner set-up asked for on 30 Nov 2026: HR Plate & Structurals -> Varsha, Aarthi, Swathika; TMT -> Venkatesh, Swetha;
+// Trading -> Dhanraj, Archana. Staff are found by first name in Admin -> Users. Re-tried at each start until everyone is found,
+// and stops for good once an admin saves the WATI settings by hand.
+const WATI_PRESET = { plates: [['varsha'], ['aarthi', 'arthi', 'aarti'], ['swathika', 'swadhika', 'swathiga']], tmt: [['venkatesh', 'venkatesan'], ['swetha', 'shwetha', 'sweta']], trading: [['dhanraj', 'dhanaraj', 'dhanraaj'], ['archana']] };
+async function presetWatiOwners(sql) {
+  const [row] = await sql`SELECT data FROM crm_config WHERE id = 1`;
+  const w = row?.data?.wati || {};
+  if (w.ownersManual || w.ownerSetup?.done) return;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role <> 'viewer'`;
+  const first = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, ' ').trim().split(/\s+/)[0] || '';
+  const cats = (Array.isArray(w.categories) && w.categories.length ? w.categories : DEFAULT_CFG.wati.categories).map(c => ({ ...c }));
+  const missing = [], ambiguous = [];
+  for (const c of cats) {
+    const want = WATI_PRESET[c.key]; if (!want) continue;
+    const owners = [];
+    for (const names of want) {
+      const hit = staff.filter(u => names.includes(first(u.name)));
+      if (hit.length === 1) owners.push(hit[0].k);
+      else (hit.length ? ambiguous : missing).push(names[0][0].toUpperCase() + names[0].slice(1) + (hit.length ? ` (${hit.map(u => u.name).join(' / ')})` : ''));
+    }
+    c.owners = [...new Set([...(c.owners || []), ...owners])];
+  }
+  const done = !missing.length && !ambiguous.length;
+  const next = { ...w, categories: cats, autoAssign: true, ownerSetup: { done, missing, ambiguous, at: new Date().toISOString() } };
+  await sql`UPDATE crm_config SET data = jsonb_set(data, '{wati}', ${JSON.stringify(next)}::jsonb) WHERE id = 1`;
+}
 export async function loadConfig() {
   const rows = await getSql()`SELECT data FROM crm_config WHERE id = 1`;
   const d = rows[0]?.data || {};
@@ -351,6 +377,7 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS last_inbound_at TIMESTAMPTZ`;
     await sql`CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_wa_phone ON crm_leads(phone) WHERE channel = 'whatsapp'`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS category TEXT`;
+    await presetWatiOwners(sql);
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS operator TEXT`;
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS ad TEXT`;
     // one row per WhatsApp number: which company the chat belongs to, and the conversation so far (for sorting)
