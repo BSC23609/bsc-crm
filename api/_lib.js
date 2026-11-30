@@ -64,9 +64,14 @@ export const DEFAULT_CFG = {
             metfraa: { label: 'Metfraa', words: ['peb', 'pre engineered', 'pre-engineered', 'preengineered', 'steel building', 'warehouse', 'factory shed', 'industrial shed', 'shed', 'godown', 'mezzanine', 'factory building', 'building construction', 'turnkey', 'metfraa'] },
             crayon: { label: 'Crayon', words: ['roofing', 'roof', 'roof sheet', 'colour coated', 'color coated', 'profile sheet', 'polycarbonate', 'screw', 'screws', 'self drilling', 'sds', 'electrode', 'electrodes', 'welding rod', 'grinding wheel', 'cutting wheel', 'turbo ventilator', 'ventilator', 'purlin', 'purlins', 'agrico', 'colouron', 'pragati', 'deck sheet', 'crayon'] }
           },
+          // pre-filled WhatsApp texts (website button, Google Ads message asset): first message containing the phrase
+          // gets that lead source and is treated as a Bharat Steel chat straight away
+          tags: [{ phrase: '(website - google ads)', source: 'Google Ads – website WhatsApp' }, { phrase: '(website)', source: 'Website – WhatsApp' }, { phrase: '(google ads)', source: 'Google Ads – WhatsApp' }],
           operators: {},          // WATI operator email/name -> 'bsc' | 'bsc:plates' | 'metfraa' | 'crayon' | 'not_lead'
           ads: {} },              // ad id / ad link -> same values
-  watiTemplates: {},             // template-name overrides: { ar, feedback, enq, followup, lead, kyc }
+  watiTemplates: {},
+  // Website forms (bharatsteels.in, plain HTML + /lead.js) and Google Ads lead forms (webhook) — Admin → Website & Google Ads
+  web: { capture: true, origins: ['https://bharatsteels.in', 'https://www.bharatsteels.in'] },             // template-name overrides: { ar, feedback, enq, followup, lead, kyc }
   rejectReasons: ['MOQ not met', 'Product not available', 'Grade / size not available', 'Price not matching', 'Delivery timeline not possible', 'Credit / payment terms', 'Customer not responding', 'Went to competitor', 'Requirement dropped', 'Other']
 };
 // One-time owner set-up asked for on 30 Nov 2026: HR Plate & Structurals -> Varsha, Aarthi, Swathika; TMT -> Venkatesh, Swetha;
@@ -118,7 +123,8 @@ export async function loadConfig() {
   const w = { ...DEFAULT_CFG.wati, ...(d.wati || {}) };
   w.others = { ...DEFAULT_CFG.wati.others, ...(d.wati?.others || {}) };
   if (!Array.isArray(w.categories) || !w.categories.length) w.categories = DEFAULT_CFG.wati.categories;
-  return { ...DEFAULT_CFG, ...d, wati: w, watiTemplates: { ...(d.watiTemplates || {}) } };
+  if (!Array.isArray(w.tags)) w.tags = DEFAULT_CFG.wati.tags;
+  return { ...DEFAULT_CFG, ...d, wati: w, web: { ...DEFAULT_CFG.web, ...(d.web || {}) }, watiTemplates: { ...(d.watiTemplates || {}) } };
 }
 
 /* ============================== schema ============================== */
@@ -394,6 +400,9 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS last_inbound_at TIMESTAMPTZ`;
     await sql`CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_wa_phone ON crm_leads(phone) WHERE channel = 'whatsapp'`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS category TEXT`;
+    await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS ip TEXT`;
+    await sql`ALTER TABLE crm_wa_contacts ADD COLUMN IF NOT EXISTS src TEXT`;
+    await sql`UPDATE crm_config SET data = jsonb_set(data, '{gadsKey}', to_jsonb(${crypto.randomBytes(15).toString('base64url')}::text)) WHERE id = 1 AND NOT (data ? 'gadsKey')`;
     await presetWatiOwners(sql);
     await presetGeneralOwners(sql);
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS operator TEXT`;

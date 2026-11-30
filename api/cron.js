@@ -2,8 +2,8 @@
 // Daily clean-up of abandoned ledger-form drafts (and their uploaded files). Called by Vercel Cron.
 //   GET /api/cron   header  Authorization: Bearer <CRON_SECRET>   (Vercel adds it automatically)
 import { del } from '@vercel/blob';
-import { route, send, getSql, query, readBody, loadConfig } from './_lib.js';
-import { handleWati } from './_leads.js';
+import { route, send, getSql, query, readBody, loadConfig, clientIp } from './_lib.js';
+import { handleWati, handleWeb, handleGads } from './_leads.js';
 import { runMailSync } from './_mail.js';
 import { runReminders } from './_reminders.js';
 import { waitUntil } from '@vercel/functions';
@@ -11,6 +11,28 @@ import { waitUntil } from '@vercel/functions';
 export default route(async (req, res) => {
   // Inbound lead webhooks: /hook/wati?t=<token>  (rewritten to /api/cron?hook=wati). Token is in Admin → WATI.
   const hook = query(req).get('hook');
+  if (hook === 'web') {
+    // website forms (bharatsteels.in plain HTML + /lead.js). Public, so: allowed origins only, spam trap, time check, rate limit.
+    const cfg = await loadConfig();
+    const origin = String(req.headers.origin || '').replace(/\/+$/, '');
+    const ok = origin && cfg.web.origins.some(o => o.replace(/\/+$/, '').toLowerCase() === origin.toLowerCase());
+    if (ok) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type'); }
+    if (req.method === 'OPTIONS') { res.statusCode = ok ? 204 : 403; return res.end(); }
+    if (req.method !== 'POST') return send(res, 200, { ok: true, hook, note: 'Website lead address is correct. The /lead.js script posts forms here.' });
+    if (!ok) return send(res, 403, { error: 'This website is not allowed to send leads (Admin → Website & Google Ads → allowed websites)' });
+    let body; try { body = await readBody(req); } catch { return send(res, 400, { error: 'bad form data' }); }
+    const r = await handleWeb(body, { ip: clientIp(req) });
+    return send(res, 200, { ok: true, received: !/^ignored/.test(r.result || '') });
+  }
+  if (hook === 'gads') {
+    // Google Ads lead form webhook: the key is sent inside the body (google_key), set in Google Ads next to the URL
+    const cfg = await loadConfig();
+    if (req.method !== 'POST') return send(res, 200, { ok: true, hook, note: 'Google Ads webhook address is correct.' });
+    let body; try { body = await readBody(req); } catch { return send(res, 400, { error: 'bad data' }); }
+    if (!cfg.gadsKey || body.google_key !== cfg.gadsKey) return send(res, 401, { error: 'bad key' });
+    const r = await handleGads(body);
+    return send(res, 200, { ok: true, result: r.result });
+  }
   if (hook) {
     const cfg = await loadConfig();
     if (!cfg.hookToken || query(req).get('t') !== cfg.hookToken) return send(res, 401, { error: 'bad token' });

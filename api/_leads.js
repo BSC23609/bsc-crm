@@ -10,7 +10,7 @@
 //   4. Claude reading the messages, when keywords give nothing or point to two companies
 //   5. otherwise it waits ("to sort") for more messages or for someone to pick on the Leads screen.
 // Only chats sorted to BSC become leads, owned by the salespeople of their BSC category.
-import { getSql, clean, cleanMulti, loadConfig, audit } from './_lib.js';
+import { getSql, clean, cleanMulti, loadConfig, audit, phoneDigits, emailOk } from './_lib.js';
 import { sapCheck } from './_mail.js';
 import { sendLeadAssigned } from './_notify.js';
 
@@ -139,7 +139,7 @@ export async function createInboundLead(sql, cfg, x) {
   const owner = x.owner !== undefined ? x.owner : await pickOwner(sql, cfg, x.category);
   const chk = await sapCheck(sql, { company: x.company || '', phone: x.phone, email: x.email, city: x.city });
   const company = clean(x.company || x.name || (x.phone ? 'WhatsApp ' + x.phone : 'Unknown'), 200);
-  const notes = [x.text ? `Messages so far:\n${cleanMulti(x.text, 1500)}` : '', x.company ? '' : 'Company name not given yet — update it after the first call.'].filter(Boolean).join('\n');
+  const notes = [x.text ? `${x.textLabel || 'Messages so far'}:\n${cleanMulti(x.text, 1500)}` : '', x.company ? '' : 'Company name not given yet — update it after the first call.'].filter(Boolean).join('\n');
   const product = x.category ? catLabel(cfg, x.category) : null;
   const rows = await sql`INSERT INTO crm_leads (company, contact, phone, email, city, source, source_detail, channel, category, stage, owner_email, notes, created_by, last_inbound_at,
       sap_status, match_basis, suggest_code)
@@ -167,7 +167,7 @@ export async function createInboundLead(sql, cfg, x) {
 // Turn a contact that is now sorted to BSC into a lead (used by the webhook and by manual sorting).
 export async function contactToLead(sql, cfg, c, { owner } = {}) {
   const r = await createInboundLead(sql, cfg, { channel: 'whatsapp', name: c.name, phone: c.phone, text: c.conv, category: c.category, owner,
-    source: c.ad ? 'WhatsApp ad' : 'WhatsApp', source_detail: c.ad ? clean(c.ad, 300) : null });
+    source: c.src || (c.ad ? 'WhatsApp ad' : 'WhatsApp'), source_detail: c.ad ? clean(c.ad, 300) : null });
   if (r.duplicate) {
     const [l] = await sql.query(`SELECT id FROM crm_leads WHERE ${d10('phone')} = $1 ORDER BY id DESC LIMIT 1`, [c.phone.replace(/\D/g, '').slice(-10)]);
     if (l) await sql`UPDATE crm_wa_contacts SET lead_id = ${l.id} WHERE phone = ${c.phone}`;
@@ -242,7 +242,12 @@ export async function handleWati(payload, { test = false } = {}) {
     return done(`existing SAP customer ${chk.code} (${chk.name || ''}) — not added as a lead${logged ? '; message added to the customer timeline' : ''}`);
   }
 
-  const s = await sortContact(c, cfg);
+  // pre-filled text from the website / Google Ads WhatsApp button: source known and it is a Bharat Steel chat
+  const tag = !c.src && (cfg.wati.tags || []).find(t => t.phrase && c.conv.toLowerCase().includes(String(t.phrase).toLowerCase()));
+  if (tag) { c.src = clean(tag.source, 60); await sql`UPDATE crm_wa_contacts SET src = ${c.src} WHERE phone = ${phone}`; }
+  let s;
+  if (tag) { const k = keywordSort(c.conv, cfg); s = { company: 'bsc', category: k.found && k.company === 'bsc' ? k.category : null, how: 'pre-filled message', note: `${tag.phrase} → ${c.src}` }; }
+  else s = await sortContact(c, cfg);
   if (s.pending) { await sql`UPDATE crm_wa_contacts SET note = ${s.note} WHERE phone = ${phone}`; return done(`to sort: ${s.note} — waiting for more messages or for someone to pick the company on the Leads screen`); }
   await sql`UPDATE crm_wa_contacts SET status = ${s.company}, category = ${s.category}, how = ${s.how}, note = ${s.note}, decided_by = 'auto', decided_at = now() WHERE phone = ${phone}`;
   const label = targetText(s, cfg);
@@ -252,4 +257,107 @@ export async function handleWati(payload, { test = false } = {}) {
   const who = r.owner ? `assigned to ${r.ownerName}` : 'unassigned';
   const note = r.notified ? (r.notified.ok ? ', owner told on WhatsApp' : `, owner not told: ${r.notified.message}`) : '';
   return done(`new lead #${r.id} — ${label} (${s.how}${s.note ? ': ' + s.note : ''}), ${who}${note}${chk.status === 'possible' ? `; may be SAP customer ${chk.suggest}` : ''}`, r.id);
+}
+
+/* ---------------- website forms and Google Ads lead forms ---------------- */
+const pick = (o, re) => { for (const [k, v] of Object.entries(o)) if (re.test(k) && String(v ?? '').trim()) return String(v).trim(); return ''; };
+const FIELD = {
+  name: /^(full[_ -]?name|name|your[_ -]?name|contact[_ -]?(name|person)|fname|first[_ -]?name)$/i,
+  company: /company|firm|organi[sz]ation|business/i,
+  phone: /phone|mobile|contact[_ -]?no|whatsapp|^tel/i,
+  email: /e-?mail/i,
+  city: /city|location|place|district/i,
+  product: /product|material|requirement|category|item|service/i,
+  message: /message|enquiry|inquiry|comments?|details|query|description|remarks/i
+};
+// paid or organic, from what /lead.js remembered about the visitor's first landing (gclid / utm_*)
+export function webSource(a = {}) {
+  const med = String(a.utm_medium || '').toLowerCase(), src = String(a.utm_source || '').toLowerCase();
+  const camp = [a.utm_campaign, a.utm_term].filter(Boolean).join(' / ');
+  const page = a.landing ? `landed on ${String(a.landing).replace(/^https?:\/\/[^/]+/, '').split('?')[0] || '/'}` : '';
+  if (a.gclid || a.gbraid || a.wbraid || (src === 'google' && /cpc|ppc|paid/.test(med))) return { source: 'Google Ads – website', detail: [camp || 'Google Ads click', page].filter(Boolean).join(' · ') };
+  if (/cpc|ppc|paid|display|cpm|social[_-]?paid/.test(med)) return { source: 'Website – paid campaign', detail: [src, camp, page].filter(Boolean).join(' · ') };
+  const ref = a.referrer ? String(a.referrer).replace(/^https?:\/\//, '').split('/')[0] : '';
+  return { source: 'Website – organic', detail: [src && `utm ${src}`, ref && !/bharatsteels\.in$/i.test(ref) ? `from ${ref}` : '', page].filter(Boolean).join(' · ') || null };
+}
+
+// x: { channel: 'web'|'gads', ext, ip, name, company, phone, email, city, product, message, extra, source, detail, test }
+async function captureForm(x) {
+  const sql = getSql();
+  const phone = (() => { const d = phoneDigits(x.phone); return /^[6-9]\d{9}$/.test(d) ? d : d.length >= 8 ? '+' + d : ''; })();
+  const email = emailOk(x.email) ? String(x.email).trim().toLowerCase() : '';
+  const text = [x.product && `Product: ${x.product}`, x.message, x.extra].filter(Boolean).join('\n');
+  const ins = await sql`INSERT INTO crm_lead_events (channel, ext_id, phone, name, text, ip, payload)
+    VALUES (${x.test ? x.channel + '-test' : x.channel}, ${String(x.ext || Date.now() + Math.random())}, ${phone || email || null}, ${clean(x.name || x.company, 120) || null}, ${text || null}, ${x.ip || null}, ${JSON.stringify(x.raw || {})}::jsonb)
+    ON CONFLICT (channel, ext_id) DO NOTHING RETURNING id`;
+  if (!ins.length) return { result: 'duplicate (already received)' };
+  const evId = ins[0].id;
+  const done = async (result, leadId = null) => { await sql`UPDATE crm_lead_events SET result = ${result}, lead_id = ${leadId} WHERE id = ${evId}`; return { result, lead_id: leadId }; };
+  const cfg = await loadConfig();
+  if (!cfg.web.capture && !x.test) return done('not captured: website / Google Ads capture is off (Admin → Website & Google Ads)');
+  if (x.dry) return done(`Google Ads test lead received OK (${clean(x.name, 60) || 'no name'}) — test leads are not added`);
+  if (!phone && !email) return done('ignored: no phone number or email in the form');
+  const p10 = phone.replace(/\D/g, '').slice(-10);
+  const label = x.channel === 'gads' ? 'Google Ads lead form' : 'Website form';
+
+  // already a lead -> note on it (and its owner sees it as a follow-up)
+  const [lead] = await sql.query(`SELECT id, owner_email, company FROM crm_leads WHERE ($1 <> '' AND ${d10('phone')} = $1) OR ($2 <> '' AND lower(email) = $2) ORDER BY id DESC LIMIT 1`, [p10 || '', email]);
+  if (lead) {
+    await sql`UPDATE crm_leads SET last_inbound_at = now() WHERE id = ${lead.id}`;
+    await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, follow_up_at, done, owner_email, created_by)
+      VALUES (${lead.id}, 'call', ${label + ' filled again — call back'}, ${text || null}, ${istToday()}, false, ${lead.owner_email}, ${x.channel.toUpperCase()})`;
+    return done(`existing lead #${lead.id} (${lead.company}): call-back follow-up added for its owner`, lead.id);
+  }
+  // existing SAP customer -> follow-up for the customer's salesperson (not a new lead)
+  const chk = await sapCheck(sql, { company: x.company || '', phone, email, city: x.city });
+  if (chk.status === 'existing' && cfg.wati.skipCustomers) {
+    const [u] = await sql`SELECT COALESCE(us.email, 'emp:' || lower(us.emp_code), 'uid:' || us.id) AS k, us.name FROM crm_customers c JOIN crm_users us ON us.slp_code = c.slp_code AND us.active
+      WHERE c.card_code = ${chk.code} LIMIT 1`;
+    const k = keywordSort(text, cfg);
+    const owner = u?.k || await pickOwner(sql, cfg, k.found && k.company === 'bsc' ? k.category : null);
+    await sql`INSERT INTO crm_activities (card_code, type, subject, notes, follow_up_at, done, owner_email, created_by)
+      VALUES (${chk.code}, 'call', ${label + ' from existing customer — call back'}, ${[x.name && 'From: ' + x.name, text].filter(Boolean).join('\n') || null}, ${istToday()}, false, ${owner}, ${x.channel.toUpperCase()})`;
+    const [on] = !u && owner ? await sql`SELECT name FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}` : [];
+    return done(`existing SAP customer ${chk.code} (${chk.name || ''}) — call-back follow-up for ${u?.name || on?.name || 'nobody (no owner set)'}`);
+  }
+  const k = keywordSort([x.product, x.message].join(' '), cfg);
+  const category = k.found && k.company === 'bsc' ? k.category : null;
+  const r = await createInboundLead(sql, cfg, { channel: x.channel, name: x.name, company: x.company, phone, email, city: x.city, text, textLabel: label,
+    source: x.source, source_detail: clean(x.detail, 300) || null, category });
+  if (r.duplicate) return done('duplicate lead');
+  await audit(x.channel.toUpperCase(), 'lead_captured', { id: r.id, source: x.source });
+  const cat = category ? ' – ' + catLabel(cfg, category) : '';
+  return done(`new lead #${r.id} (${x.source}${cat}), ${r.owner ? 'assigned to ' + r.ownerName : 'unassigned'}${r.notified ? (r.notified.ok ? ', owner told on WhatsApp' : ', owner not told: ' + r.notified.message) : ''}`, r.id);
+}
+
+// body from /lead.js: { id, f: {form fields}, a: {gclid, utm_*, landing, referrer}, page, ms, hp }
+export async function handleWeb(body, { ip, test = false } = {}) {
+  const b = body || {}, f = b.f && typeof b.f === 'object' ? b.f : {};
+  if (b.hp) return { result: 'ignored (spam trap)' };
+  if (!test && Number(b.ms) > 0 && Number(b.ms) < 2500) return { result: 'ignored (filled too fast — bot)' };
+  if (ip && !test) {
+    const [{ n }] = await getSql()`SELECT COUNT(*)::int AS n FROM crm_lead_events WHERE channel = 'web' AND ip = ${ip} AND received_at > now() - interval '1 hour'`;
+    if (n >= 20) return { result: 'ignored (too many from this network)' };
+  }
+  const used = new Set(), get = key => { for (const [k, v] of Object.entries(f)) if (!used.has(k) && FIELD[key].test(k) && String(v ?? '').trim()) { used.add(k); return clean(v, key === 'message' ? 2000 : 200); } return ''; };
+  const v = {}; for (const key of ['email', 'phone', 'name', 'company', 'city', 'product', 'message']) v[key] = get(key);
+  const extra = Object.entries(f).filter(([k, val]) => !used.has(k) && !/^(_|g-recaptcha|cf-|submit|website_url|hp)/i.test(k) && String(val ?? '').trim()).map(([k, val]) => `${k}: ${clean(val, 300)}`).join('\n');
+  const src = webSource(b.a || {});
+  return captureForm({ channel: 'web', ext: b.id, ip, ...v, extra, source: src.source, detail: [src.detail, b.page && `form on ${String(b.page).replace(/^https?:\/\/[^/]+/, '')}`].filter(Boolean).join(' · '), test, raw: { f, a: b.a, page: b.page } });
+}
+
+// Google Ads lead form webhook: { google_key, lead_id, user_column_data:[{column_id, column_name, string_value}], campaign_id, form_id, gcl_id, is_test }
+export async function handleGads(body, { test = false } = {}) {
+  const b = body || {};
+  const cols = Array.isArray(b.user_column_data) ? b.user_column_data : [];
+  const val = id => clean(cols.find(c => String(c.column_id || '').toUpperCase() === id)?.string_value, 300);
+  const KNOWN = ['FULL_NAME', 'FIRST_NAME', 'LAST_NAME', 'PHONE_NUMBER', 'EMAIL', 'WORK_EMAIL', 'COMPANY_NAME', 'CITY', 'POSTAL_CODE', 'JOB_TITLE', 'WORK_PHONE'];
+  const name = val('FULL_NAME') || [val('FIRST_NAME'), val('LAST_NAME')].filter(Boolean).join(' ');
+  const extra = cols.filter(c => !KNOWN.includes(String(c.column_id || '').toUpperCase()) && c.string_value)
+    .map(c => `${clean(c.column_name || c.column_id, 120)}: ${clean(c.string_value, 500)}`).join('\n');
+  const r = await captureForm({ channel: 'gads', ext: b.lead_id || null, name, company: val('COMPANY_NAME'), phone: val('PHONE_NUMBER') || val('WORK_PHONE'), email: val('EMAIL') || val('WORK_EMAIL'),
+    city: [val('CITY'), val('POSTAL_CODE')].filter(Boolean).join(' '), message: [val('JOB_TITLE') && 'Job title: ' + val('JOB_TITLE'), extra].filter(Boolean).join('\n'),
+    source: 'Google Ads – lead form', detail: [b.campaign_id && `campaign ${b.campaign_id}`, b.form_id && `form ${b.form_id}`, b.is_test && 'TEST'].filter(Boolean).join(' · '),
+    test, dry: !!b.is_test && !test, raw: b });
+  return r;
 }

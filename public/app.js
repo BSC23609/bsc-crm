@@ -1123,7 +1123,7 @@ async function viewLeads() {
       && (!LF.cat || (LF.cat === '-' ? !l.category : l.category === LF.cat)));
     $('#lcnt').textContent = `${rows.length} lead${rows.length === 1 ? '' : 's'}${rows.some(l => !l.owner_email) ? ` · ${rows.filter(l => !l.owner_email).length} unassigned` : ''}`;
     $('#kb').innerHTML = d.stages.map(s => { const g = rows.filter(l => l.stage === s); return `<div class="col"><h3><span>${STAGE_L[s]}</span><span>${g.length}${g.some(l => l.est_mt) ? ' · ' + Math.round(g.reduce((a, l) => a + num(l.est_mt), 0)) + ' MT' : ''}</span></h3>
-      ${g.map(l => `<div class="lead" data-lead="${l.id}"><div class="c">${esc(l.company)} ${l.channel === 'whatsapp' ? `<span class="chip ok" title="Captured from WhatsApp${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${l.source === 'WhatsApp ad' ? 'WA ad' : 'WA'}</span>` : ''} ${l.sap_status === 'existing' ? '<span class="chip ok" title="Already an SAP customer">SAP</span>' : l.sap_status === 'possible' ? '<span class="chip warn" title="Possibly an SAP customer">SAP?</span>' : ''}</div><div class="m">${esc([l.contact, l.city].filter(Boolean).join(' · '))}</div>
+      ${g.map(l => `<div class="lead" data-lead="${l.id}"><div class="c">${esc(l.company)} ${l.channel === 'whatsapp' ? `<span class="chip ok" title="${esc(l.source || 'WhatsApp')}${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${/google ads/i.test(l.source || '') ? 'WA · Ads' : l.source === 'WhatsApp ad' ? 'WA ad' : /website/i.test(l.source || '') ? 'WA · Web' : 'WA'}</span>` : ''}${l.channel === 'web' ? `<span class="chip info" title="${esc(l.source || '')}${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${/google ads/i.test(l.source || '') ? 'Web · Ads' : /paid/i.test(l.source || '') ? 'Web · Paid' : 'Web'}</span>` : ''}${l.channel === 'gads' ? `<span class="chip warn" title="${esc(l.source_detail || '')}">Ads form</span>` : ''} ${l.sap_status === 'existing' ? '<span class="chip ok" title="Already an SAP customer">SAP</span>' : l.sap_status === 'possible' ? '<span class="chip warn" title="Possibly an SAP customer">SAP?</span>' : ''}</div><div class="m">${esc([l.contact, l.city].filter(Boolean).join(' · '))}</div>
         ${l.category ? `<div class="m"><span class="chip info">${esc((d.categories.find(c => c.key === l.category) || {}).label || l.category)}</span></div>` : ''}
         <div class="m">${esc(l.product || '')}${l.est_mt ? ` · ${num(l.est_mt)} MT/month` : ''}</div>
         ${l.next_action_at ? `<div class="m"><span class="chip ${d10(l.next_action_at) < t ? 'bad' : 'info'}">Next: ${fdate(l.next_action_at)}</span></div>` : ''}
@@ -1171,7 +1171,8 @@ async function leadModal(l, d) {
   const acts = l.id ? (await api('/api/crm', { action: 'activities', lead_id: l.id })).rows : [];
   const wa = l.phone && /^\d{10}$/.test(l.phone) ? 'https://wa.me/91' + l.phone : null;
   modal(`<h2>${l.id ? esc(l.company) : 'New lead'} ${l.id ? `<span class="chip">${STAGE_L[l.stage]}</span>` : ''}</h2>
-    ${l.channel === 'whatsapp' ? `<div class="banner ok small" style="margin-bottom:10px">Captured automatically from WhatsApp${l.source === 'WhatsApp ad' ? ' (Click-to-WhatsApp ad' + (l.source_detail ? ': ' + esc(l.source_detail) : '') + ')' : ''} on ${fdt(l.created_at)}.
+    ${l.channel === 'web' || l.channel === 'gads' ? `<div class="banner ok small" style="margin-bottom:10px">Captured automatically: <b>${esc(l.source || '')}</b>${l.source_detail ? ' — ' + esc(l.source_detail) : ''}, on ${fdt(l.created_at)}.${wa ? ` <a href="${wa}" target="_blank" rel="noopener">WhatsApp them</a>.` : ''}</div>` : ''}
+    ${l.channel === 'whatsapp' ? `<div class="banner ok small" style="margin-bottom:10px">Captured automatically from WhatsApp${l.source && l.source !== 'WhatsApp' ? ` (<b>${esc(l.source)}</b>${l.source_detail ? ': ' + esc(l.source_detail) : ''})` : ''} on ${fdt(l.created_at)}.
       Reply from the WATI team inbox${wa ? ` or <a href="${wa}" target="_blank" rel="noopener">open chat</a>` : ''}. Fill in the company name after the first call.</div>` : ''}
     <div class="fg"><div class="f"><label>Company *</label><input id="lc" value="${esc(l.company || '')}"></div><div class="f"><label>Contact person</label><input id="lp" value="${esc(l.contact || '')}"></div>
     <div class="f"><label>Designation</label><input id="lds" value="${esc(l.designation || '')}"></div>
@@ -1581,7 +1582,7 @@ async function viewAdmin() {
   loading();
   const [u, c] = await Promise.all([api('/api/users', { action: 'list' }), api('/api/users', { action: 'config' })]);
   const cfg = c.config, slpOpts = u.slps.map(s => [s.slp_code, `${s.slp_name || 'Code ' + s.slp_code} (${s.customers})`]);
-  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
+  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['web', 'Website & Google Ads'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
   $$('[data-ad]').forEach(b => b.onclick = () => { ADtab = b.dataset.ad; viewAdmin(); });
   if (ADtab === 'users') {
     const inp = (x, k, v, w) => `<input data-u="${x.id}" data-k="${k}" value="${esc(v || '')}" style="width:${w};border:1px solid var(--line);border-radius:6px;padding:5px">`;
@@ -1639,6 +1640,8 @@ async function viewAdmin() {
     $('#sGo').onclick = async () => { await api('/api/users', { action: 'save_config', config: { discountPerTon: +$('#sD').value, lowScore: +$('#sL').value, dormantDays: +$('#sDd').value, kycOpen: $('#sK').checked, feedbackOpen: $('#sF').checked, leadSources: lines('#sSo'), products: lines('#sPr'), lostReasons: lines('#sLr') } }); S.meta = await api('/api/crm', { action: 'meta' }); toast('Settings saved'); };
   } else if (ADtab === 'wati') {
     await adminWati();
+  } else if (ADtab === 'web') {
+    await adminWeb();
   } else {
     const { rows } = await api('/api/users', { action: 'audit' });
     $('#adb').innerHTML = `<div class="card"><div class="tw"><table><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th></tr>${rows.map(r => `<tr><td class="nowrap">${fdt(r.at)}</td><td>${esc(r.who || '')}</td><td>${esc(r.action)}</td><td class="small muted">${esc(JSON.stringify(r.detail || {}))}</td></tr>`).join('')}</table></div></div>`;
@@ -1742,6 +1745,69 @@ async function adminWati() {
       $('#wSimR').innerHTML = `<b>${esc(r.result)}</b>${r.lead_id ? ` — <a href="#/leads?id=${r.lead_id}">open lead</a>` : ''}`; }
     catch (e) { $('#wSimR').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
   };
+}
+
+async function adminWeb() {
+  const d = await api('/api/users', { action: 'web_get' }), w = d.web;
+  const code = t => `<pre style="background:#0f1a2c;color:#e6edf7;padding:10px 12px;border-radius:8px;font-size:12px;white-space:pre-wrap;margin:6px 0">${esc(t)}</pre>`;
+  const evChip = r => /^new lead/.test(r || '') ? 'ok' : /^existing|test lead received/.test(r || '') ? 'info' : /^(ignored|not captured|duplicate)/.test(r || '') ? '' : 'bad';
+  $('#adb').innerHTML = `
+  <div class="card" style="max-width:980px"><h2>Website enquiry forms (bharatsteels.in)</h2>
+    <p class="small muted">Every enquiry form on the website becomes a lead, marked <b>Google Ads – website</b> (visitor came from a Google Ads click), <b>Website – paid campaign</b> (other paid links with utm tags) or <b>Website – organic</b>. Checked against SAP and sorted into the BSC category by the keywords, then assigned like WhatsApp leads.</p>
+    <label style="display:block;margin:0 0 10px"><input type="checkbox" id="bCap" ${w.capture ? 'checked' : ''}> <b>Capture website and Google Ads leads</b></label>
+    <div class="f"><label>Step 1 — paste once in every page, just before &lt;/body&gt;</label>${code(`<script src="${d.base}/lead.js" defer></script>`)}</div>
+    <div class="f"><label>Step 2 — add <code>data-crm</code> to each enquiry form tag</label>${code(`<form data-crm ...>   (form keeps sending as it does now, and the CRM gets a copy)
+<form data-crm="only" data-crm-thanks="Thank you! We will call you shortly.">   (CRM only — no other form service needed)`)}
+      <div class="small muted">Boxes are recognised by their name: name, company, phone / mobile, email, city, product / requirement, message. Anything else is added to the lead's notes. Or put <code>data-auto</code> on the script tag to capture every form that has a phone or email box.</div></div>
+    <div class="f"><label>Websites allowed to send leads (one per line)</label><textarea id="bOr" rows="3">${esc(w.origins.join('\n'))}</textarea></div>
+  </div>
+
+  <div class="card" style="max-width:980px"><h2>Google Ads lead forms</h2>
+    <p class="small muted">In Google Ads → the campaign's <b>Lead form asset</b> → <b>Lead delivery</b> → <b>Webhook integration</b>, paste these two, then click <b>Send test data</b>. The test shows up in the log below (test leads are not added). Add it only to Bharat Steel campaigns' forms.</p>
+    <div class="fg"><div class="f" style="grid-column:span 2"><label>Webhook URL</label><input readonly value="${esc(d.base)}/hook/gads" style="font-family:monospace;font-size:12px"></div>
+      <div class="f"><label>Key</label><div class="toolbar" style="margin:0"><input id="bKey" readonly value="${esc(d.gadsKey)}" style="font-family:monospace;font-size:12px;flex:1"><button class="btn sm sec" id="bKeyNew">New key</button></div></div></div>
+  </div>
+
+  <div class="card" style="max-width:980px"><h2>WhatsApp from the website and Google Ads</h2>
+    <p class="small muted">These chats come through WATI. A first message containing one of these phrases gets that lead source and is treated as a <b>Bharat Steel</b> chat at once (no sorting needed). The website script adds the first two to the site's WhatsApp buttons by itself.
+      In Google Ads → <b>Message asset</b> (WhatsApp) set the pre-filled message to: <code>Hi Bharat Steel, I have an enquiry (google ads)</code></p>
+    <div class="tw"><table><tr><th>Phrase in the first message</th><th>Lead source</th><th></th></tr><tbody id="bTags">${d.tags.map(t => `<tr><td><input data-tp value="${esc(t.phrase)}" style="width:100%"></td><td><input data-ts value="${esc(t.source)}" style="width:100%"></td><td><button class="btn sm sec" data-tdel>✕</button></td></tr>`).join('')}</tbody></table></div>
+    <button class="btn sm sec" id="bTagAdd">+ Add phrase</button>
+  </div>
+
+  <div class="card" style="max-width:980px"><h2>Calls from Google Ads</h2>
+    <p class="small">Not connected yet. Google Ads call reports don't give the caller's full number, so calls have to come from the phone system the ad's number rings on (IVR / cloud telephony such as Exotel, Knowlarity, MyOperator, Tata Tele). Tell us which one and we connect it here.</p></div>
+
+  <div style="max-width:980px;margin:0 0 16px" class="toolbar"><span class="sp"></span><span class="err" id="bErr"></span><button class="btn" id="bSave">Save</button></div>
+
+  <div class="card" style="max-width:980px"><h2>Try it</h2>
+    <p class="small muted">Sends a made-up lead through the same steps (even while capture is off). It creates a real lead — delete it afterwards from Leads.</p>
+    <div class="fg"><div class="f"><label>Mobile</label><input id="btP" maxlength="10" inputmode="numeric" placeholder="98xxxxxxxx"></div><div class="f"><label>Name</label><input id="btN" value="Test contact"></div>
+      <div class="f"><label>Company</label><input id="btC" value="Test Fabricators"></div><div class="f" style="grid-column:1/-1"><label>Message</label><input id="btM" value="Need HR plate 12mm, 8 MT"></div></div>
+    <button class="btn sec" data-bt="organic">Website – organic</button> <button class="btn sec" data-bt="paid">Website – from Google Ads</button> <button class="btn sec" data-bt="gads">Google Ads lead form</button> <span id="btR" class="small"></span></div>
+
+  ${d.stats.length ? `<div class="card" style="max-width:980px"><h2>Leads by source — last 30 days</h2><div class="toolbar" style="flex-wrap:wrap">${d.stats.map(x => `<span class="chip info">${esc(x.source || '—')} · ${x.n}</span>`).join('')}</div></div>` : ''}
+  <div class="card"><h2>Received from the website and Google Ads <span class="sp"></span><button class="btn sm sec" id="bRef">Refresh</button></h2>
+    ${d.events.length ? `<div class="tw"><table><tr><th>When</th><th>From</th><th>Details</th><th>Result</th></tr>${d.events.map(e => `<tr><td class="nowrap small">${fdt(e.received_at)} <span class="chip">${/^gads/.test(e.channel) ? 'Google Ads' : 'website'}${/test/.test(e.channel) ? ' test' : ''}</span></td>
+      <td class="small">${esc(e.name || '')}<div class="muted">${esc(e.phone || '')}</div></td><td class="small" style="white-space:pre-wrap">${esc((e.text || '').slice(0, 160))}</td>
+      <td class="small"><span class="chip ${evChip(e.result)}">${esc(e.result || '…')}</span>${e.lead_id ? ` <a href="#/leads?id=${e.lead_id}">open lead</a>` : ''}</td></tr>`).join('')}</table></div>` : '<p class="muted small">Nothing yet.</p>'}</div>`;
+
+  const bindDel = () => $$('[data-tdel]').forEach(x => x.onclick = () => x.closest('tr').remove()); bindDel();
+  $('#bTagAdd').onclick = () => { $('#bTags').insertAdjacentHTML('beforeend', '<tr><td><input data-tp style="width:100%"></td><td><input data-ts style="width:100%"></td><td><button class="btn sm sec" data-tdel>✕</button></td></tr>'); bindDel(); };
+  $('#bRef').onclick = () => viewAdmin();
+  $('#bKeyNew').onclick = async () => { if (!confirm('Make a new key? Google Ads lead forms using the old key stop delivering until you paste the new one there.')) return; await api('/api/users', { action: 'web_key_new' }); viewAdmin(); };
+  $('#bSave').onclick = async () => {
+    $('#bErr').textContent = '';
+    const tags = $$('#bTags tr').map(r => ({ phrase: r.querySelector('[data-tp]').value.trim(), source: r.querySelector('[data-ts]').value.trim() })).filter(t => t.phrase && t.source);
+    try { await api('/api/users', { action: 'web_save', capture: $('#bCap').checked, origins: $('#bOr').value.split('\n').map(x => x.trim()).filter(Boolean), tags }); toast('Saved'); viewAdmin(); }
+    catch (e) { $('#bErr').textContent = e.message; }
+  };
+  $$('[data-bt]').forEach(b => b.onclick = async () => {
+    $('#btR').textContent = 'Running…';
+    try { const r = await api('/api/users', { action: 'web_test', kind: b.dataset.bt, phone: $('#btP').value, name: $('#btN').value, company: $('#btC').value, message: $('#btM').value });
+      $('#btR').innerHTML = `<b>${esc(r.result)}</b>${r.lead_id ? ` — <a href="#/leads?id=${r.lead_id}">open lead</a>` : ''}`; }
+    catch (e) { $('#btR').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  });
 }
 
 /* ================================================================= BOOT */

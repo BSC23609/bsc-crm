@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { route, send, readBody, getSql, needUser, hashPassword, audit, loadConfig, DEFAULT_CFG, emailOk, clean, commonPassword, phoneDigits } from './_lib.js';
 import { TEMPLATES, tplName, tplReset, watiPing, whatsappReady, appUrl } from './_notify.js';
-import { handleWati } from './_leads.js';
+import { handleWati, handleWeb, handleGads } from './_leads.js';
 
 const ROLES = ['admin', 'sales', 'viewer'];
 
@@ -149,6 +149,39 @@ export default route(async (req, res) => {
     return send(res, 200, { ok: true });
   }
   if (b.action === 'wati_test') return send(res, 200, await watiPing());
+
+  /* ---------------- Admin → Website & Google Ads ---------------- */
+  if (b.action === 'web_get') {
+    const cfg = await loadConfig();
+    const events = await sql`SELECT id, channel, received_at, phone, name, text, result, lead_id FROM crm_lead_events WHERE channel LIKE 'web%' OR channel LIKE 'gads%' ORDER BY id DESC LIMIT 60`;
+    const stats = await sql`SELECT source, COUNT(*)::int AS n FROM crm_leads WHERE created_at > now() - interval '30 days' AND channel IN ('web', 'gads', 'whatsapp') GROUP BY source ORDER BY n DESC`;
+    return send(res, 200, { web: cfg.web, tags: cfg.wati.tags, events, stats, base: appUrl(), gadsKey: cfg.gadsKey });
+  }
+  if (b.action === 'web_save') {
+    const cur = await loadConfig();
+    const origins = (Array.isArray(b.origins) ? b.origins : []).map(o => clean(o, 120).replace(/\/+$/, '').toLowerCase()).filter(o => /^https?:\/\/[a-z0-9.-]+(:\d+)?$/.test(o)).slice(0, 20);
+    if (!origins.length) return send(res, 400, { error: 'Add at least one website address, e.g. https://bharatsteels.in' });
+    const tags = (Array.isArray(b.tags) ? b.tags : []).map(t => ({ phrase: clean(t.phrase, 80), source: clean(t.source, 60) })).filter(t => t.phrase && t.source).slice(0, 20);
+    await sql`UPDATE crm_config SET data = ${JSON.stringify({ ...cur, web: { ...cur.web, capture: !!b.capture, origins }, wati: { ...cur.wati, tags } })}::jsonb, updated_at = now(), updated_by = ${me.email} WHERE id = 1`;
+    await audit(me.email, 'web_settings', { capture: !!b.capture });
+    return send(res, 200, { ok: true });
+  }
+  if (b.action === 'web_key_new') {
+    await sql`UPDATE crm_config SET data = jsonb_set(data, '{gadsKey}', to_jsonb(${crypto.randomBytes(15).toString('base64url')}::text)) WHERE id = 1`;
+    await audit(me.email, 'gads_key_new', {});
+    return send(res, 200, { ok: true });
+  }
+  if (b.action === 'web_test') {   // made-up website / Google Ads lead through the same steps (works with capture off)
+    const num = phoneDigits(b.phone);
+    if (!/^[6-9]\d{9}$/.test(num)) return send(res, 400, { error: 'Enter a 10-digit mobile number' });
+    const msg = clean(b.message, 500) || 'Need HR plate 12mm, 8 MT';
+    if (b.kind === 'gads') return send(res, 200, await handleGads({ lead_id: 'test-' + Date.now(), campaign_id: 'TEST', form_id: 'TEST',
+      user_column_data: [{ column_id: 'FULL_NAME', string_value: clean(b.name, 80) || 'Test contact' }, { column_id: 'PHONE_NUMBER', string_value: '+91' + num },
+        { column_id: 'COMPANY_NAME', string_value: clean(b.company, 120) }, { column_id: 'CITY', string_value: 'Chennai' }, { column_name: 'What do you need?', column_id: 'QUESTION_1', string_value: msg }] }, { test: true }));
+    return send(res, 200, await handleWeb({ id: 'test-' + Date.now(), f: { name: clean(b.name, 80) || 'Test contact', company: clean(b.company, 120), phone: num, message: msg },
+      a: b.kind === 'paid' ? { gclid: 'TEST', utm_campaign: 'test campaign', landing: 'https://bharatsteels.in/' } : { landing: 'https://bharatsteels.in/', referrer: 'https://www.google.com/' },
+      page: 'https://bharatsteels.in/contact.html', ms: 10000 }, { test: true }));
+  }
   if (b.action === 'wati_simulate') {   // runs a made-up incoming message through the same steps (works even with capture off)
     const num = phoneDigits(b.phone);
     if (!/^[6-9]\d{9}$/.test(num)) return send(res, 400, { error: 'Enter a 10-digit mobile number' });

@@ -208,6 +208,24 @@ How a chat is sorted (first rule that decides wins):
 
 Other rules: retried WATI deliveries are counted once; numbers already in Leads get the message in that lead's timeline (one note per 2 hours, full chat stays in WATI); SAP customers are skipped (message goes to the customer's timeline); staff mobiles are skipped; first messages with the ignore words are marked "not a lead". Metfraa / Crayon chats stay out of the CRM. Every received message and the decision is listed at the bottom of Admin → WATI. Template names for all CRM WhatsApp messages can be changed on the same page.
 
+### 12. Website and Google Ads leads
+
+All set up in **Admin → Website & Google Ads**. Every lead is checked against SAP, put in a BSC category by its keywords and assigned to that category's salespeople (same rules as WhatsApp, section 11). Already a lead → call-back follow-up for its owner. Existing SAP customer → call-back follow-up for the customer's salesperson.
+
+**Website forms (plain HTML)**
+1. Add once to every page, before `</body>`: `<script src="https://crm.bharatsteels.in/lead.js" defer></script>`
+2. Add `data-crm` to each enquiry `<form>` (the form keeps sending as it does now; the CRM gets a copy), or `data-crm="only" data-crm-thanks="…"` to use the CRM only.
+3. Boxes are recognised by name (name, company, phone/mobile, email, city, product/requirement, message); anything else goes to the notes.
+- Source: **Google Ads – website** (Google Ads click id in the landing URL, remembered 90 days), **Website – paid campaign** (utm_medium cpc/paid…), else **Website – organic**. Campaign and landing page are kept on the lead.
+- Spam protection: only the allowed websites, hidden spam trap, too-fast submissions dropped, 20 per hour per network.
+- The script also adds a pre-filled message to the site's wa.me links: "… (website)" or "… (website - google ads)".
+
+**Google Ads lead forms** — Lead form asset → Lead delivery → Webhook: URL `https://crm.bharatsteels.in/hook/gads` and the key shown in Admin. "Send test data" appears in the log (not added as a lead). Use it only on Bharat Steel campaigns.
+
+**WhatsApp from Google Ads** — set the WhatsApp message asset's pre-filled text to `Hi Bharat Steel, I have an enquiry (google ads)`. First messages containing a listed phrase get that source (Google Ads – WhatsApp, Website – WhatsApp, Google Ads – website WhatsApp) and count as Bharat Steel at once.
+
+**Calls from Google Ads** — not connected yet: needs the phone system (IVR / cloud telephony) the ad's number rings on.
+
 ## Files
 
 ```
