@@ -194,7 +194,7 @@ Samples: name `Varsha`, customer `ABC Steels Pvt Ltd`, time `30-11-2026 11:30 AM
 One WATI number serves Bharat Steel, Metfraa and Crayon, so each new chat is **sorted** first and only Bharat Steel chats become **leads**, routed by BSC category (HR Plate & Structurals, Trading, TMT). Set up in **Admin → WATI (WhatsApp)**:
 
 1. Copy the **webhook address** shown there (`https://crm.bharatsteels.in/hook/wati?t=…`). In WATI → **Webhooks** → Add webhook, paste it, event **Message Received**, Enabled, save.
-2. **Sorting** card: salespeople per BSC category were preset (HR Plate & Structurals → Varsha, Aarthi, Swathika; TMT → Venkatesh, Swetha; Trading → Dhanraj, Archana — matched by first name in Admin → Users; a warning shows anyone not found). Change the ticks any time (more than one = they take turns) and for "category not clear". Adjust the keywords if needed.
+2. **Sorting** card: salespeople per BSC category were preset (HR Plate & Structurals and "category not clear" → Varsha, Aarthi, Swathika; TMT → Venkatesh, Swetha; Trading → Dhanraj, Archana — matched by first name in Admin → Users; a warning shows anyone not found). Change the ticks any time (more than one = they take turns) and for "category not clear". Adjust the keywords if needed.
 3. Tick **Capture leads**, save.
 4. Optional owner alert — WATI template `bsc_lead_assigned` (Utility):
    `Hello {{name}}, a new WhatsApp lead has been assigned to you in the CRM: {{lead}} ({{phone}}). Their message: {{message}}. Please call them back today.`

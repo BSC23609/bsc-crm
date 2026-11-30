@@ -95,6 +95,23 @@ async function presetWatiOwners(sql) {
   const next = { ...w, categories: cats, autoAssign: true, ownerSetup: { done, missing, ambiguous, at: new Date().toISOString() } };
   await sql`UPDATE crm_config SET data = jsonb_set(data, '{wati}', ${JSON.stringify(next)}::jsonb) WHERE id = 1`;
 }
+// 30 Nov 2026: BSC chats whose category is not clear go to Varsha's team (same people as HR Plate & Structurals).
+// Applied once, only while "Category not clear" is still empty, so a later hand-made choice is never overwritten.
+async function presetGeneralOwners(sql) {
+  const [row] = await sql`SELECT data FROM crm_config WHERE id = 1`;
+  const w = row?.data?.wati || {};
+  if (w.generalSetup?.done || (!w.generalSetup && (w.generalOwners || []).length)) return;   // done, or someone already chose by hand
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role <> 'viewer'`;
+  const first = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, ' ').trim().split(/\s+/)[0] || '';
+  const owners = [], missing = [];
+  for (const names of WATI_PRESET.plates) {
+    const hit = staff.filter(u => names.includes(first(u.name)));
+    if (hit.length === 1) owners.push(hit[0].k); else missing.push(names[0]);
+  }
+  const done = !missing.length;
+  const next = { ...w, generalOwners: [...new Set([...(w.generalOwners || []), ...owners])], generalSetup: { done, missing, at: new Date().toISOString() } };
+  await sql`UPDATE crm_config SET data = jsonb_set(data, '{wati}', ${JSON.stringify(next)}::jsonb) WHERE id = 1`;
+}
 export async function loadConfig() {
   const rows = await getSql()`SELECT data FROM crm_config WHERE id = 1`;
   const d = rows[0]?.data || {};
@@ -378,6 +395,7 @@ export function ensureSchema() {
     await sql`CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_wa_phone ON crm_leads(phone) WHERE channel = 'whatsapp'`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS category TEXT`;
     await presetWatiOwners(sql);
+    await presetGeneralOwners(sql);
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS operator TEXT`;
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS ad TEXT`;
     // one row per WhatsApp number: which company the chat belongs to, and the conversation so far (for sorting)

@@ -135,7 +135,7 @@ export default route(async (req, res) => {
       autoAssign: w.autoAssign !== false, useAi: w.useAi !== false, categories: cats, generalOwners: people(w.generalOwners), others,
       operators: mapOf(w.operators), ads: mapOf(w.ads), ignoreWords: words(w.ignoreWords).slice(0, 40)
     };
-    delete wati.assign; delete wati.owners; wati.ownersManual = true;
+    delete wati.assign; delete wati.owners; wati.ownersManual = true; wati.generalSetup = { ...(cur.wati.generalSetup || {}), done: true };
     const watiTemplates = {};
     for (const k of Object.keys(TEMPLATES)) { const v = clean((b.templates || {})[k], 80); if (v && !/^[a-z0-9_]+$/.test(v)) return send(res, 400, { error: `Template name "${v}" can only have lower-case letters, numbers and _` }); if (v) watiTemplates[k] = v; }
     await sql`UPDATE crm_config SET data = ${JSON.stringify({ ...cur, wati, watiTemplates })}::jsonb, updated_at = now(), updated_by = ${me.email} WHERE id = 1`;
