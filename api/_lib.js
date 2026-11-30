@@ -84,14 +84,15 @@ async function presetWatiOwners(sql) {
   const w = row?.data?.wati || {};
   if (w.ownersManual || w.ownerSetup?.done) return;
   const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role <> 'viewer'`;
-  const first = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, ' ').trim().split(/\s+/)[0] || '';
+  // any word of the name counts, so "S Swetha" and "Swetha S" both match (initials are skipped)
+  const words = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 1);
   const cats = (Array.isArray(w.categories) && w.categories.length ? w.categories : DEFAULT_CFG.wati.categories).map(c => ({ ...c }));
   const missing = [], ambiguous = [];
   for (const c of cats) {
     const want = WATI_PRESET[c.key]; if (!want) continue;
     const owners = [];
     for (const names of want) {
-      const hit = staff.filter(u => names.includes(first(u.name)));
+      const hit = staff.filter(u => words(u.name).some(w => names.includes(w)));
       if (hit.length === 1) owners.push(hit[0].k);
       else (hit.length ? ambiguous : missing).push(names[0][0].toUpperCase() + names[0].slice(1) + (hit.length ? ` (${hit.map(u => u.name).join(' / ')})` : ''));
     }
@@ -108,10 +109,11 @@ async function presetGeneralOwners(sql) {
   const w = row?.data?.wati || {};
   if (w.generalSetup?.done || (!w.generalSetup && (w.generalOwners || []).length)) return;   // done, or someone already chose by hand
   const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role <> 'viewer'`;
-  const first = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, ' ').trim().split(/\s+/)[0] || '';
+  // any word of the name counts, so "S Swetha" and "Swetha S" both match (initials are skipped)
+  const words = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 1);
   const owners = [], missing = [];
   for (const names of WATI_PRESET.plates) {
-    const hit = staff.filter(u => names.includes(first(u.name)));
+    const hit = staff.filter(u => words(u.name).some(w => names.includes(w)));
     if (hit.length === 1) owners.push(hit[0].k); else missing.push(names[0]);
   }
   const done = !missing.length;
