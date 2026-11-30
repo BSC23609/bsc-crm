@@ -1,39 +1,128 @@
 // Inbound lead capture. WhatsApp (WATI webhook) now; website and Google Ads forms reuse createInboundLead later.
 //
-// WATI → Settings → Webhooks → add  https://crm.bharatsteels.in/hook/wati?t=<token from Admin → WATI>
-//   events: "Message Received" (and optionally "New Contact Message Received").
-// WATI retries a failed delivery many times, so every event is recorded once per message id (crm_lead_events)
-// and the reply is always 200 once the token is right.
+// WATI → Webhooks → add  https://crm.bharatsteels.in/hook/wati?t=<token from Admin → WATI>, event "Message Received".
+// WATI retries a failed delivery, so every event is recorded once per message id (crm_lead_events).
+//
+// One WhatsApp number serves Bharat Steel, Metfraa and Crayon. Each number's chat is sorted once (crm_wa_contacts):
+//   1. the WATI operator the chat is assigned to (Admin → WATI maps operators to a company / BSC category)
+//   2. the Click-to-WhatsApp ad it came from (mapped the same way)
+//   3. keywords in the messages so far (BSC categories, Metfraa, Crayon)
+//   4. Claude reading the messages, when keywords give nothing or point to two companies
+//   5. otherwise it waits ("to sort") for more messages or for someone to pick on the Leads screen.
+// Only chats sorted to BSC become leads, owned by the salespeople of their BSC category.
 import { getSql, clean, cleanMulti, loadConfig, audit } from './_lib.js';
 import { sapCheck } from './_mail.js';
 import { sendLeadAssigned } from './_notify.js';
 
+const env = (...ks) => { for (const k of ks) { const v = String(process.env[k] ?? '').trim().replace(/^['"]|['"]$/g, ''); if (v) return v; } return ''; };
 const istToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
-const DIGITS10 = "right(regexp_replace(coalesce(%s, ''), '\\D', '', 'g'), 10)";
-const d10 = col => DIGITS10.replace('%s', col);
+const d10 = col => `right(regexp_replace(coalesce(${col}, ''), '\\D', '', 'g'), 10)`;
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const COMPANY_L = { bsc: 'Bharat Steel', metfraa: 'Metfraa', crayon: 'Crayon', not_lead: 'Not a lead', pending: 'To sort' };
 
-// WhatsApp id "919876543210" -> "9876543210"; other countries keep "+<number>"
 export function waPhone(waId) {
   const d = String(waId || '').replace(/\D/g, '');
   if (d.length === 12 && d.startsWith('91')) return d.slice(2);
   if (d.length === 10) return d;
   return d ? '+' + d : '';
 }
+const catLabel = (cfg, k) => cfg.wati.categories.find(c => c.key === k)?.label || '';
+// 'bsc:plates' -> { company: 'bsc', category: 'plates' }
+export function parseTarget(v, cfg) {
+  const [company, category] = String(v || '').split(':');
+  if (!['bsc', 'metfraa', 'crayon', 'not_lead'].includes(company)) return null;
+  return { company, category: company === 'bsc' && cfg.wati.categories.some(c => c.key === category) ? category : null };
+}
+export const targetText = (t, cfg) => !t ? '' : t.company === 'bsc' ? `Bharat Steel${t.category ? ' – ' + catLabel(cfg, t.category) : ''}` : COMPANY_L[t.company];
 
-async function pickOwner(sql, cfg) {
-  const w = cfg.wati, owners = (w.owners || []).filter(Boolean);
-  if (!owners.length || w.assign === 'none') return null;
-  // only active staff can own a lead
+/* ---------------- keyword sorting ---------------- */
+// Longer phrases are matched first and removed, so "welding rod" (Crayon) is not also counted as "rod" (TMT).
+export function keywordSort(text, cfg) {
+  let t = ' ' + String(text || '').toLowerCase().replace(/[^a-z0-9.\- ]+/g, ' ').replace(/\s+/g, ' ') + ' ';
+  const buckets = [...cfg.wati.categories.map(c => ({ company: 'bsc', category: c.key, words: c.words || [] })),
+    ...Object.entries(cfg.wati.others).map(([k, o]) => ({ company: k, category: null, words: o.words || [] }))];
+  const all = buckets.flatMap((b, i) => b.words.map(w => ({ w: String(w).toLowerCase().trim(), i }))).filter(x => x.w).sort((a, b) => b.w.length - a.w.length);
+  const hits = buckets.map(() => []);
+  for (const { w, i } of all) {
+    const re = new RegExp(`(?<=[^a-z0-9])${reEsc(w)}(?=[^a-z0-9])`, 'g');
+    if (re.test(t)) { hits[i].push(w); t = t.replace(re, ' # '); }
+  }
+  const byCo = {};
+  buckets.forEach((b, i) => { if (hits[i].length) (byCo[b.company] ||= []).push({ category: b.category, n: hits[i].length, words: hits[i] }); });
+  const cos = Object.keys(byCo);
+  if (!cos.length) return { found: false };
+  if (cos.length > 1) return { found: false, mixed: true, words: cos.map(c => `${COMPANY_L[c]}: ${byCo[c].flatMap(x => x.words).join(', ')}`).join('; ') };
+  const co = cos[0], cats = byCo[co].sort((a, b) => b.n - a.n);
+  const category = co === 'bsc' && (cats.length === 1 || cats[0].n > cats[1].n) ? cats[0].category : null;
+  return { found: true, company: co, category, words: cats.flatMap(x => x.words).join(', ') };
+}
+const GREETING = /^(hi+|hello+|hey|hai|good (morning|afternoon|evening)|ok(ay)?|thanks?( you)?|thank u|yes|no|sir|madam|mam|\[[a-z]+\]|\W)*$/i;
+
+/* ---------------- Claude sorting ---------------- */
+async function aiSort(conv, cfg) {
+  if (!env('ANTHROPIC_API_KEY', 'CLAUDE_API_KEY') || !cfg.wati.useAi) return null;
+  const cats = cfg.wati.categories.map(c => `"${c.key}" = ${c.label}`).join(', ');
+  const system = `You sort incoming WhatsApp chats for the Bharat Steel Group, Chennai. One WhatsApp number serves three companies:
+- "bsc" Bharat Steel (Chennai) Pvt. Ltd.: steel stockist and processor. BSC categories: ${cats}. HR plates, beams, channels, angles, structural steel, cut-to-length/slitting job work = plates; HR/CR/GP coils and sheets, pipes, general steel trading = trading; TMT bars / rebars = tmt.
+- "metfraa" Metfraa Steel Buildings: pre-engineered buildings (PEB), factory/warehouse sheds, steel building construction projects.
+- "crayon" Crayon Roofings & Structures: metal roofing sheets, colour coated sheets, purlins, self-drilling screws, welding electrodes, grinding/cutting wheels, ventilators.
+- "not_lead": job seekers, vendors selling to us, spam, personal messages, payment/dispatch questions from existing buyers.
+- "unclear": only greetings or not enough to tell.
+Messages may be in English, Tamil, Hindi or Tanglish. Decide from what the person asks for.`;
+  const tool = { name: 'sort_chat', description: 'Record which company the chat is for', input_schema: { type: 'object', properties: {
+    company: { type: 'string', enum: ['bsc', 'metfraa', 'crayon', 'not_lead', 'unclear'] },
+    category: { type: 'string', enum: [...cfg.wati.categories.map(c => c.key), 'none'], description: 'BSC category, or none' },
+    confidence: { type: 'number', description: '0 to 1' },
+    product: { type: 'string', description: 'what they asked for, a few words, empty if nothing' } }, required: ['company', 'category', 'confidence'] } };
+  try {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST', signal: AbortSignal.timeout(20000),
+      headers: { 'x-api-key': env('ANTHROPIC_API_KEY', 'CLAUDE_API_KEY'), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: env('MAIL_AI_MODEL') || 'claude-haiku-5-5', max_tokens: 300, system, tools: [tool], tool_choice: { type: 'tool', name: 'sort_chat' },
+        messages: [{ role: 'user', content: `Chat so far (customer's messages, oldest first):\n${conv.slice(-2500)}` }] })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return { error: `Claude ${r.status}` };
+    return (d.content || []).find(c => c.type === 'tool_use')?.input || null;
+  } catch (e) { return { error: e.message }; }
+}
+
+// Decide the company for a contact row. Returns { company, category, how, note } or { pending: true, note }.
+export async function sortContact(c, cfg) {
+  const op = c.operator && cfg.wati.operators[c.operator];
+  const t1 = parseTarget(op, cfg);
+  if (t1) return { ...t1, how: 'WATI operator', note: `assigned to ${c.operator} in WATI` };
+  const t2 = c.ad && parseTarget(cfg.wati.ads[c.ad], cfg);
+  if (t2) return { ...t2, how: 'ad', note: `came from ad ${c.ad}` };
+  const k = keywordSort(c.conv, cfg);
+  if (k.found) return { company: k.company, category: k.category, how: 'keywords', note: k.words };
+  const said = c.conv.split('\n').map(l => l.trim()).filter(Boolean);
+  if (!k.mixed && said.every(l => GREETING.test(l))) return { pending: true, note: 'only greetings so far' };
+  const a = await aiSort(c.conv, cfg);
+  if (a && !a.error && a.company !== 'unclear' && Number(a.confidence) >= 0.7) {
+    const t = parseTarget(a.company + (a.category && a.category !== 'none' ? ':' + a.category : ''), cfg);
+    if (t) return { ...t, how: 'Claude', note: `${a.product || ''}${k.mixed ? ` (keywords mixed: ${k.words})` : ''}`.trim() };
+  }
+  return { pending: true, note: k.mixed ? `keywords point to more than one company (${k.words})` : a?.error ? `Claude not available (${a.error})` : a ? `Claude unsure${a.product ? ': ' + a.product : ''}` : 'no keywords matched' };
+}
+
+/* ---------------- owners and lead creation ---------------- */
+async function pickOwner(sql, cfg, category) {
+  if (!cfg.wati.autoAssign) return null;
+  const cat = cfg.wati.categories.find(c => c.key === category);
+  let list = (cat?.owners || []).filter(Boolean);
+  if (!list.length) list = (cfg.wati.generalOwners || []).filter(Boolean);
+  if (!list.length) return null;
   const live = (await sql.query(`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active`)).map(r => r.k);
-  const ok = owners.filter(o => live.includes(o));
+  const ok = list.filter(o => live.includes(o));
   if (!ok.length) return null;
-  if (w.assign === 'fixed') return ok[0];
-  const [r] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('wati_rr', '0') ON CONFLICT (key)
+  if (ok.length === 1) return ok[0];
+  const key = 'wati_rr_' + (cat ? category : 'general');
+  const [r] = await sql`INSERT INTO crm_mail_state (key, value) VALUES (${key}, '0') ON CONFLICT (key)
     DO UPDATE SET value = (COALESCE(crm_mail_state.value, '0')::int + 1)::text, at = now() RETURNING value`;
   return ok[Number(r.value) % ok.length];
 }
 
-// one "WhatsApp message received" note per lead/customer every 2 hours (the full chat stays in WATI)
 async function logMessage(sql, { leadId = null, card = null, owner = null, text }) {
   if (!text) return false;
   const recent = leadId
@@ -45,15 +134,16 @@ async function logMessage(sql, { leadId = null, card = null, owner = null, text 
   return true;
 }
 
-// x: { channel, name, company, phone, email, city, text, source, source_detail }
+// x: { channel, name, company, phone, email, city, text, source, source_detail, category, owner? }
 export async function createInboundLead(sql, cfg, x) {
-  const owner = await pickOwner(sql, cfg);
+  const owner = x.owner !== undefined ? x.owner : await pickOwner(sql, cfg, x.category);
   const chk = await sapCheck(sql, { company: x.company || '', phone: x.phone, email: x.email, city: x.city });
   const company = clean(x.company || x.name || (x.phone ? 'WhatsApp ' + x.phone : 'Unknown'), 200);
-  const notes = [x.text ? `First message: ${cleanMulti(x.text, 1500)}` : '', x.company ? '' : 'Company name not given yet — update it after the first call.'].filter(Boolean).join('\n');
-  const rows = await sql`INSERT INTO crm_leads (company, contact, phone, email, city, source, source_detail, channel, stage, owner_email, notes, created_by, last_inbound_at,
+  const notes = [x.text ? `Messages so far:\n${cleanMulti(x.text, 1500)}` : '', x.company ? '' : 'Company name not given yet — update it after the first call.'].filter(Boolean).join('\n');
+  const product = x.category ? catLabel(cfg, x.category) : null;
+  const rows = await sql`INSERT INTO crm_leads (company, contact, phone, email, city, source, source_detail, channel, category, stage, owner_email, notes, created_by, last_inbound_at,
       sap_status, match_basis, suggest_code)
-    VALUES (${company}, ${clean(x.name, 120) || null}, ${x.phone || null}, ${x.email || null}, ${x.city || null}, ${x.source}, ${x.source_detail || null}, ${x.channel},
+    VALUES (${company}, ${clean(x.name, 120) || null}, ${x.phone || null}, ${x.email || null}, ${x.city || null}, ${x.source}, ${x.source_detail || null}, ${x.channel}, ${x.category || null},
       'new', ${owner}, ${notes || null}, ${x.channel.toUpperCase()}, now(), ${chk.status}, ${chk.basis || null}, ${chk.code || chk.suggest || null})
     ON CONFLICT DO NOTHING RETURNING id`;
   if (!rows.length) return { duplicate: true };
@@ -61,7 +151,7 @@ export async function createInboundLead(sql, cfg, x) {
   const out = { id, owner, sap: chk, notified: null };
   if (owner && cfg.wati.notifyOwner) {
     const [u] = await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`;
-    out.notified = u?.mobile ? await sendLeadAssigned(u.mobile, { name: (u.name || '').split(' ')[0], lead: company, phone: x.phone, message: x.text })
+    out.notified = u?.mobile ? await sendLeadAssigned(u.mobile, { name: (u.name || '').split(' ')[0], lead: company + (product ? ` (${product})` : ''), phone: x.phone, message: (x.text || '').split('\n').pop() })
       : { ok: false, message: 'Owner has no mobile number in the CRM' };
   }
   if (cfg.wati.followUp) {
@@ -70,10 +160,25 @@ export async function createInboundLead(sql, cfg, x) {
       VALUES (${id}, 'call', ${'Call back new ' + (x.source || '') + ' lead'}, ${x.text ? cleanMulti(x.text, 1000) : null}, ${istToday()}, false, ${owner}, ${x.channel.toUpperCase()},
         ${sent ? new Date().toISOString() : null}, ${sent ? 'Told about the new lead on WhatsApp' : null})`;
   }
+  if (owner) { const [on] = await sql`SELECT name FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`; out.ownerName = on?.name || owner; }
   return out;
 }
 
-// payload = WATI webhook body. Returns a short result line (also stored in crm_lead_events).
+// Turn a contact that is now sorted to BSC into a lead (used by the webhook and by manual sorting).
+export async function contactToLead(sql, cfg, c, { owner } = {}) {
+  const r = await createInboundLead(sql, cfg, { channel: 'whatsapp', name: c.name, phone: c.phone, text: c.conv, category: c.category, owner,
+    source: c.ad ? 'WhatsApp ad' : 'WhatsApp', source_detail: c.ad ? clean(c.ad, 300) : null });
+  if (r.duplicate) {
+    const [l] = await sql.query(`SELECT id FROM crm_leads WHERE ${d10('phone')} = $1 ORDER BY id DESC LIMIT 1`, [c.phone.replace(/\D/g, '').slice(-10)]);
+    if (l) await sql`UPDATE crm_wa_contacts SET lead_id = ${l.id} WHERE phone = ${c.phone}`;
+    return { ...r, id: l?.id };
+  }
+  await sql`UPDATE crm_wa_contacts SET lead_id = ${r.id} WHERE phone = ${c.phone}`;
+  await audit('WATI', 'lead_captured', { id: r.id, phone: c.phone, category: c.category });
+  return r;
+}
+
+/* ---------------- webhook ---------------- */
 export async function handleWati(payload, { test = false } = {}) {
   const sql = getSql();
   const p = payload || {};
@@ -84,8 +189,11 @@ export async function handleWati(payload, { test = false } = {}) {
   if (!phone) return { result: 'ignored (no number)', logged: false };
   const name = clean(p.senderName, 120);
   const text = ev === 'message' ? cleanMulti(p.text || p.listReply?.title || p.buttonReply?.text || p.interactiveButtonReply?.title || (p.type && p.type !== 'text' ? `[${p.type}]` : ''), 2000) : '';
+  const operator = clean(p.operatorEmail || p.operatorName, 160).toLowerCase() || null;
+  const ad = clean(p.sourceId || p.sourceUrl, 300) || null;
   const ext = String(p.whatsappMessageId || p.id || `${p.waId}-${p.timestamp || p.created || Date.now()}`) + (ev === 'message' ? '' : ':new');
-  const ins = await sql`INSERT INTO crm_lead_events (channel, ext_id, phone, name, text, payload) VALUES (${test ? 'wati-test' : 'wati'}, ${ext}, ${phone}, ${name || null}, ${text || null}, ${JSON.stringify(p)}::jsonb)
+  const ins = await sql`INSERT INTO crm_lead_events (channel, ext_id, phone, name, text, operator, ad, payload)
+    VALUES (${test ? 'wati-test' : 'wati'}, ${ext}, ${phone}, ${name || null}, ${text || null}, ${operator}, ${ad}, ${JSON.stringify(p)}::jsonb)
     ON CONFLICT (channel, ext_id) DO NOTHING RETURNING id`;
   if (!ins.length) return { result: 'duplicate (already received)', logged: false };
   const evId = ins[0].id;
@@ -99,27 +207,49 @@ export async function handleWati(payload, { test = false } = {}) {
     const [st] = await sql.query(`SELECT name FROM crm_users WHERE ${d10('mobile')} = $1 LIMIT 1`, [p10]);
     if (st) return done(`ignored: staff number (${st.name})`);
   }
+  // already a BSC lead -> message goes to its timeline
   const [lead] = await sql.query(`SELECT id, owner_email, company FROM crm_leads WHERE ${d10('phone')} = $1 ORDER BY id DESC LIMIT 1`, [p10]);
   if (lead) {
     await sql`UPDATE crm_leads SET last_inbound_at = now() WHERE id = ${lead.id}`;
     const logged = await logMessage(sql, { leadId: lead.id, owner: lead.owner_email, text });
     return done(`existing lead #${lead.id} (${lead.company})${logged ? ': message added to its timeline' : ''}`, lead.id);
   }
-  const words = (cfg.wati.ignoreWords || []).map(w => String(w).trim().toLowerCase()).filter(Boolean);
-  const hit = words.find(w => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(text));
-  if (hit) return done(`ignored: message mentions "${hit}" (Admin → WATI → ignore words)`);
 
-  const ad = !!(p.sourceUrl || p.sourceId);
+  // remember the chat for this number
+  const [c] = await sql`INSERT INTO crm_wa_contacts (phone, name, conv, msgs, operator, ad)
+    VALUES (${phone}, ${name || null}, ${text}, ${text ? 1 : 0}, ${operator}, ${ad})
+    ON CONFLICT (phone) DO UPDATE SET name = COALESCE(EXCLUDED.name, crm_wa_contacts.name),
+      conv = right(CASE WHEN EXCLUDED.conv = '' THEN crm_wa_contacts.conv WHEN crm_wa_contacts.conv = '' THEN EXCLUDED.conv ELSE crm_wa_contacts.conv || E'\\n' || EXCLUDED.conv END, 3000),
+      msgs = crm_wa_contacts.msgs + EXCLUDED.msgs, operator = COALESCE(EXCLUDED.operator, crm_wa_contacts.operator), ad = COALESCE(crm_wa_contacts.ad, EXCLUDED.ad), last_at = now()
+    RETURNING *`;
+
+  // sorted earlier: Metfraa / Crayon / not a lead stay out, unless a WATI operator mapping now says BSC
+  if (c.status !== 'pending') {
+    const t = operator && c.decided_by !== 'hand' ? parseTarget(cfg.wati.operators[operator], cfg) : null;
+    if (!(t && t.company === 'bsc')) return done(`${COMPANY_L[c.status] || c.status} chat — not a BSC lead`);
+    c.status = 'pending';
+  }
+
+  // first message of a new number: ignore words, existing SAP customers
+  if (c.msgs <= 1) {
+    const words = (cfg.wati.ignoreWords || []).map(w => String(w).trim().toLowerCase()).filter(Boolean);
+    const hit = words.find(w => new RegExp(`\\b${reEsc(w)}`, 'i').test(text));
+    if (hit) { await sql`UPDATE crm_wa_contacts SET status = 'not_lead', how = 'ignore words', note = ${hit}, decided_at = now() WHERE phone = ${phone}`; return done(`not a lead: message mentions "${hit}" (Admin → WATI → ignore words)`); }
+  }
   const chk = await sapCheck(sql, { company: '', phone });
   if (chk.status === 'existing' && cfg.wati.skipCustomers) {
     const logged = await logMessage(sql, { card: chk.code, text });
     return done(`existing SAP customer ${chk.code} (${chk.name || ''}) — not added as a lead${logged ? '; message added to the customer timeline' : ''}`);
   }
-  const r = await createInboundLead(sql, cfg, { channel: 'whatsapp', name, phone, text, source: ad ? 'WhatsApp ad' : 'WhatsApp', source_detail: ad ? clean(p.sourceUrl || `Click-to-WhatsApp ad ${p.sourceId}`, 300) : null });
-  if (r.duplicate) return done('duplicate lead (same number arrived twice at once)');
-  await audit('WATI', 'lead_captured', { id: r.id, phone });
-  const [on] = r.owner ? await sql`SELECT name FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${r.owner}` : [];
-  const who = r.owner ? `assigned to ${on?.name || r.owner}` : 'unassigned';
+
+  const s = await sortContact(c, cfg);
+  if (s.pending) { await sql`UPDATE crm_wa_contacts SET note = ${s.note} WHERE phone = ${phone}`; return done(`to sort: ${s.note} — waiting for more messages or for someone to pick the company on the Leads screen`); }
+  await sql`UPDATE crm_wa_contacts SET status = ${s.company}, category = ${s.category}, how = ${s.how}, note = ${s.note}, decided_by = 'auto', decided_at = now() WHERE phone = ${phone}`;
+  const label = targetText(s, cfg);
+  if (s.company !== 'bsc') return done(`${label} chat (${s.how}${s.note ? ': ' + s.note : ''}) — not a BSC lead`);
+  const r = await contactToLead(sql, cfg, { ...c, category: s.category });
+  if (r.duplicate && !r.id) return done('duplicate lead (same number arrived twice at once)');
+  const who = r.owner ? `assigned to ${r.ownerName}` : 'unassigned';
   const note = r.notified ? (r.notified.ok ? ', owner told on WhatsApp' : `, owner not told: ${r.notified.message}`) : '';
-  return done(`new lead #${r.id}${ad ? ' from a WhatsApp ad' : ''}, ${who}${note}${chk.status === 'possible' ? `; may be SAP customer ${chk.suggest}` : ''}`, r.id);
+  return done(`new lead #${r.id} — ${label} (${s.how}${s.note ? ': ' + s.note : ''}), ${who}${note}${chk.status === 'possible' ? `; may be SAP customer ${chk.suggest}` : ''}`, r.id);
 }

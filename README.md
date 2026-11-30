@@ -191,15 +191,22 @@ Samples: name `Varsha`, customer `ABC Steels Pvt Ltd`, time `30-11-2026 11:30 AM
 
 ### 11. WhatsApp lead capture (WATI)
 
-New WhatsApp numbers that message the WATI number become **leads** automatically (source **WhatsApp**, or **WhatsApp ad** for Click-to-WhatsApp ads), checked against SAP. Set up in **Admin → WATI (WhatsApp)**:
+One WATI number serves Bharat Steel, Metfraa and Crayon, so each new chat is **sorted** first and only Bharat Steel chats become **leads**, routed by BSC category (HR Plate & Structurals, Trading, TMT). Set up in **Admin → WATI (WhatsApp)**:
 
-1. Copy the **webhook address** shown there (`https://crm.bharatsteels.in/hook/wati?t=…`). In WATI → **Webhooks** → Add webhook, paste it, choose event **Message Received**, status Enabled, save.
-2. Back in Admin → WATI: pick how new leads are assigned (unassigned / one person / round-robin), tick **Capture leads**, save.
-3. Optional: tick **Send the owner a WhatsApp alert**, after creating this template in WATI (category Utility), name `bsc_lead_assigned`:
+1. Copy the **webhook address** shown there (`https://crm.bharatsteels.in/hook/wati?t=…`). In WATI → **Webhooks** → Add webhook, paste it, event **Message Received**, Enabled, save.
+2. **Sorting** card: tick the salespeople for each BSC category (more than one = they take turns) and for "category not clear". Adjust the keywords if needed.
+3. Tick **Capture leads**, save.
+4. Optional owner alert — WATI template `bsc_lead_assigned` (Utility):
    `Hello {{name}}, a new WhatsApp lead has been assigned to you in the CRM: {{lead}} ({{phone}}). Their message: {{message}}. Please call them back today.`
-4. Use **Try it** to run a test message through the same steps (delete the test lead afterwards).
 
-Rules: a retried WATI delivery is counted once; numbers already in Leads get the message in that lead's timeline (one note per 2 hours, the full chat stays in WATI); SAP customers are skipped and the message goes to the customer's timeline; staff mobiles are skipped; first messages with the ignore words (default resume, vacancy, career, internship) are skipped. Every received message and what the CRM did with it is listed at the bottom of the page. Template names for all CRM WhatsApp messages can be changed on the same page (no redeploy needed).
+How a chat is sorted (first rule that decides wins):
+1. **WATI operator** the chat is assigned to — once operators appear in Admin → WATI, map each to a company / BSC category.
+2. **Ad** it came from — Click-to-WhatsApp ads appear in Admin → WATI after their first chat; tag each with its company.
+3. **Keywords** in the messages so far (longer phrases first, so "welding rod" is Crayon, not TMT "rod"). Words for two companies → step 4.
+4. **Claude** reads the messages (needs `ANTHROPIC_API_KEY`, already set for the Mail tab); used only when it is confident.
+5. Otherwise the chat waits under **Leads → To sort** (e.g. just "Hi"); each new message re-tries the sorting, or a salesperson picks BSC category / Metfraa / Crayon / Not a lead. Wrongly sorted non-lead chats can be put back with **Re-sort**.
+
+Other rules: retried WATI deliveries are counted once; numbers already in Leads get the message in that lead's timeline (one note per 2 hours, full chat stays in WATI); SAP customers are skipped (message goes to the customer's timeline); staff mobiles are skipped; first messages with the ignore words are marked "not a lead". Metfraa / Crayon chats stay out of the CRM. Every received message and the decision is listed at the bottom of Admin → WATI. Template names for all CRM WhatsApp messages can be changed on the same page.
 
 ## Files
 

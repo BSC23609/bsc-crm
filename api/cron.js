@@ -16,8 +16,10 @@ export default route(async (req, res) => {
     if (!cfg.hookToken || query(req).get('t') !== cfg.hookToken) return send(res, 401, { error: 'bad token' });
     if (req.method !== 'POST') return send(res, 200, { ok: true, hook, note: 'Webhook address is correct. WATI sends POST requests here.' });
     if (hook === 'wati') {
-      let r; try { r = await handleWati(await readBody(req)); } catch (e) { console.error('wati hook', e); r = { result: 'error: ' + e.message }; }
-      return send(res, 200, { ok: true, ...r });   // always 200 so WATI does not keep retrying
+      const body = await readBody(req);
+      // answer WATI at once (it retries slow replies); sorting may ask Claude, so it finishes in the background
+      waitUntil(handleWati(body).catch(e => console.error('wati hook', e)));
+      return send(res, 200, { ok: true, received: true });
     }
     return send(res, 404, { error: 'unknown hook' });
   }

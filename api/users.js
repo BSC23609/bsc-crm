@@ -108,27 +108,39 @@ export default route(async (req, res) => {
     const templates = [];
     for (const [k, [envKey, def, label, params]] of Object.entries(TEMPLATES))
       templates.push({ key: k, label, params, def, env: process.env[envKey] ? envKey : null, override: cfg.watiTemplates[k] || '', used: await tplName(k) });
-    const events = await sql`SELECT id, channel, received_at, phone, name, text, result, lead_id FROM crm_lead_events WHERE channel LIKE 'wati%' ORDER BY id DESC LIMIT 60`;
+    const events = await sql`SELECT id, channel, received_at, phone, name, text, result, lead_id, operator, ad FROM crm_lead_events WHERE channel LIKE 'wati%' ORDER BY id DESC LIMIT 60`;
     const [st] = await sql`SELECT COUNT(*) FILTER (WHERE result LIKE 'new lead%')::int AS leads, COUNT(*)::int AS events, MAX(received_at) AS last
       FROM crm_lead_events WHERE channel = 'wati' AND received_at > now() - interval '30 days'`;
-    return send(res, 200, { wati: cfg.wati, templates, staff, events, stats: st, ready: whatsappReady(), baseSet: !!process.env.WATI_BASE_URL, tokenSet: !!process.env.WATI_TOKEN,
-      hookUrl: `${appUrl()}/hook/wati?t=${cfg.hookToken}` });
+    const sorted = await sql`SELECT status, COUNT(*)::int AS n FROM crm_wa_contacts WHERE first_at > now() - interval '30 days' GROUP BY status`;
+    // operators and ads seen in WATI messages, so they can be mapped to a company
+    const operators = (await sql`SELECT operator AS k, COUNT(*)::int AS n FROM crm_lead_events WHERE operator IS NOT NULL GROUP BY operator ORDER BY n DESC LIMIT 50`);
+    const ads = (await sql`SELECT ad AS k, COUNT(*)::int AS n, MAX(received_at) AS last FROM crm_lead_events WHERE ad IS NOT NULL GROUP BY ad ORDER BY last DESC LIMIT 50`);
+    for (const k of Object.keys(cfg.wati.operators)) if (!operators.some(o => o.k === k)) operators.push({ k, n: 0 });
+    for (const k of Object.keys(cfg.wati.ads)) if (!ads.some(o => o.k === k)) ads.push({ k, n: 0 });
+    return send(res, 200, { wati: cfg.wati, templates, staff, events, stats: st, sorted, operators, ads, ready: whatsappReady(), baseSet: !!process.env.WATI_BASE_URL, tokenSet: !!process.env.WATI_TOKEN,
+      aiReady: !!(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY), hookUrl: `${appUrl()}/hook/wati?t=${cfg.hookToken}` });
   }
   if (b.action === 'wati_save') {
     const cur = await loadConfig(), w = b.wati || {};
     const staffKeys = (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active`).map(r => r.k);
+    const people = v => (Array.isArray(v) ? v : []).map(x => clean(x, 120)).filter(x => staffKeys.includes(x)).slice(0, 30);
+    const words = v => (Array.isArray(v) ? v : []).map(x => clean(x, 40).toLowerCase()).filter(Boolean).slice(0, 120);
+    const cats = cur.wati.categories.map(c => { const n = (w.categories || []).find(x => x.key === c.key) || {}; return { ...c, owners: people(n.owners ?? c.owners), words: n.words ? words(n.words) : c.words }; });
+    const others = {}; for (const [k, o] of Object.entries(cur.wati.others)) others[k] = { ...o, words: w.others?.[k]?.words ? words(w.others[k].words) : o.words };
+    const TARGETS = ['bsc', 'metfraa', 'crayon', 'not_lead', ...cats.map(c => 'bsc:' + c.key)];
+    const mapOf = v => Object.fromEntries(Object.entries(v || {}).map(([k, t]) => [clean(k, 300), t]).filter(([k, t]) => k && TARGETS.includes(t)).slice(0, 200));
     const wati = {
+      ...cur.wati,
       capture: !!w.capture, skipCustomers: w.skipCustomers !== false, skipStaff: w.skipStaff !== false, notifyOwner: !!w.notifyOwner, followUp: w.followUp !== false,
-      assign: ['none', 'fixed', 'round'].includes(w.assign) ? w.assign : 'none',
-      owners: (Array.isArray(w.owners) ? w.owners : []).map(x => clean(x, 120)).filter(x => staffKeys.includes(x)).slice(0, 30),
-      ignoreWords: (Array.isArray(w.ignoreWords) ? w.ignoreWords : []).map(x => clean(x, 40).toLowerCase()).filter(Boolean).slice(0, 40)
+      autoAssign: w.autoAssign !== false, useAi: w.useAi !== false, categories: cats, generalOwners: people(w.generalOwners), others,
+      operators: mapOf(w.operators), ads: mapOf(w.ads), ignoreWords: words(w.ignoreWords).slice(0, 40)
     };
-    if (wati.assign !== 'none' && !wati.owners.length) return send(res, 400, { error: 'Pick at least one salesperson for lead assignment' });
+    delete wati.assign; delete wati.owners;
     const watiTemplates = {};
     for (const k of Object.keys(TEMPLATES)) { const v = clean((b.templates || {})[k], 80); if (v && !/^[a-z0-9_]+$/.test(v)) return send(res, 400, { error: `Template name "${v}" can only have lower-case letters, numbers and _` }); if (v) watiTemplates[k] = v; }
     await sql`UPDATE crm_config SET data = ${JSON.stringify({ ...cur, wati, watiTemplates })}::jsonb, updated_at = now(), updated_by = ${me.email} WHERE id = 1`;
     tplReset();
-    await audit(me.email, 'wati_settings', { capture: wati.capture, assign: wati.assign });
+    await audit(me.email, 'wati_settings', { capture: wati.capture });
     return send(res, 200, { ok: true });
   }
   if (b.action === 'wati_token_new') {

@@ -1103,7 +1103,7 @@ async function enquiryModal(id, d, pre = {}) {
 
 /* ================================================================= LEADS */
 const STAGE_L = { new: 'New', contacted: 'Contacted', quoted: 'Quoted', negotiation: 'Negotiation', won: 'Won', lost: 'Lost' };
-let LF = { src: '', own: '' };
+let LF = { src: '', own: '', cat: '' };
 async function viewLeads() {
   loading();
   const d = await api('/api/crm', { action: 'leads' });
@@ -1112,24 +1112,59 @@ async function viewLeads() {
   $('#main').innerHTML = `<h1 class="pg">Leads</h1><p class="pgsub">Your database of prospects for marketing — they may or may not have asked for anything yet. When a lead asks for a quote, open it and click <b>Create enquiry</b>. Each lead is checked against SAP customers.</p>
     <div class="toolbar"><input type="search" id="lq" placeholder="Search leads"><select id="lfs">${opts([['', 'All sources'], ...d.sources.map(x => [x, x])], LF.src, null)}</select>
       <select id="lfo">${opts([['', 'All owners'], ['-', 'Unassigned'], ['me', 'My leads'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], LF.own, null)}</select>
-      <span class="small muted" id="lcnt"></span><span class="sp"></span>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
+      <select id="lfc">${opts([['', 'All categories'], ...d.categories.map(c => [c.key, c.label]), ['-', 'No category']], LF.cat, null)}</select>
+      <span class="small muted" id="lcnt"></span><span class="sp"></span><button class="btn ${d.toSort ? 'warn' : 'sec'}" id="lSort">To sort${d.toSort ? ` (${d.toSort})` : ''}</button>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
+    ${d.toSort ? `<div class="banner warn small" style="margin-bottom:10px">${d.toSort} WhatsApp chat${d.toSort === 1 ? '' : 's'} could not be sorted automatically (Bharat Steel, Metfraa or Crayon?). <a href="#" id="lSort2">Sort now</a></div>` : ''}
     <div class="kanban" id="kb"></div>`;
   const draw = () => {
-    const q = norm($('#lq').value); LF.src = $('#lfs').value; LF.own = $('#lfo').value;
+    const q = norm($('#lq').value); LF.src = $('#lfs').value; LF.own = $('#lfo').value; LF.cat = $('#lfc').value;
     const rows = d.rows.filter(l => (!q || norm([l.company, l.contact, l.city, l.phone, l.product].join(' ')).includes(q)) && (!LF.src || l.source === LF.src)
-      && (!LF.own || (LF.own === '-' ? !l.owner_email : LF.own === 'me' ? l.owner_email === S.me.key : l.owner_email === LF.own)));
+      && (!LF.own || (LF.own === '-' ? !l.owner_email : LF.own === 'me' ? l.owner_email === S.me.key : l.owner_email === LF.own))
+      && (!LF.cat || (LF.cat === '-' ? !l.category : l.category === LF.cat)));
     $('#lcnt').textContent = `${rows.length} lead${rows.length === 1 ? '' : 's'}${rows.some(l => !l.owner_email) ? ` · ${rows.filter(l => !l.owner_email).length} unassigned` : ''}`;
     $('#kb').innerHTML = d.stages.map(s => { const g = rows.filter(l => l.stage === s); return `<div class="col"><h3><span>${STAGE_L[s]}</span><span>${g.length}${g.some(l => l.est_mt) ? ' · ' + Math.round(g.reduce((a, l) => a + num(l.est_mt), 0)) + ' MT' : ''}</span></h3>
       ${g.map(l => `<div class="lead" data-lead="${l.id}"><div class="c">${esc(l.company)} ${l.channel === 'whatsapp' ? `<span class="chip ok" title="Captured from WhatsApp${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${l.source === 'WhatsApp ad' ? 'WA ad' : 'WA'}</span>` : ''} ${l.sap_status === 'existing' ? '<span class="chip ok" title="Already an SAP customer">SAP</span>' : l.sap_status === 'possible' ? '<span class="chip warn" title="Possibly an SAP customer">SAP?</span>' : ''}</div><div class="m">${esc([l.contact, l.city].filter(Boolean).join(' · '))}</div>
+        ${l.category ? `<div class="m"><span class="chip info">${esc((d.categories.find(c => c.key === l.category) || {}).label || l.category)}</span></div>` : ''}
         <div class="m">${esc(l.product || '')}${l.est_mt ? ` · ${num(l.est_mt)} MT/month` : ''}</div>
         ${l.next_action_at ? `<div class="m"><span class="chip ${d10(l.next_action_at) < t ? 'bad' : 'info'}">Next: ${fdate(l.next_action_at)}</span></div>` : ''}
         <div class="m">${l.owner_email ? esc(staffName(l.owner_email)) : '<span class="chip warn">Unassigned</span>'}${l.last_inbound_at && l.channel === 'whatsapp' ? ` · last msg ${fdt(l.last_inbound_at)}` : ''}</div>
         ${l.kyc_ref ? `<div class="m">Ledger form ${esc(l.kyc_ref)} · ${kycChip(l.kyc_status)}</div>` : ''}${l.lost_reason ? `<div class="m">Lost: ${esc(l.lost_reason)}</div>` : ''}</div>`).join('')}</div>`; }).join('');
     $$('[data-lead]').forEach(e => e.onclick = () => leadModal(d.rows.find(l => l.id === +e.dataset.lead), d));
   };
-  $('#lq').oninput = draw; $('#lfs').onchange = draw; $('#lfo').onchange = draw; draw();
+  $('#lq').oninput = draw; $('#lfs').onchange = draw; $('#lfo').onchange = draw; $('#lfc').onchange = draw; draw();
+  $('#lSort').onclick = () => sortModal(); if ($('#lSort2')) $('#lSort2').onclick = e => { e.preventDefault(); sortModal(); };
   if ($('#lNew')) $('#lNew').onclick = () => leadModal({ stage: 'new' }, d);
   if (focus) { const l = d.rows.find(x => x.id === +focus); if (l) leadModal(l, d); }
+}
+// WhatsApp chats the CRM could not sort (one number for BSC, Metfraa and Crayon)
+async function sortModal() {
+  const d = await api('/api/crm', { action: 'wa_pending' }), ed = canEdit();
+  const targets = [...d.categories.map(c => ['bsc:' + c.key, c.label]), ['bsc', 'BSC – not sure']];
+  modal(`<h2>WhatsApp chats to sort</h2>
+    <p class="small muted">The same WhatsApp number serves Bharat Steel, Metfraa and Crayon. These chats could not be sorted automatically. Pick a <b>Bharat Steel category</b> to add the chat as a lead (it goes to that category's salespeople), or mark it Metfraa / Crayon / not a lead. Reply to customers from the WATI inbox as usual.</p>
+    ${d.rows.length ? d.rows.map(r => `<div class="card" style="padding:10px 12px;margin:0 0 8px" data-wa="${esc(r.phone)}">
+      <div class="toolbar" style="margin:0 0 4px"><b>${esc(r.name || 'Unknown')}</b><span class="small muted">${esc(r.phone)} · ${r.msgs} msg · last ${fdt(r.last_at)}${r.ad ? ' · from an ad' : ''}${r.operator ? ' · WATI: ' + esc(r.operator) : ''}</span>
+        ${/^\d{10}$/.test(r.phone) ? `<a class="small" href="https://wa.me/91${r.phone}" target="_blank" rel="noopener">open chat</a>` : ''}</div>
+      <div class="small" style="white-space:pre-wrap;max-height:90px;overflow:auto;background:var(--bg,#f6f7f9);border-radius:6px;padding:6px 8px">${esc(r.conv || '(no text yet)')}</div>
+      <div class="small muted" style="margin:3px 0 6px">${esc(r.note || '')}</div>
+      ${ed ? `<div class="toolbar" style="margin:0;flex-wrap:wrap;gap:6px"><span class="small b">Bharat Steel:</span>${targets.map(([v, l]) => `<button class="btn sm" data-to="${v}">${esc(l)}</button>`).join('')}
+        <span class="sp"></span><button class="btn sm sec" data-to="metfraa">Metfraa</button><button class="btn sm sec" data-to="crayon">Crayon</button><button class="btn sm sec" data-to="not_lead">Not a lead</button></div>` : ''}
+      <div class="small" data-res></div></div>`).join('') : '<p class="muted">Nothing to sort right now.</p>'}
+    ${d.recent.length ? `<details style="margin-top:8px"><summary class="small">Sorted in the last 7 days (${d.recent.length})</summary><div class="tw"><table class="small"><tr><th>When</th><th>Who</th><th>Sorted to</th><th>How</th><th></th></tr>${d.recent.map(r => `<tr>
+      <td class="nowrap">${fdt(r.decided_at)}</td><td>${esc(r.name || '')}<div class="muted">${esc(r.phone)}</div></td>
+      <td>${esc(SORT_L[r.status] || r.status)}${r.category ? ' – ' + esc((d.categories.find(c => c.key === r.category) || {}).label || r.category) : ''}</td><td class="muted">${esc(r.how || '')}${r.note ? ': ' + esc(r.note).slice(0, 80) : ''}</td>
+      <td class="nowrap">${r.lead_id ? `<a href="#/leads?id=${r.lead_id}" onclick="closeModal()">lead #${r.lead_id}</a>` : ed ? `<button class="btn sm sec" data-unsort="${esc(r.phone)}">Re-sort</button>` : ''}</td></tr>`).join('')}</table></div></details>` : ''}
+    <div class="acts"><button class="btn sec" id="sClose">Close</button></div>`, 'wide');
+  $('#sClose').onclick = () => { closeModal(); viewLeads(); };
+  $$('[data-wa] [data-to]').forEach(b => b.onclick = async () => {
+    const box = b.closest('[data-wa]'), phone = box.dataset.wa;
+    box.querySelectorAll('button').forEach(x => x.disabled = true);
+    try { const r = await api('/api/crm', { action: 'wa_sort', phone, to: b.dataset.to });
+      box.querySelector('[data-res]').innerHTML = `<span class="chip ok">${esc(r.label)}</span> ${r.lead_id ? `lead #${r.lead_id} created${r.owner ? ', assigned to ' + esc(r.owner) : ' (unassigned)'}` : 'not added as a lead'}`;
+      box.style.opacity = .6;
+    } catch (e) { box.querySelector('[data-res]').innerHTML = `<span class="err">${esc(e.message)}</span>`; box.querySelectorAll('button').forEach(x => x.disabled = false); }
+  });
+  $$('[data-unsort]').forEach(b => b.onclick = async () => { await api('/api/crm', { action: 'wa_unsort', phone: b.dataset.unsort }); sortModal(); });
 }
 async function leadModal(l, d) {
   const M = S.meta, ro = !canEdit();
@@ -1145,6 +1180,7 @@ async function leadModal(l, d) {
     <div class="f" style="grid-column:1/-1"><label>Address</label><input id="lad" value="${esc(l.address || '')}"></div>
     <div class="f"><label>City</label><input id="lci" value="${esc(l.city || '')}"></div><div class="f"><label>State</label><input id="lstt" value="${esc(l.state || '')}"></div>
     <div class="f"><label>Pincode</label><input id="lpi" maxlength="6" inputmode="numeric" value="${esc(l.pincode || '')}"></div><div class="f"><label>Industry segment</label><select id="ls">${opts(M.segments, l.segment, '—')}</select></div>
+    <div class="f"><label>BSC category</label><select id="lcat">${opts(d.categories.map(c => [c.key, c.label]), l.category, '—')}</select></div>
     <div class="f"><label>Product interest</label><select id="lpr">${opts(d.products, l.product, '—')}</select></div><div class="f"><label>Estimated MT / month</label><input id="lmt" type="number" min="0" step="0.5" value="${esc(l.est_mt ?? '')}"></div>
     <div class="f"><label>Source</label><select id="lso">${opts(d.sources, l.source, '—')}</select></div><div class="f"><label>Stage</label><select id="lst">${opts(d.stages.map(s => [s, STAGE_L[s]]), l.stage, null)}</select></div>
     <div class="f"><label>Lost reason</label><select id="llr">${opts(d.lostReasons, l.lost_reason, '—')}</select></div><div class="f"><label>Next action on</label><input id="lnx" type="date" value="${esc(d10(l.next_action_at))}"></div>
@@ -1170,7 +1206,7 @@ async function leadModal(l, d) {
   if ($('#lGo')) $('#lGo').onclick = async () => {
     try {
       await api('/api/crm', { action: 'lead_save', id: l.id, company: $('#lc').value, contact: $('#lp').value, phone: $('#lph').value, email: $('#le').value, city: $('#lci').value, segment: $('#ls').value,
-        product: $('#lpr').value, est_mt: $('#lmt').value, source: $('#lso').value, stage: $('#lst').value, lost_reason: $('#llr').value, next_action_at: $('#lnx').value, owner_email: $('#low').value,
+        product: $('#lpr').value, category: $('#lcat').value, est_mt: $('#lmt').value, source: $('#lso').value, stage: $('#lst').value, lost_reason: $('#llr').value, next_action_at: $('#lnx').value, owner_email: $('#low').value,
         card_code: $('#lcc').value, notes: $('#ln').value, designation: $('#lds').value, gstin: $('#lg').value, address: $('#lad').value, state: $('#lstt').value, pincode: $('#lpi').value });
       closeModal(); toast('Lead saved'); viewLeads();
     } catch (e) { $('#lErr').textContent = e.message; }
@@ -1609,8 +1645,11 @@ async function viewAdmin() {
   }
 }
 
+const SORT_L = { pending: 'To sort', bsc: 'Bharat Steel', metfraa: 'Metfraa', crayon: 'Crayon', not_lead: 'Not a lead' };
+const TARGETS = w => [...w.categories.map(c => ['bsc:' + c.key, 'Bharat Steel – ' + c.label]), ['bsc', 'Bharat Steel – category not clear'], ['metfraa', 'Metfraa (not added)'], ['crayon', 'Crayon (not added)'], ['not_lead', 'Not a lead']];
 async function adminWati() {
   const d = await api('/api/users', { action: 'wati_get' }), w = d.wati;
+  const ownBoxes = (g, cur) => `<div style="display:flex;flex-wrap:wrap;gap:2px 12px">${d.staff.map(x => `<label class="small nowrap"><input type="checkbox" data-wo="${g}" value="${esc(x.k)}" ${(cur || []).includes(x.k) ? 'checked' : ''}> ${esc(x.name || x.k)}${x.mobile ? '' : ' <span class="muted">(no mobile)</span>'}</label>`).join('')}</div>`;
   const chk = (id, on, label, hint) => `<label style="display:block;margin:0 0 8px"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${label}${hint ? `<div class="small muted" style="margin-left:22px">${hint}</div>` : ''}</label>`;
   const evChip = r => /^new lead/.test(r || '') ? 'ok' : /^existing/.test(r || '') ? 'info' : /^(ignored|not captured|duplicate)/.test(r || '') ? '' : 'bad';
   $('#adb').innerHTML = `
@@ -1629,12 +1668,27 @@ async function adminWati() {
     ${chk('wSkC', w.skipCustomers, 'Skip numbers that are already SAP customers', 'their message is added to the customer\'s timeline instead')}
     ${chk('wSkS', w.skipStaff, 'Skip staff numbers (mobiles in Admin → Users)')}
     ${chk('wFu', w.followUp, 'Create a "call back" follow-up for the owner, due today')}
-    <div class="fg">
-      <div class="f"><label>Assign new leads</label><select id="wAs">${opts([['none', 'Leave unassigned (pick up from Leads → Unassigned)'], ['fixed', 'Always to one person'], ['round', 'Round-robin between the people below']], w.assign, null)}</select></div>
-      <div class="f" style="grid-column:span 2"><label>Ignore first messages containing (comma separated)</label><input id="wIg" value="${esc((w.ignoreWords || []).join(', '))}" placeholder="resume, vacancy, career"><div class="small muted">e.g. job seekers. Whole words only, so "job" would also block "job work" — avoid it.</div></div></div>
-    <div id="wOwn" class="f"><label>Salespeople ${w.assign === 'fixed' ? '(the first ticked person gets every lead)' : ''}</label>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px 14px">${d.staff.map(x => `<label class="small"><input type="checkbox" data-wo="${esc(x.k)}" ${w.owners.includes(x.k) ? 'checked' : ''}> ${esc(x.name || x.k)}${x.mobile ? '' : ' <span class="muted">(no mobile)</span>'}</label>`).join('')}</div></div>
     ${chk('wNo', w.notifyOwner, 'Send the owner a WhatsApp alert for each new lead', 'uses the <b>New WhatsApp lead</b> template below — create and get it approved in WATI first')}
+    <div class="f"><label>Ignore first messages containing (comma separated)</label><input id="wIg" value="${esc((w.ignoreWords || []).join(', '))}" placeholder="resume, vacancy, career"><div class="small muted">e.g. job seekers. Whole words, so "job" would also block "job work" — avoid it.</div></div>
+  </div>
+
+  <div class="card" style="max-width:980px"><h2>Sorting: Bharat Steel, Metfraa or Crayon?</h2>
+    <p class="small muted">The one WhatsApp number serves all three companies, so each new chat is sorted before it can become a lead. The CRM checks, in this order:
+      <b>1</b> who the chat is assigned to in WATI, <b>2</b> the ad it came from, <b>3</b> the keywords below, <b>4</b> Claude reading the messages${d.aiReady ? '' : ' <span class="chip warn">ANTHROPIC_API_KEY not set</span>'}.
+      Chats still unclear (e.g. just "Hi") wait under <b>Leads → To sort</b> until more messages arrive or someone picks. Only Bharat Steel chats become leads.</p>
+    ${d.sorted?.length ? `<p class="small">Last 30 days: ${d.sorted.map(x => `<span class="chip ${x.status === 'bsc' ? 'ok' : x.status === 'pending' ? 'warn' : ''}">${esc(SORT_L[x.status] || x.status)} ${x.n}</span>`).join(' ')}</p>` : ''}
+    ${chk('wAi', w.useAi, 'Use Claude when the keywords don\'t decide')}
+    ${chk('wAa', w.autoAssign, 'Assign new BSC leads automatically to the salespeople of their category', 'more than one person = they take turns; none ticked = goes to the "category not clear" people, else unassigned')}
+    <div class="tw"><table><tr><th style="width:190px">Bharat Steel category</th><th>Salespeople</th><th>Keywords (comma separated)</th></tr>
+      ${w.categories.map(c => `<tr><td class="b">${esc(c.label)}</td><td>${ownBoxes('cat-' + c.key, c.owners)}</td><td><textarea data-ww="${c.key}" rows="3" style="width:100%;font-size:12px">${esc(c.words.join(', '))}</textarea></td></tr>`).join('')}
+      <tr><td class="b">Category not clear<div class="small muted">BSC, but which category is unknown</div></td><td>${ownBoxes('cat-general', w.generalOwners)}</td><td class="small muted">—</td></tr>
+      ${Object.entries(w.others).map(([k, o]) => `<tr><td class="b">${esc(o.label)} <span class="small muted">(not added)</span></td><td class="small muted">—</td><td><textarea data-wx="${k}" rows="2" style="width:100%;font-size:12px">${esc(o.words.join(', '))}</textarea></td></tr>`).join('')}
+    </table></div>
+    <p class="small muted">Keywords match whole words; longer phrases win (so "welding rod" counts for Crayon, not as "rod" for TMT). Words for two companies in one chat → Claude decides.</p>
+    <div class="fg">
+      <div class="f"><label>WATI operators → company</label>${d.operators.length ? `<table class="small">${d.operators.map(o => `<tr><td>${esc(o.k)} <span class="muted">${o.n ? `(${o.n})` : ''}</span></td><td><select data-wop="${esc(o.k)}">${opts(TARGETS(w), w.operators[o.k] || '', '— not used —')}</select></td></tr>`).join('')}</table>` : '<div class="small muted">Appear here once WATI sends messages from chats assigned to someone.</div>'}</div>
+      <div class="f" style="grid-column:span 2"><label>Ads → company</label>${d.ads.length ? `<table class="small">${d.ads.map(o => `<tr><td style="word-break:break-all">${esc(o.k)} <span class="muted">${o.n ? `(${o.n})` : ''}</span></td><td><select data-wad="${esc(o.k)}">${opts(TARGETS(w), w.ads[o.k] || '', '— use keywords —')}</select></td></tr>`).join('')}</table>` : '<div class="small muted">Click-to-WhatsApp ads appear here after their first chat — then tag each ad with its company.</div>'}</div>
+    </div>
   </div>
 
   <div class="card" style="max-width:980px"><h2>Template names</h2>
@@ -1667,14 +1721,17 @@ async function adminWati() {
     $('#wTestR').innerHTML = `<div class="banner ok">${esc(r.message)} — ${r.templates.length} templates in WATI.</div>`;
     $$('[data-wst]').forEach(el => { const st = by[el.dataset.wst]; el.innerHTML = st ? ` <span class="chip ${/approved/i.test(st) ? 'ok' : 'warn'}">${esc(st)}</span>` : ' <span class="chip bad">not found in WATI</span>'; });
   };
-  const ownUi = () => { $('#wOwn').style.display = $('#wAs').value === 'none' ? 'none' : ''; }; $('#wAs').onchange = ownUi; ownUi();
   $('#wSave').onclick = async () => {
     $('#wErr').textContent = '';
     const templates = {}; $$('[data-wt]').forEach(i => templates[i.dataset.wt] = i.value.trim());
     try {
+      const words = v => v.split(',').map(x => x.trim()).filter(Boolean), boxes = g => $$(`[data-wo="${g}"]`).filter(i => i.checked).map(i => i.value);
+      const pick = attr => Object.fromEntries($$(`[${attr}]`).filter(x => x.value).map(x => [x.getAttribute(attr), x.value]));
       await api('/api/users', { action: 'wati_save', templates, wati: { capture: $('#wCap').checked, skipCustomers: $('#wSkC').checked, skipStaff: $('#wSkS').checked, followUp: $('#wFu').checked,
-        notifyOwner: $('#wNo').checked, assign: $('#wAs').value, owners: $$('[data-wo]').filter(i => i.checked).map(i => i.dataset.wo),
-        ignoreWords: $('#wIg').value.split(',').map(x => x.trim()).filter(Boolean) } });
+        notifyOwner: $('#wNo').checked, useAi: $('#wAi').checked, autoAssign: $('#wAa').checked, ignoreWords: words($('#wIg').value),
+        categories: w.categories.map(c => ({ key: c.key, owners: boxes('cat-' + c.key), words: words($(`[data-ww="${c.key}"]`).value) })), generalOwners: boxes('cat-general'),
+        others: Object.fromEntries(Object.keys(w.others).map(k => [k, { words: words($(`[data-wx="${k}"]`).value) }])),
+        operators: pick('data-wop'), ads: pick('data-wad') } });
       toast('WATI settings saved'); viewAdmin();
     } catch (e) { $('#wErr').textContent = e.message; }
   };

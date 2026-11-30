@@ -3,6 +3,7 @@ import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
 import { runMailSync, mailStatus, sapCheck } from './_mail.js';
+import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned } from './_notify.js';
 
 const TYPES = ['call', 'visit', 'whatsapp', 'email', 'meeting', 'complaint', 'note'];
@@ -94,7 +95,9 @@ export default route(async (req, res) => {
         (SELECT MAX(created_at) FROM crm_activities a WHERE a.lead_id = l.id) AS last_activity
       FROM crm_leads l LEFT JOIN crm_kyc k ON k.id = l.kyc_id ORDER BY l.updated_at DESC`;
     const sources = [...new Set([...cfg.leadSources, 'WhatsApp', 'WhatsApp ad', ...rows.map(r => r.source).filter(Boolean)])];
-    return send(res, 200, { rows, stages: STAGES, sources, products: cfg.products, lostReasons: cfg.lostReasons });
+    const [{ n: toSort }] = await sql`SELECT COUNT(*)::int AS n FROM crm_wa_contacts WHERE status = 'pending' AND last_at > now() - interval '30 days'`;
+    return send(res, 200, { rows, stages: STAGES, sources, products: cfg.products, lostReasons: cfg.lostReasons,
+      categories: cfg.wati.categories.map(c => ({ key: c.key, label: c.label })), toSort });
   }
   if (b.action === 'staff') {   // people to assign work to
     const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role FROM crm_users WHERE active AND role <> 'viewer' ORDER BY name, email`;
@@ -234,6 +237,35 @@ export default route(async (req, res) => {
     return send(res, 200, { ok: true });
   }
 
+  /* ---------------- WhatsApp chats waiting to be sorted (one number for BSC, Metfraa, Crayon) ---------------- */
+  if (b.action === 'wa_pending') {
+    const rows = await sql`SELECT phone, name, conv, msgs, operator, ad, note, first_at, last_at FROM crm_wa_contacts
+      WHERE status = 'pending' AND last_at > now() - interval '30 days' ORDER BY last_at DESC LIMIT 200`;
+    const recent = await sql`SELECT phone, name, status, category, how, note, decided_by, decided_at, lead_id FROM crm_wa_contacts
+      WHERE status <> 'pending' AND decided_at > now() - interval '7 days' ORDER BY decided_at DESC LIMIT 100`;
+    const cfg = await loadConfig();
+    return send(res, 200, { rows, recent, categories: cfg.wati.categories.map(c => ({ key: c.key, label: c.label })) });
+  }
+  if (b.action === 'wa_sort') {
+    if (!canEdit(me)) return send(res, 403, { error: 'You have view-only access' });
+    const cfg = await loadConfig();
+    const t = parseTarget(b.to, cfg);
+    if (!t) return send(res, 400, { error: 'Pick where this chat belongs' });
+    const [c] = await sql`SELECT * FROM crm_wa_contacts WHERE phone = ${clean(b.phone, 20)}`;
+    if (!c) return send(res, 404, { error: 'Chat not found' });
+    if (c.lead_id) return send(res, 400, { error: 'This chat is already lead #' + c.lead_id });
+    await sql`UPDATE crm_wa_contacts SET status = ${t.company}, category = ${t.category}, how = 'by hand', note = ${me.name || me.email}, decided_by = 'hand', decided_at = now() WHERE phone = ${c.phone}`;
+    let lead = null;
+    if (t.company === 'bsc') lead = await contactToLead(sql, cfg, { ...c, category: t.category }, b.mine ? { owner: me.email } : {});
+    await audit(me.email, 'wa_sort', { phone: c.phone, to: b.to, lead: lead?.id });
+    return send(res, 200, { ok: true, label: targetText(t, cfg), lead_id: lead?.id || null, owner: lead?.ownerName || null });
+  }
+  if (b.action === 'wa_unsort') {   // put a wrongly sorted (non-lead) chat back to "to sort"
+    if (!canEdit(me)) return send(res, 403, { error: 'You have view-only access' });
+    await sql`UPDATE crm_wa_contacts SET status = 'pending', category = NULL, how = NULL, decided_by = NULL, decided_at = NULL WHERE phone = ${clean(b.phone, 20)} AND lead_id IS NULL`;
+    return send(res, 200, { ok: true });
+  }
+
   if (b.action === 'lead_save') {
     const company = clean(b.company, 200);
     if (!company) return send(res, 400, { error: 'Enter the company name' });
@@ -245,7 +277,8 @@ export default route(async (req, res) => {
       source: clean(b.source, 60) || null, lost: stage === 'lost' ? clean(b.lost_reason, 80) : null, owner: clean(b.owner_email, 120).toLowerCase() || me.email,
       next: dateOrNull(b.next_action_at), notes: cleanMulti(b.notes, 4000) || null, card: clean(b.card_code, 40) || null,
       gstin: clean(b.gstin, 15).toUpperCase() || null, address: clean(b.address, 400) || null, state: clean(b.state, 60) || null,
-      pincode: (String(b.pincode || '').match(/[1-9][0-9]{5}/) || [null])[0], designation: clean(b.designation, 100) || null
+      pincode: (String(b.pincode || '').match(/[1-9][0-9]{5}/) || [null])[0], designation: clean(b.designation, 100) || null,
+      category: clean(b.category, 40) || null
     };
     if (v.gstin) { const e = gstinProblem(v.gstin); if (e) return send(res, 400, { error: e }); }
     const chk = await sapCheck(sql, { company, gstin: v.gstin, phone: v.phone, email: v.email, city: v.city, pincode: v.pincode });
@@ -260,6 +293,7 @@ export default route(async (req, res) => {
         VALUES (${company}, ${v.contact}, ${v.phone}, ${v.email}, ${v.city}, ${v.segment}, ${v.product}, ${v.est}, ${v.source}, ${stage}, ${v.lost}, ${v.owner}, ${v.next}, ${v.notes}, ${v.card}, ${me.email})
         RETURNING id`;
     }
+    await sql`UPDATE crm_leads SET category = ${v.category} WHERE id = ${id}`;
     await sql`UPDATE crm_leads SET gstin = ${v.gstin}, address = ${v.address}, state = ${v.state}, pincode = ${v.pincode}, designation = ${v.designation},
       sap_status = ${chk.status}, match_basis = ${chk.basis || null}, suggest_code = ${chk.code || chk.suggest || null} WHERE id = ${id}`;
     await audit(me.email, 'lead_save', { id, stage });

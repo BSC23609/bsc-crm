@@ -50,15 +50,32 @@ export const DEFAULT_CFG = {
   products: ['HR Coil', 'HR Sheet / Plate', 'CR Coil / Sheet', 'Structural (Beam/Channel/Angle)', 'Chequered Plate', 'Slitting / CTL job work', 'Ready-to-use (base plates, flanges, webs, flats)', 'Other'],
   lostReasons: ['Price', 'Delivery time', 'Grade / size not available', 'Credit terms', 'Went to competitor', 'Requirement dropped', 'Other'],
   // WhatsApp lead capture (WATI webhook) — edited in Admin → WATI
+  // One WhatsApp number serves BSC, Metfraa and Crayon: each chat is sorted (WATI operator > ad > keywords > Claude > by hand)
+  // and only BSC chats become leads, routed by BSC category.
   wati: { capture: false, skipCustomers: true, skipStaff: true, ignoreWords: ['resume', 'vacancy', 'career', 'internship'],
-          assign: 'none', owners: [], notifyOwner: false, followUp: true },
+          notifyOwner: false, followUp: true, autoAssign: true, useAi: true,
+          categories: [
+            { key: 'plates', label: 'HR Plate & Structurals', owners: [], words: ['hr plate', 'plate', 'plates', 'ms plate', 'chequered', 'base plate', 'beam', 'beams', 'ismb', 'ismc', 'isa', 'npb', 'wpb', 'channel', 'angle', 'joist', 'structural', 'structurals', 'flat', 'flats', 'flange', 'web', 'e250', 'e350', 'e450', 'e550', 'is2062', 'is 2062', 'cut to length', 'ctl', 'slitting', 'shearing', 'profile cutting', 'job work', 'hr sheet'] },
+            { key: 'trading', label: 'Trading', owners: [], words: ['hr coil', 'cr coil', 'crca', 'coil', 'coils', 'cr sheet', 'gp sheet', 'gp coil', 'gi coil', 'gi sheet', 'galvanised', 'galvanized', 'hrpo', 'pipe', 'pipes', 'tube', 'tubes', 'sail', 'rinl', 'jsw', 'tata steel'] },
+            { key: 'tmt', label: 'TMT', owners: [], words: ['tmt', 'rebar', 'rebars', 'fe500', 'fe 500', 'fe500d', 'fe550', 'fe 550', 'fe550d', 'saria', 'sariya', 'rod', 'rods', 'binding wire', 'tor steel'] }
+          ],
+          generalOwners: [],      // BSC chats whose category is not clear
+          others: {
+            metfraa: { label: 'Metfraa', words: ['peb', 'pre engineered', 'pre-engineered', 'preengineered', 'steel building', 'warehouse', 'factory shed', 'industrial shed', 'shed', 'godown', 'mezzanine', 'factory building', 'building construction', 'turnkey', 'metfraa'] },
+            crayon: { label: 'Crayon', words: ['roofing', 'roof', 'roof sheet', 'colour coated', 'color coated', 'profile sheet', 'polycarbonate', 'screw', 'screws', 'self drilling', 'sds', 'electrode', 'electrodes', 'welding rod', 'grinding wheel', 'cutting wheel', 'turbo ventilator', 'ventilator', 'purlin', 'purlins', 'agrico', 'colouron', 'pragati', 'deck sheet', 'crayon'] }
+          },
+          operators: {},          // WATI operator email/name -> 'bsc' | 'bsc:plates' | 'metfraa' | 'crayon' | 'not_lead'
+          ads: {} },              // ad id / ad link -> same values
   watiTemplates: {},             // template-name overrides: { ar, feedback, enq, followup, lead, kyc }
   rejectReasons: ['MOQ not met', 'Product not available', 'Grade / size not available', 'Price not matching', 'Delivery timeline not possible', 'Credit / payment terms', 'Customer not responding', 'Went to competitor', 'Requirement dropped', 'Other']
 };
 export async function loadConfig() {
   const rows = await getSql()`SELECT data FROM crm_config WHERE id = 1`;
   const d = rows[0]?.data || {};
-  return { ...DEFAULT_CFG, ...d, wati: { ...DEFAULT_CFG.wati, ...(d.wati || {}) }, watiTemplates: { ...(d.watiTemplates || {}) } };
+  const w = { ...DEFAULT_CFG.wati, ...(d.wati || {}) };
+  w.others = { ...DEFAULT_CFG.wati.others, ...(d.wati?.others || {}) };
+  if (!Array.isArray(w.categories) || !w.categories.length) w.categories = DEFAULT_CFG.wati.categories;
+  return { ...DEFAULT_CFG, ...d, wati: w, watiTemplates: { ...(d.watiTemplates || {}) } };
 }
 
 /* ============================== schema ============================== */
@@ -333,6 +350,15 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS channel TEXT`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS last_inbound_at TIMESTAMPTZ`;
     await sql`CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_wa_phone ON crm_leads(phone) WHERE channel = 'whatsapp'`;
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS category TEXT`;
+    await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS operator TEXT`;
+    await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS ad TEXT`;
+    // one row per WhatsApp number: which company the chat belongs to, and the conversation so far (for sorting)
+    await sql`CREATE TABLE IF NOT EXISTS crm_wa_contacts (
+      phone TEXT PRIMARY KEY, name TEXT, status TEXT NOT NULL DEFAULT 'pending',   -- pending | bsc | metfraa | crayon | not_lead
+      category TEXT, conv TEXT NOT NULL DEFAULT '', msgs INT NOT NULL DEFAULT 0, operator TEXT, ad TEXT,
+      how TEXT, note TEXT, decided_by TEXT, decided_at TIMESTAMPTZ, lead_id INT,
+      first_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     // One-time change (Nov 2026): feedback discount Rs.50 -> Rs.100 per ton. Runs once; later edits in Admin → Settings stay.
     const [mig] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_discount_100', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (mig) await sql`UPDATE crm_config SET data = jsonb_set(data, '{discountPerTon}', '100'::jsonb) WHERE id = 1 AND (data->>'discountPerTon')::numeric = 50`;

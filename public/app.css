@@ -61,6 +61,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:#f6f9fd}
 .btn.sm{padding:5px 10px;font-size:12.5px}
 .btn.wa{background:#1e8e4e}
 .btn.danger{background:#fff;color:var(--bad);border:1px solid #efc2bd}
+.btn.warn{background:#b26a00}
 .btn:disabled{opacity:.5;cursor:default}
 .seg{display:inline-flex;border:1px solid #cfd7e3;border-radius:8px;overflow:hidden;background:#fff}
 .seg button{border:0;background:none;padding:7px 12px;font:inherit;cursor:pointer;color:var(--muted);font-weight:600;border-right:1px solid #e3e8f0}
