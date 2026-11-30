@@ -18,6 +18,11 @@ export const TEMPLATES = {
   kyc: ['WATI_KYC_TEMPLATE', 'bsc_ledger_form_8', 'Ledger form link', '(existing template)']
 };
 let _tc = null, _tcAt = 0;
+// WATI answers result:true + validWhatsAppNumber:false when the number has no WhatsApp account
+export function waWhy(d, text, to) {
+  if (d && d.validWhatsAppNumber === false) return `+${to} is not on WhatsApp — check the mobile number`;
+  return (d && (d.info || d.message)) || String(text || '').slice(0, 160);
+}
 export async function tplName(key) {
   const [envKey, def] = TEMPLATES[key];
   if (!_tc || Date.now() - _tcAt > 60000) { try { _tc = (await loadConfig()).watiTemplates || {}; } catch { _tc = {}; } _tcAt = Date.now(); }
@@ -116,7 +121,7 @@ export async function sendKycWhatsApp({ phone, name, company }) {
     let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
     if (!r.ok) return { ok: false, message: `WhatsApp failed: WATI HTTP ${r.status}${r.status === 401 ? ' (WATI_TOKEN wrong or expired)' : ''} ${text.slice(0, 120)}` };
     if (d.result === false || d.result === 'false' || d.validWhatsAppNumber === false)
-      return { ok: false, message: 'WhatsApp failed: ' + (d.info || d.message || text.slice(0, 160)) };
+      return { ok: false, message: 'WhatsApp failed: ' + waWhy(d, text, to) };
     return { ok: true, message: 'WhatsApp sent to +' + to };
   } catch (e) { return { ok: false, message: 'WhatsApp failed: ' + e.message }; }
 }
@@ -147,7 +152,7 @@ export async function sendOtpWhatsApp(phone, code) {
     });
     const text = await r.text(); let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
     if (!r.ok || d.result === false || d.result === 'false' || d.validWhatsAppNumber === false)
-      return { ok: false, message: 'Could not send the WhatsApp code: ' + (d.info || d.message || `WATI HTTP ${r.status}`) };
+      return { ok: false, message: 'Could not send the WhatsApp code: ' + (d.validWhatsAppNumber === false ? waWhy(d, '', to) : (d.info || d.message || `WATI HTTP ${r.status}`)) };
     return { ok: true };
   } catch (e) { return { ok: false, message: 'Could not send the WhatsApp code: ' + e.message }; }
 }
@@ -173,7 +178,7 @@ export async function watiTemplate(phone, template, params, tag = 'crm') {
     });
     const text = await r.text(); let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
     if (!r.ok) return { ok: false, message: `WhatsApp failed: WATI HTTP ${r.status}${r.status === 401 ? ' (WATI_TOKEN wrong or expired)' : ''} ${text.slice(0, 120)}` };
-    if (d.result === false || d.result === 'false' || d.validWhatsAppNumber === false) return { ok: false, message: 'WhatsApp failed: ' + (d.info || d.message || text.slice(0, 160)) };
+    if (d.result === false || d.result === 'false' || d.validWhatsAppNumber === false) return { ok: false, message: 'WhatsApp failed: ' + waWhy(d, text, to) };
     return { ok: true, message: 'WhatsApp sent to +' + to };
   } catch (e) { return { ok: false, message: 'WhatsApp failed: ' + e.message }; }
 }
