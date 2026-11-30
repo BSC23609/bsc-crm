@@ -226,6 +226,24 @@ All set up in **Admin → Website & Google Ads**. Every lead is checked against 
 
 **Calls from Google Ads** — not connected yet: needs the phone system (IVR / cloud telephony) the ad's number rings on.
 
+### 13. Quotations
+
+**Quotation** tab (menu: Dashboard → Leads → Follow-ups → Enquiries → **Quotation** → Customers …). Three ways to start one:
+1. **From an enquiry** — the Quotation page's *From enquiry* button, or **📄 Create quotation** inside an enquiry. Customer details and every requirement line are copied; each line is matched to the SAP item master and given its last selling price.
+2. **Read PDF / photo** — upload the customer's RFQ, BOM, PO, handwritten note or WhatsApp screenshot (PDF / JPG / PNG, up to ~3 MB). Claude reads it (`ANTHROPIC_API_KEY`, model `QUOTE_AI_MODEL`, default claude-sonnet-5-5), finds the customer (checked against SAP) and every item line, matches the lines to SAP items, and fills a draft. Saving it also opens an enquiry so the pipeline sees it.
+3. **+ New quotation** — blank.
+
+In the editor each line searches the **SAP item master** as you type (code, name, group, unit, HSN, free stock, last price / 90-day average / list price). Lines not linked to a SAP item are flagged, with "Did you mean" suggestions. Totals: CGST + SGST for Tamil Nadu customers (GSTIN starting 33, or state Tamil Nadu), IGST otherwise; freight is taxable; rounded to the rupee with the amount in words.
+
+PDF on the Bharat Steel letterhead (`/q/<token>` link, numbered QT-YY-NNNN; revisions QT-YY-NNNN-R1 …). **Save & send** emails the PDF and/or WhatsApps the link; the quotation becomes **Sent**, the enquiry moves to **Quote shared** with the quote value, and a note goes in its timeline. The list shows when the customer opened the link (👁). **Accepted** → enquiry **Order received** (then BP created from SAP as usual); **Rejected** needs a reason → enquiry **Rejected**; sent quotations past their validity become **Expired** automatically. **Revise** makes a new version and retires the old link.
+
+Set up once:
+- **SAP item master:** copy the updated `sap-sync/refresh_crm.ps1` over the one on the SAP server. Items are sent on the daily full run (or run it with the full switch once). Until then item search is empty and lines are typed by hand — the Quotation page says so.
+- **Admin → Quotation:** company GSTIN, PAN, bank details, validity days, GST %, default delivery / payment, terms & conditions.
+- **WATI template** `bsc_quotation` (Utility; or set the name in Admin → WATI → Template names):
+  `Dear {{name}}, thank you for your enquiry with Bharat Steel (Chennai) Pvt. Ltd. Our quotation {{ref}} for {{total}} (valid till {{valid}}) is ready. View / download: {{link}} For any clarification, reply to this message.`
+- Email needs the info@bharatsteels.in mailbox working (SMTP).
+
 ## Files
 
 ```

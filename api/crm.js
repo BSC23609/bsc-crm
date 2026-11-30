@@ -5,6 +5,8 @@ import { emailReady, whatsappReady, appUrl, sendKycWhatsApp, sendKycEmail, sendR
 import { runMailSync, mailStatus, sapCheck } from './_mail.js';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned } from './_notify.js';
+import { searchItems, matchItems, itemByCode } from './_items.js';
+import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote } from './_quotes.js';
 
 const TYPES = ['call', 'visit', 'whatsapp', 'email', 'meeting', 'complaint', 'note'];
 const STAGES = ['new', 'contacted', 'quoted', 'negotiation', 'won', 'lost'];
@@ -16,6 +18,32 @@ const ENQ_SOURCES = ['Phone call', 'Walk-in', 'Email', 'WhatsApp', 'Website – 
 // follow-up date (YYYY-MM-DD) + optional time (HH:MM, IST) -> timestamptz
 const followTs = (date, time) => (/^\d{4}-\d{2}-\d{2}$/.test(date || '') && /^\d{2}:\d{2}$/.test(time || '')) ? `${date}T${time}:00+05:30` : null;
 const dateOrNull = v => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null);
+
+
+// A quotation made from an uploaded document opens an enquiry (stage "Enquiry received") so it is tracked in the pipeline
+async function enquiryFromQuote(sql, me, b) {
+  const yy = String(new Date(Date.now() + 330 * 6e4).getUTCFullYear()).slice(2);
+  const items = (Array.isArray(b.lines) ? b.lines : []).filter(l => l.description || l.item_code).slice(0, 60)
+    .map(l => ({ product: clean(l.description || l.src, 120), grade: '', size: '', qty: Number(l.qty) || 0, unit: clean(l.uom, 12) || 'MT', notes: clean(l.src, 200) || '' }));
+  const total = items.filter(i => /^(mt|ton|tons|tonne)$/i.test(i.unit)).reduce((a, i) => a + i.qty, 0);
+  const chk = await sapCheck(sql, { company: b.company, phone: b.phone, email: b.email, gstin: b.gstin, city: b.city });
+  const card = clean(b.card_code, 40) || (chk.status === 'existing' ? chk.code : null);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const [{ n }] = await sql`SELECT COALESCE(MAX(substring(ref from 8)::int), 0) + 1 + ${attempt} AS n FROM crm_enquiries WHERE ref LIKE ${'ENQ-' + yy + '-%'}`;
+    const ref = `ENQ-${yy}-${String(n).padStart(4, '0')}`;
+    try {
+      const [{ id }] = await sql`INSERT INTO crm_enquiries (ref, company, contact, phone, email, gstin, address, city, state, pincode, source, source_detail, items, total_qty,
+          status, owner_email, card_code, sap_status, match_basis, suggest_code, created_by, stage_log)
+        VALUES (${ref}, ${clean(b.company, 200)}, ${clean(b.contact, 120) || null}, ${phoneDigits(b.phone) || null}, ${clean(b.email, 160) || null}, ${clean(b.gstin, 15) || null},
+          ${cleanMulti(b.address, 400) || null}, ${clean(b.city, 80) || null}, ${clean(b.state, 60) || null}, ${clean(b.pincode, 6) || null}, ${'Email'},
+          ${'Document read for quotation' + (b.source_doc?.name ? ': ' + clean(b.source_doc.name, 120) : '')}, ${JSON.stringify(items)}::jsonb, ${total || null},
+          'received', ${clean(b.owner_email, 160) || me.email}, ${card}, ${card ? 'existing' : chk.status}, ${chk.basis || null}, ${chk.code || chk.suggest || null}, ${me.email},
+          ${JSON.stringify([{ status: 'received', at: new Date().toISOString(), by: me.email }])}::jsonb) RETURNING id`;
+      return id;
+    } catch (e) { if (!/duplicate key/.test(e.message)) throw e; }
+  }
+  throw new Error('Could not number the enquiry, please try again');
+}
 
 export default route(async (req, res) => {
   if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
@@ -197,6 +225,35 @@ export default route(async (req, res) => {
     return send(res, 200, { enquiry: e, activities: acts });
   }
 
+  /* ---------------- Quotations (read) ---------------- */
+  if (b.action === 'item_search') return send(res, 200, { items: await searchItems(b.q, 25) });
+  if (b.action === 'item_match') return send(res, 200, { items: await matchItems(b.text, 5) });
+  if (b.action === 'quote_list') {
+    const rows = await sql`SELECT q.id, q.ref, q.base_ref, q.rev, q.enquiry_id, e.ref AS enquiry_ref, q.card_code, q.company, q.contact, q.city, q.quote_date, q.valid_until,
+        q.status, q.total::float AS total, q.subtotal::float AS subtotal, q.total_qty::float AS total_qty, q.owner_email, q.sent_at, q.decided_at, q.reject_reason,
+        q.viewed_at, COALESCE(q.data_viewed, 0) AS views, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at
+      FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id ORDER BY q.created_at DESC LIMIT 3000`;
+    // quotes entered on an enquiry by hand (no CRM quotation made for it)
+    const manual = await sql`SELECT e.id AS enquiry_id, e.ref AS enquiry_ref, e.company, e.contact, e.city, e.status, e.quote_value::float AS total, e.owner_email, e.items,
+        e.total_qty::float AS total_qty, e.lost_reason, e.updated_at,
+        (SELECT MAX((x->>'at')::timestamptz) FROM jsonb_array_elements(COALESCE(e.stage_log, '[]'::jsonb)) x WHERE x->>'status' = 'quoted') AS quoted_at
+      FROM crm_enquiries e WHERE e.quote_value > 0 AND NOT EXISTS (SELECT 1 FROM crm_quotes q WHERE q.enquiry_id = e.id)`;
+    const [it] = await sql`SELECT COUNT(*) FILTER (WHERE in_sap AND active)::int AS n, MAX(updated_at) AS at FROM crm_items`;
+    const cfg = await loadConfig();
+    return send(res, 200, { rows, manual, statuses: QUOTE_STATUS, items: it, rejectReasons: cfg.rejectReasons,
+      defaults: { terms: cfg.quote.terms.join('\n'), delivery: cfg.quote.delivery || '', payment: cfg.quote.payment || '', gst_pct: cfg.quote.gstPct, validityDays: cfg.quote.validityDays } });
+  }
+  if (b.action === 'quote_get') {
+    const q = await loadQuote(sql, { id: Number(b.id) });
+    if (!q) return send(res, 404, { error: 'Quotation not found' });
+    const revs = await sql`SELECT id, ref, status, total::float AS total, created_at FROM crm_quotes WHERE base_ref = ${q.base_ref} ORDER BY rev`;
+    delete q.token_hidden;
+    return send(res, 200, { quote: { ...q, link: `${appUrl()}/q/${q.token}` }, revisions: revs, rejectReasons: (await loadConfig()).rejectReasons });
+  }
+  if (b.action === 'quote_calc') {   // live totals while editing
+    return send(res, 200, computeQuote(await loadConfig(), b));
+  }
+
   if (!canEdit(me)) throw fail(403, 'You have view-only access');
 
   if (b.action === 'activity_save') {
@@ -368,6 +425,61 @@ export default route(async (req, res) => {
     await sql`UPDATE crm_mail_party SET lead_id = ${id}, updated_at = now() WHERE id = ${p.id}`;
     await audit(me.email, 'mail_party_lead', { party: p.id, lead: id });
     return send(res, 200, { ok: true, id });
+  }
+
+  /* ---------------- Quotations (write) ---------------- */
+  if (b.action === 'quote_draft') {   // a new quotation pre-filled from an enquiry, lines matched to the SAP item master
+    const cfg = await loadConfig();
+    const d = await draftFromEnquiry(sql, cfg, Number(b.enquiry_id));
+    if (!d) return send(res, 404, { error: 'Enquiry not found' });
+    const [open] = await sql`SELECT id, ref, status FROM crm_quotes WHERE enquiry_id = ${d.enquiry_id} AND status IN ('draft', 'sent') ORDER BY id DESC LIMIT 1`;
+    return send(res, 200, { draft: { ...d, ...computeQuote(cfg, d), lines: d.lines.map(l => ({ ...l, ...computeQuote(cfg, { lines: [l] }).lines[0], matches: l.matches })) }, existing: open || null });
+  }
+  if (b.action === 'quote_ocr') {   // read a customer's PDF / photo and build a draft
+    const f = b.file || {};
+    if (!f.data || !/^(application\/pdf|image\/(jpeg|png|webp))$/.test(f.type || '')) return send(res, 400, { error: 'Upload a PDF, JPG, PNG or WEBP file' });
+    if (f.data.length > 4.2e6) return send(res, 400, { error: 'File is too large — keep it under about 3 MB (a phone photo or a PDF of a few pages)' });
+    const cfg = await loadConfig();
+    let x; try { x = await ocrDocument({ data: f.data, type: f.type, name: f.name }); } catch (e) { return send(res, 400, { error: e.message }); }
+    const cu = x.customer || {};
+    const chk = await sapCheck(sql, { company: cu.company || '', phone: cu.phone, email: cu.email, gstin: cu.gstin, city: cu.city });
+    let sapC = null;
+    if (chk.status === 'existing' && chk.code) [sapC] = await sql`SELECT card_code, name, gstin, city, state, phone, email FROM crm_customers WHERE card_code = ${chk.code}`;
+    const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+    const d = { company: sapC?.name || cu.company || '', contact: cu.contact || '', phone: phoneDigits(cu.phone) || sapC?.phone || '', email: cu.email || sapC?.email || '',
+      gstin: String(cu.gstin || sapC?.gstin || '').toUpperCase(), address: cu.address || '', city: cu.city || sapC?.city || '', state: cu.state || sapC?.state || '', pincode: cu.pincode || '',
+      card_code: sapC?.card_code || null, quote_date: today, lines: x.lines, freight: 0, gst_pct: cfg.quote.gstPct, terms: cfg.quote.terms.join('\n'),
+      delivery: x.delivery || cfg.quote.delivery || '', payment: x.payment || cfg.quote.payment || '', notes: [x.doc_ref && `Your ref: ${x.doc_ref}`, x.remarks].filter(Boolean).join('\n'),
+      owner_email: me.email, source_doc: { name: clean(f.name, 120), type: f.type, doc_type: x.doc_type, doc_ref: x.doc_ref } };
+    return send(res, 200, { draft: { ...d, ...computeQuote(cfg, d), lines: x.lines.map(l => ({ ...l, ...computeQuote(cfg, { lines: [l] }).lines[0], matches: l.matches })) },
+      sap: { status: chk.status, code: chk.code || chk.suggest || null, name: chk.name || null } });
+  }
+  if (b.action === 'quote_save') {
+    const cfg = await loadConfig();
+    try {
+      // a quotation read from a document, with no enquiry yet: open one so the sales pipeline sees it
+      if (!b.id && !b.enquiry_id && b.create_enquiry) b.enquiry_id = await enquiryFromQuote(sql, me, b);
+      const r = await saveQuote(sql, cfg, me, b);
+      return send(res, 200, { ok: true, ...r, enquiry_id: b.enquiry_id || null });
+    } catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (b.action === 'quote_send') {
+    try { return send(res, 200, await sendQuote(sql, await loadConfig(), me, Number(b.id), b)); } catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (b.action === 'quote_status') {
+    try { await setQuoteStatus(sql, me, Number(b.id), String(b.status), b.reason); return send(res, 200, { ok: true }); } catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (b.action === 'quote_revise') {
+    try { return send(res, 200, await reviseQuote(sql, me, Number(b.id))); } catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (b.action === 'quote_delete') {
+    const [q] = await sql`SELECT id, ref, status, parent_id FROM crm_quotes WHERE id = ${Number(b.id)}`;
+    if (!q) return send(res, 404, { error: 'Quotation not found' });
+    if (q.status !== 'draft') return send(res, 400, { error: 'Only a draft can be deleted — a sent quotation stays on record' });
+    await sql`DELETE FROM crm_quotes WHERE id = ${q.id}`;
+    if (q.parent_id) await sql`UPDATE crm_quotes SET status = 'sent' WHERE id = ${q.parent_id} AND status = 'superseded'`;   // back to the previous revision
+    await audit(me.email, 'quote_delete', { ref: q.ref });
+    return send(res, 200, { ok: true });
   }
 
   if (b.action === 'enq_save') {

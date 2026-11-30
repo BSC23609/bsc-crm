@@ -28,6 +28,28 @@ function authorised(req) {
   return crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want));
 }
 
+async function pushItems(sql, rows, run) {
+  const list = rows.filter(r => r && r.ItemCode).map(r => ({
+    item_code: String(r.ItemCode), name: String(r.ItemName || r.ItemCode), frgn_name: r.FrgnName || null, group_name: r.GroupName || null,
+    uom: r.SalUnitMsr || r.InvntryUom || null, hsn: r.HSN == null || r.HSN === '' ? null : String(r.HSN),
+    on_hand: num(r.OnHand), committed: num(r.IsCommited), on_order: num(r.OnOrder), list_price: num(r.ListPrice) || null,
+    last_price: num(r.LastPrice) || null, last_sale: d(r.LastSaleDate), avg_price90: num(r.AvgPrice90) || null, qty365: num(r.Qty365),
+    active: r.validFor !== 'N' && r.frozenFor !== 'Y', data: r
+  }));
+  if (!list.length) return 0;
+  await sql.query(`
+    INSERT INTO crm_items (item_code, name, frgn_name, group_name, uom, hsn, on_hand, committed, on_order, list_price, last_price, last_sale, avg_price90, qty365, active, in_sap, run_id, data, updated_at)
+    SELECT x.item_code, x.name, x.frgn_name, x.group_name, x.uom, x.hsn, x.on_hand, x.committed, x.on_order, x.list_price, x.last_price, x.last_sale::date,
+           x.avg_price90, x.qty365, x.active, true, $2, x.data, now()
+    FROM jsonb_to_recordset($1::jsonb) AS x(item_code text, name text, frgn_name text, group_name text, uom text, hsn text, on_hand numeric, committed numeric,
+         on_order numeric, list_price numeric, last_price numeric, last_sale text, avg_price90 numeric, qty365 numeric, active boolean, data jsonb)
+    ON CONFLICT (item_code) DO UPDATE SET name = EXCLUDED.name, frgn_name = EXCLUDED.frgn_name, group_name = EXCLUDED.group_name, uom = EXCLUDED.uom,
+      hsn = EXCLUDED.hsn, on_hand = EXCLUDED.on_hand, committed = EXCLUDED.committed, on_order = EXCLUDED.on_order, list_price = EXCLUDED.list_price,
+      last_price = EXCLUDED.last_price, last_sale = EXCLUDED.last_sale, avg_price90 = EXCLUDED.avg_price90, qty365 = EXCLUDED.qty365,
+      active = EXCLUDED.active, in_sap = true, run_id = EXCLUDED.run_id, data = EXCLUDED.data, updated_at = now()`, [JSON.stringify(list), run]);
+  return list.length;
+}
+
 async function pushCustomers(sql, rows, run) {
   const list = rows.filter(c => c && c.CardCode).map(c => ({
     card_code: String(c.CardCode), name: c.CardName || String(c.CardCode), gstin: String(c.GSTIN || '').toUpperCase().trim() || null,
@@ -122,6 +144,12 @@ export default route(async (req, res) => {
     if (b.last && b.mode === 'replace') {
       const [{ c }] = await sql`SELECT COUNT(*)::int AS c FROM crm_customers WHERE run_id = ${run}`;
       if (c > 0) await sql`UPDATE crm_customers SET in_sap = false WHERE in_sap AND COALESCE(run_id, '') <> ${run}`;   // removed from SAP
+    }
+  } else if (b.section === 'items') {
+    n = await pushItems(sql, rows, run);
+    if (b.last && b.mode === 'replace') {
+      const [{ c }] = await sql`SELECT COUNT(*)::int AS c FROM crm_items WHERE run_id = ${run}`;
+      if (c > 0) await sql`UPDATE crm_items SET in_sap = false WHERE in_sap AND COALESCE(run_id, '') <> ${run}`;   // removed / no longer sellable
     }
   } else if (KEYS[b.section]) {
     n = await pushRows(sql, b.section, rows, run);

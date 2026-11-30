@@ -1,0 +1,271 @@
+// Quotations: numbering, totals and GST, building from an enquiry, reading a customer's PDF / photo (OCR via Claude),
+// linking to the enquiry's stage, and sending (email with the PDF, WhatsApp with a link).
+import { getSql, clean, cleanMulti, loadConfig, audit, phoneDigits, emailOk, randomToken } from './_lib.js';
+import { matchItems, itemByCode, priceOf } from './_items.js';
+import { appUrl, sendQuoteEmail, sendQuoteWhatsApp } from './_notify.js';
+import { quotePdf } from './_quote_pdf.js';
+
+const env = (...ks) => { for (const k of ks) { const v = String(process.env[k] ?? '').trim().replace(/^['"]|['"]$/g, ''); if (v) return v; } return ''; };
+const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+const istToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+export const QUOTE_STATUS = ['draft', 'sent', 'accepted', 'rejected', 'expired', 'superseded'];
+
+// Same state as us (or GSTIN state code 33 = Tamil Nadu) -> CGST + SGST, otherwise IGST
+export function gstMode(cfg, { state, gstin }) {
+  const g = String(gstin || '').trim();
+  if (/^\d{2}/.test(g)) return g.slice(0, 2) === '33' ? 'intra' : 'inter';
+  if (!state) return 'intra';
+  return String(state).trim().toLowerCase() === String(cfg.quote.homeState || '').toLowerCase() ? 'intra' : 'inter';
+}
+
+// lines: [{item_code, description, hsn, uom, qty, rate, disc}] -> amounts, subtotal, GST, round-off, total
+export function computeQuote(cfg, q) {
+  const lines = (Array.isArray(q.lines) ? q.lines : []).map(l => {
+    const qty = Math.max(0, Number(l.qty) || 0), rate = Math.max(0, Number(l.rate) || 0), disc = Math.min(100, Math.max(0, Number(l.disc) || 0));
+    return { item_code: clean(l.item_code, 50) || null, description: clean(l.description, 300), hsn: clean(l.hsn, 12) || null, uom: clean(l.uom, 12) || cfg.quote.rateUnit,
+      qty: r2(qty * 1000) / 1000, rate: r2(rate), disc: r2(disc), amount: r2(qty * rate * (1 - disc / 100)), note: clean(l.note, 200) || null,
+      src: clean(l.src, 300) || null };
+  }).filter(l => l.description || l.item_code);
+  const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0));
+  const freight = r2(Math.max(0, Number(q.freight) || 0));
+  const gst_pct = Number.isFinite(Number(q.gst_pct)) && q.gst_pct !== '' && q.gst_pct != null ? Number(q.gst_pct) : cfg.quote.gstPct;
+  const mode = gstMode(cfg, q), taxable = subtotal + freight, gst = r2(taxable * gst_pct / 100);
+  const cgst = mode === 'intra' ? r2(gst / 2) : 0, sgst = mode === 'intra' ? r2(gst - cgst) : 0, igst = mode === 'inter' ? gst : 0;
+  const exact = taxable + cgst + sgst + igst, total = Math.round(exact);
+  return { lines, subtotal, freight, gst_pct, gst_mode: mode, cgst, sgst, igst, round_off: r2(total - exact), total,
+    total_qty: r2(lines.filter(l => /^(mt|ton|tons|tonne)$/i.test(l.uom || '')).reduce((a, l) => a + l.qty, 0) * 1000) / 1000 };
+}
+
+async function nextRef(sql) {
+  const yy = istToday().slice(2, 4);
+  const [r] = await sql`SELECT COUNT(*)::int + 1 AS n FROM crm_quotes WHERE rev = 0 AND ref LIKE ${'QT-' + yy + '-%'}`;
+  let n = r.n;
+  for (;;) {   // skip a number already taken (deleted drafts leave gaps)
+    const ref = `QT-${yy}-${String(n).padStart(4, '0')}`;
+    const [x] = await sql`SELECT 1 FROM crm_quotes WHERE ref = ${ref}`;
+    if (!x) return ref;
+    n++;
+  }
+}
+
+// A new quote pre-filled from an enquiry: customer details, and each requirement line matched to a SAP item with its price
+export async function draftFromEnquiry(sql, cfg, enquiryId) {
+  const [e] = await sql`SELECT * FROM crm_enquiries WHERE id = ${enquiryId}`;
+  if (!e) return null;
+  let cust = {};
+  if (e.card_code) {
+    const [c] = await sql`SELECT name, gstin, city, state, data FROM crm_customers WHERE card_code = ${e.card_code}`;
+    if (c) cust = { gstin: c.gstin, city: c.city, state: c.state };
+  }
+  const lines = [];
+  for (const it of (e.items || [])) {
+    const text = [it.product, it.grade, it.size].filter(Boolean).join(' ');
+    const m = text ? await matchItems(text, 3) : [];
+    const best = m[0] && m[0].score >= 3 ? m[0] : null;
+    lines.push({ item_code: best?.item_code || null, description: best ? best.name : text, hsn: best?.hsn || null, uom: best?.uom || it.unit || cfg.quote.rateUnit,
+      qty: Number(it.qty) || 0, rate: best ? priceOf(best) || 0 : 0, disc: 0, src: text, matches: m, note: it.notes || null });
+  }
+  const today = istToday();
+  return { enquiry_id: e.id, enquiry_ref: e.ref, lead_id: e.lead_id, card_code: e.card_code, company: e.company, contact: e.contact, phone: e.phone, email: e.email,
+    gstin: e.gstin || cust.gstin || '', address: e.address || '', city: e.city || cust.city || '', state: e.state || cust.state || '', pincode: e.pincode || '',
+    quote_date: today, valid_until: addDays(today, cfg.quote.validityDays), lines, freight: 0, gst_pct: cfg.quote.gstPct,
+    terms: cfg.quote.terms.join('\n'), delivery: cfg.quote.delivery || '', payment: cfg.quote.payment || '', owner_email: e.owner_email, status: 'draft' };
+}
+
+// Move the linked enquiry along: a sent quote -> "Quote shared" with its value; accepted -> "Order received"; rejected -> "Rejected"
+async function touchEnquiry(sql, q, who, kind, reason) {
+  if (!q.enquiry_id) return;
+  const [e] = await sql`SELECT id, status FROM crm_enquiries WHERE id = ${q.enquiry_id}`;
+  if (!e) return;
+  const log = (status, extra = {}) => JSON.stringify([{ status, at: new Date().toISOString(), by: who, quote: q.ref, ...extra }]);
+  if (kind === 'sent' && ['received', 'quoted'].includes(e.status)) {
+    await sql`UPDATE crm_enquiries SET quote_value = ${q.total}, updated_at = now(),
+      status = 'quoted', stage_log = CASE WHEN status = 'quoted' THEN stage_log ELSE stage_log || ${log('quoted')}::jsonb END WHERE id = ${e.id}`;
+  } else if (kind === 'accepted' && ['received', 'quoted'].includes(e.status)) {
+    await sql`UPDATE crm_enquiries SET status = 'order_received', quote_value = ${q.total}, order_at = now(), updated_at = now(),
+      stage_log = stage_log || ${log('order_received')}::jsonb WHERE id = ${e.id}`;
+  } else if (kind === 'rejected' && ['received', 'quoted'].includes(e.status)) {
+    await sql`UPDATE crm_enquiries SET status = 'rejected', lost_reason = ${reason || 'Other'}, reject_note = ${'Quotation ' + q.ref + ' rejected'}, updated_at = now(),
+      stage_log = stage_log || ${log('rejected', { reason })}::jsonb WHERE id = ${e.id}`;
+  }
+}
+
+export async function saveQuote(sql, cfg, me, b) {
+  const v = {
+    company: clean(b.company, 200), contact: clean(b.contact, 120) || null, phone: phoneDigits(b.phone) || null,
+    email: emailOk(b.email) ? clean(b.email, 160).toLowerCase() : null, gstin: clean(b.gstin, 15).toUpperCase() || null,
+    address: cleanMulti(b.address, 400) || null, city: clean(b.city, 80) || null, state: clean(b.state, 60) || null,
+    pincode: (String(b.pincode || '').match(/[1-9]\d{5}/) || [null])[0],
+    quote_date: /^\d{4}-\d{2}-\d{2}$/.test(b.quote_date || '') ? b.quote_date : istToday(),
+    terms: cleanMulti(b.terms, 4000) || null, notes: cleanMulti(b.notes, 2000) || null, delivery: clean(b.delivery, 200) || null,
+    payment: clean(b.payment, 200) || null, freight_note: clean(b.freight_note, 120) || null,
+    owner_email: clean(b.owner_email, 160) || me.email, card_code: clean(b.card_code, 40) || null,
+    enquiry_id: b.enquiry_id ? Number(b.enquiry_id) : null, lead_id: b.lead_id ? Number(b.lead_id) : null
+  };
+  v.valid_until = /^\d{4}-\d{2}-\d{2}$/.test(b.valid_until || '') ? b.valid_until : addDays(v.quote_date, cfg.quote.validityDays);
+  if (!v.terms && !b.id) v.terms = cfg.quote.terms.join('\n');   // a new quotation always carries the standard terms
+  if (!v.company) throw new Error('Enter the customer / company name');
+  if (v.gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v.gstin)) throw new Error('GSTIN looks wrong — check it or leave it empty');
+  const c = computeQuote(cfg, { ...b, state: v.state, gstin: v.gstin });
+  if (!c.lines.length) throw new Error('Add at least one item');
+  for (const l of c.lines) if (l.item_code && !l.hsn) l.hsn = (await itemByCode(l.item_code))?.hsn || null;
+
+  if (b.id) {
+    const [old] = await sql`SELECT id, status, ref FROM crm_quotes WHERE id = ${Number(b.id)}`;
+    if (!old) throw new Error('Quotation not found');
+    if (!['draft', 'sent'].includes(old.status)) throw new Error(`This quotation is ${old.status} — make a revision to change it`);
+    await sql`UPDATE crm_quotes SET company = ${v.company}, contact = ${v.contact}, phone = ${v.phone}, email = ${v.email}, gstin = ${v.gstin}, address = ${v.address},
+      city = ${v.city}, state = ${v.state}, pincode = ${v.pincode}, quote_date = ${v.quote_date}, valid_until = ${v.valid_until}, lines = ${JSON.stringify(c.lines)}::jsonb,
+      subtotal = ${c.subtotal}, freight = ${c.freight}, freight_note = ${v.freight_note}, gst_pct = ${c.gst_pct}, gst_mode = ${c.gst_mode}, cgst = ${c.cgst}, sgst = ${c.sgst},
+      igst = ${c.igst}, round_off = ${c.round_off}, total = ${c.total}, total_qty = ${c.total_qty}, terms = ${v.terms}, notes = ${v.notes}, delivery = ${v.delivery},
+      payment = ${v.payment}, owner_email = ${v.owner_email}, card_code = ${v.card_code}, updated_at = now() WHERE id = ${old.id}`;
+    return { id: old.id, ref: old.ref, ...c };
+  }
+  const ref = await nextRef(sql);
+  const [r] = await sql`INSERT INTO crm_quotes (ref, base_ref, rev, enquiry_id, lead_id, card_code, company, contact, phone, email, gstin, address, city, state, pincode,
+      quote_date, valid_until, status, lines, subtotal, freight, freight_note, gst_pct, gst_mode, cgst, sgst, igst, round_off, total, total_qty, terms, notes, delivery, payment,
+      owner_email, created_by, token, source_doc)
+    VALUES (${ref}, ${ref}, 0, ${v.enquiry_id}, ${v.lead_id}, ${v.card_code}, ${v.company}, ${v.contact}, ${v.phone}, ${v.email}, ${v.gstin}, ${v.address}, ${v.city}, ${v.state},
+      ${v.pincode}, ${v.quote_date}, ${v.valid_until}, 'draft', ${JSON.stringify(c.lines)}::jsonb, ${c.subtotal}, ${c.freight}, ${v.freight_note}, ${c.gst_pct}, ${c.gst_mode},
+      ${c.cgst}, ${c.sgst}, ${c.igst}, ${c.round_off}, ${c.total}, ${c.total_qty}, ${v.terms}, ${v.notes}, ${v.delivery}, ${v.payment}, ${v.owner_email}, ${me.email},
+      ${randomToken(18)}, ${b.source_doc ? JSON.stringify(b.source_doc) : null}::jsonb)
+    RETURNING id`;
+  await audit(me.email, 'quote_create', { id: r.id, ref, enquiry: v.enquiry_id });
+  return { id: r.id, ref, ...c };
+}
+
+// A revision copies the quote as QT-…-R1 (editable draft) and marks the old one superseded
+export async function reviseQuote(sql, me, id) {
+  const [q] = await sql`SELECT * FROM crm_quotes WHERE id = ${id}`;
+  if (!q) throw new Error('Quotation not found');
+  const [{ n }] = await sql`SELECT COALESCE(MAX(rev), 0)::int + 1 AS n FROM crm_quotes WHERE base_ref = ${q.base_ref}`;
+  const ref = `${q.base_ref}-R${n}`;
+  const [r] = await sql`INSERT INTO crm_quotes (ref, base_ref, rev, parent_id, enquiry_id, lead_id, card_code, company, contact, phone, email, gstin, address, city, state, pincode,
+      quote_date, valid_until, status, lines, subtotal, freight, freight_note, gst_pct, gst_mode, cgst, sgst, igst, round_off, total, total_qty, terms, notes, delivery, payment,
+      owner_email, created_by, token, source_doc)
+    SELECT ${ref}, base_ref, ${n}, id, enquiry_id, lead_id, card_code, company, contact, phone, email, gstin, address, city, state, pincode,
+      CURRENT_DATE, valid_until, 'draft', lines, subtotal, freight, freight_note, gst_pct, gst_mode, cgst, sgst, igst, round_off, total, total_qty, terms, notes, delivery, payment,
+      owner_email, ${me.email}, ${randomToken(18)}, source_doc FROM crm_quotes WHERE id = ${id} RETURNING id`;
+  if (['draft', 'sent'].includes(q.status)) await sql`UPDATE crm_quotes SET status = 'superseded', updated_at = now() WHERE id = ${id}`;
+  await audit(me.email, 'quote_revise', { from: q.ref, to: ref });
+  return { id: r.id, ref };
+}
+
+export async function setQuoteStatus(sql, me, id, status, reason) {
+  const [q] = await sql`SELECT * FROM crm_quotes WHERE id = ${id}`;
+  if (!q) throw new Error('Quotation not found');
+  if (!['accepted', 'rejected', 'sent', 'draft'].includes(status)) throw new Error('Unknown status');
+  if (status === 'rejected' && !clean(reason)) throw new Error('Pick the reason it was rejected');
+  await sql`UPDATE crm_quotes SET status = ${status}, reject_reason = ${status === 'rejected' ? clean(reason, 120) : null},
+    decided_at = ${['accepted', 'rejected'].includes(status) ? new Date().toISOString() : null}, updated_at = now() WHERE id = ${id}`;
+  await touchEnquiry(sql, { ...q, ref: q.ref }, me.email, status, reason);
+  if (status === 'accepted' && q.enquiry_id) {   // check SAP right away: the customer may already have a BP
+    const { bpCheck } = await import('./_mail.js'); await bpCheck(sql).catch(() => null);
+  }
+  await audit(me.email, 'quote_status', { ref: q.ref, status, reason });
+}
+
+export async function loadQuote(sql, where) {
+  const rows = where.token
+    ? await sql`SELECT q.*, e.ref AS enquiry_ref FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id WHERE q.token = ${where.token}`
+    : await sql`SELECT q.*, e.ref AS enquiry_ref FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id WHERE q.id = ${where.id}`;
+  const q = rows[0];
+  if (!q) return null;
+  const [u] = q.owner_email ? await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${q.owner_email}` : [];
+  q.owner_name = u?.name || '';
+  q.owner_mobile = u?.mobile || '';
+  return q;
+}
+export async function quotePdfFor(sql, cfg, where) {
+  const q = await loadQuote(sql, where);
+  return q ? { q, pdf: await quotePdf(cfg, q, { ownerName: [q.owner_name, q.owner_mobile].filter(Boolean).join(' · ') }) } : null;
+}
+
+// Email (PDF attached) and/or WhatsApp (link to the PDF); a sent quote moves its enquiry to "Quote shared"
+export async function sendQuote(sql, cfg, me, id, opt) {
+  const q = await loadQuote(sql, { id });
+  if (!q) throw new Error('Quotation not found');
+  if (['superseded', 'rejected', 'expired'].includes(q.status)) throw new Error(`This quotation is ${q.status}`);
+  const bad = (q.lines || []).findIndex(l => !Number(l.qty) || !Number(l.rate));
+  if (bad >= 0) throw new Error(`Line ${bad + 1} has no quantity or rate — fill it in and save before sending`);
+  const to = { email: emailOk(opt.email) ? String(opt.email).trim() : q.email, phone: phoneDigits(opt.phone) || q.phone };
+  const link = `${appUrl()}/q/${q.token}`;
+  const out = [];
+  if (opt.send_email) {
+    if (!to.email) out.push({ via: 'email', ok: false, message: 'No email address' });
+    else {
+      const pdf = await quotePdf(cfg, { ...q, status: q.status === 'draft' ? 'sent' : q.status }, { ownerName: [q.owner_name, q.owner_mobile].filter(Boolean).join(' · ') });
+      out.push({ via: 'email', ...(await sendQuoteEmail({ to: to.email, q, pdf, link, ownerName: q.owner_name, logoUrl: `${appUrl()}/img/bsc-logo.png` })) });
+    }
+  }
+  if (opt.send_wa) {
+    if (!to.phone) out.push({ via: 'whatsapp', ok: false, message: 'No mobile number' });
+    else out.push({ via: 'whatsapp', ...(await sendQuoteWhatsApp(to.phone, { name: (q.contact || 'Sir / Madam').split(' ')[0], ref: q.ref, total: q.total, valid: q.valid_until, link })) });
+  }
+  const log = out.map(x => ({ via: x.via, ok: x.ok, message: x.message, at: new Date().toISOString(), by: me.email }));
+  const anyOk = out.some(x => x.ok);
+  await sql`UPDATE crm_quotes SET sent_log = sent_log || ${JSON.stringify(log)}::jsonb,
+    status = CASE WHEN ${anyOk} AND status = 'draft' THEN 'sent' ELSE status END,
+    sent_at = CASE WHEN ${anyOk} THEN now() ELSE sent_at END, updated_at = now() WHERE id = ${id}`;
+  if (anyOk) await touchEnquiry(sql, q, me.email, 'sent');
+  if (anyOk && q.enquiry_id) await sql`INSERT INTO crm_activities (enquiry_id, card_code, type, subject, notes, done, owner_email, created_by)
+    VALUES (${q.enquiry_id}, ${q.card_code}, 'note', ${'Quotation ' + q.ref + ' sent'}, ${out.map(x => x.message).join('\n')}, true, ${q.owner_email}, ${me.email})`;
+  return { results: out, link };
+}
+
+// Expire sent quotes past their validity (called by the 15-minute job)
+export async function expireQuotes(sql) {
+  const r = await sql`UPDATE crm_quotes SET status = 'expired', updated_at = now() WHERE status = 'sent' AND valid_until < CURRENT_DATE RETURNING id`;
+  return r.length;
+}
+
+/* ---------------- OCR: read a customer's RFQ / BOM / PO (PDF or photo) ---------------- */
+const OCR_TOOL = { name: 'save_requirement', description: 'Record the customer and every item line found in the document', input_schema: { type: 'object', properties: {
+  doc_type: { type: 'string', description: 'RFQ, enquiry, BOM, purchase order, drawing, handwritten note, other' },
+  doc_ref: { type: 'string', description: 'their reference / PO / enquiry number, if any' },
+  customer: { type: 'object', properties: { company: { type: 'string' }, contact: { type: 'string' }, phone: { type: 'string' }, email: { type: 'string' },
+    gstin: { type: 'string' }, address: { type: 'string' }, city: { type: 'string' }, state: { type: 'string' }, pincode: { type: 'string' } } },
+  lines: { type: 'array', items: { type: 'object', properties: {
+    description: { type: 'string', description: 'the line as the customer wrote it, cleaned up' },
+    product: { type: 'string', description: 'normalised product: HR plate, MS plate, chequered plate, HR coil, HR sheet, CR sheet, GP sheet, PPGI sheet, ISMB, ISMC, ISA angle, flat, TMT bar, pipe, base plate, flange, other' },
+    grade: { type: 'string', description: 'e.g. E250, E350, IS2062, Fe550D' },
+    thickness_mm: { type: 'number' }, width_mm: { type: 'number' }, length_mm: { type: 'number' },
+    section_size: { type: 'string', description: 'for sections/bars: e.g. 200x100, 12 mm dia' },
+    qty: { type: 'number' }, uom: { type: 'string', description: 'MT, kg, nos, sheets, metres' },
+    weight_mt: { type: 'number', description: 'total weight in MT if given or clearly computable' },
+    notes: { type: 'string' } }, required: ['description'] } },
+  delivery: { type: 'string' }, payment_terms: { type: 'string' }, remarks: { type: 'string' } }, required: ['lines'] } };
+
+export async function ocrDocument({ data, type, name }) {
+  const key = env('ANTHROPIC_API_KEY', 'CLAUDE_API_KEY');
+  if (!key) throw new Error('ANTHROPIC_API_KEY is not set in Vercel — needed to read documents');
+  const isPdf = /pdf/i.test(type) || /\.pdf$/i.test(name || '');
+  const media = isPdf ? 'application/pdf' : (/png/i.test(type) ? 'image/png' : /webp/i.test(type) ? 'image/webp' : 'image/jpeg');
+  const block = isPdf ? { type: 'document', source: { type: 'base64', media_type: media, data } } : { type: 'image', source: { type: 'base64', media_type: media, data } };
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST', signal: AbortSignal.timeout(100000),
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: env('QUOTE_AI_MODEL') || 'claude-sonnet-5-5', max_tokens: 4000, tools: [OCR_TOOL], tool_choice: { type: 'tool', name: 'save_requirement' },
+      system: 'You read steel purchase requirements (RFQs, BOMs, purchase orders, handwritten notes, WhatsApp screenshots) for Bharat Steel (Chennai), a steel stockist. Extract every item line exactly; never invent quantities or sizes. Sizes like "10 x 2500 x 6300" mean thickness x width x length in mm. Keep units as written.',
+      messages: [{ role: 'user', content: [block, { type: 'text', text: `File: ${name || 'document'}. Extract the customer details and every steel item line.` }] }] })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Could not read the document (Claude ${r.status}${d?.error?.message ? ': ' + d.error.message : ''})`);
+  const x = (d.content || []).find(c => c.type === 'tool_use')?.input;
+  if (!x) throw new Error('No items found in the document');
+  const lines = [];
+  for (const l of x.lines || []) {
+    const dims = [l.thickness_mm, l.width_mm, l.length_mm].filter(v => v).join(' x ');
+    const text = [l.product, l.section_size, dims, l.grade].filter(Boolean).join(' ') || l.description;
+    const m = await matchItems(`${text} ${l.description}`, 3);
+    const best = m[0] && m[0].score >= 3 ? m[0] : null;
+    const isWeight = /^(mt|ton|tons|tonne|tonnes)$/i.test(l.uom || '');
+    const qty = l.weight_mt || (isWeight ? l.qty : /^kgs?$/i.test(l.uom || '') ? (l.qty || 0) / 1000 : l.qty) || 0;
+    lines.push({ item_code: best?.item_code || null, description: best ? best.name : clean(l.description, 300), hsn: best?.hsn || null,
+      uom: best?.uom || ((l.weight_mt || isWeight || /^kgs?$/i.test(l.uom || '')) ? 'MT' : (l.uom || 'MT')), qty, rate: best ? priceOf(best) || 0 : 0, disc: 0,
+      src: clean(l.description, 300), matches: m,
+      note: [l.weight_mt || isWeight ? '' : (l.qty ? `${l.qty} ${l.uom || ''} — enter weight in MT` : ''), l.notes].filter(Boolean).join('; ') || null });
+  }
+  return { doc_type: x.doc_type || null, doc_ref: x.doc_ref || null, customer: x.customer || {}, lines, delivery: x.delivery || null, payment: x.payment_terms || null, remarks: x.remarks || null };
+}

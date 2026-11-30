@@ -71,6 +71,27 @@ export const DEFAULT_CFG = {
           operators: {},          // WATI operator email/name -> 'bsc' | 'bsc:plates' | 'metfraa' | 'crayon' | 'not_lead'
           ads: {} },              // ad id / ad link -> same values
   watiTemplates: {},
+  // Quotations — Admin → Quotation settings
+  quote: {
+    homeState: 'Tamil Nadu', gstPct: 18, validityDays: 7, rateUnit: 'MT',
+    companyName: 'BHARAT STEEL (CHENNAI) PVT. LTD.',
+    regdOffice: 'No.147, Survey No. 133, Thirunilai Village, Ponneri Taluk, Chennai - 600103',
+    branchOffice: 'Indian Bank Building, 16, Senthil Kumar Nagar, Vilankurichi Main Road, Cheranmanagar, Coimbatore - 641035',
+    phone: '044 6791 7800', email: 'info@bharatsteels.in', website: 'www.bharatsteels.in',
+    companyGstin: '', companyPan: '', cin: '',
+    bank: { name: '', branch: '', account: '', ifsc: '' },
+    signatory: 'For Bharat Steel (Chennai) Pvt. Ltd.',
+    delivery: 'Within 3–5 working days from order confirmation, subject to stock', payment: '100% advance before dispatch',
+    terms: [
+      'Prices are in Indian Rupees per unit shown, GST extra as stated.',
+      'Validity: as mentioned above, subject to stock availability at the time of order.',
+      'Payment: 100% advance before dispatch, unless agreed otherwise in writing.',
+      'Delivery: within 3–5 working days from the date of order and payment, subject to stock.',
+      'Weight: actual weighbridge weight at dispatch will be billed.',
+      'Material Test Certificate will be provided along with the material.',
+      'Freight and unloading as mentioned above; any other charges are to the buyer\'s account.'
+    ]
+  },
   // Website forms (bharatsteels.in, plain HTML + /lead.js) and Google Ads lead forms (webhook) — Admin → Website & Google Ads
   web: { capture: true, origins: ['https://bharatsteels.in', 'https://www.bharatsteels.in'] },             // template-name overrides: { ar, feedback, enq, followup, lead, kyc }
   rejectReasons: ['MOQ not met', 'Product not available', 'Grade / size not available', 'Price not matching', 'Delivery timeline not possible', 'Credit / payment terms', 'Customer not responding', 'Went to competitor', 'Requirement dropped', 'Other']
@@ -127,7 +148,8 @@ export async function loadConfig() {
   w.others = { ...DEFAULT_CFG.wati.others, ...(d.wati?.others || {}) };
   if (!Array.isArray(w.categories) || !w.categories.length) w.categories = DEFAULT_CFG.wati.categories;
   if (!Array.isArray(w.tags)) w.tags = DEFAULT_CFG.wati.tags;
-  return { ...DEFAULT_CFG, ...d, wati: w, web: { ...DEFAULT_CFG.web, ...(d.web || {}) }, watiTemplates: { ...(d.watiTemplates || {}) } };
+  const q = { ...DEFAULT_CFG.quote, ...(d.quote || {}) }; q.bank = { ...DEFAULT_CFG.quote.bank, ...(d.quote?.bank || {}) };
+  return { ...DEFAULT_CFG, ...d, wati: w, web: { ...DEFAULT_CFG.web, ...(d.web || {}) }, quote: q, watiTemplates: { ...(d.watiTemplates || {}) } };
 }
 
 /* ============================== schema ============================== */
@@ -402,6 +424,27 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS channel TEXT`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS last_inbound_at TIMESTAMPTZ`;
     await sql`CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_wa_phone ON crm_leads(phone) WHERE channel = 'whatsapp'`;
+    // Quotations (QT-YY-NNNN, revisions QT-YY-NNNN-R1 …)
+    await sql`CREATE TABLE IF NOT EXISTS crm_quotes (
+      id SERIAL PRIMARY KEY, ref TEXT UNIQUE, base_ref TEXT, rev INT NOT NULL DEFAULT 0, parent_id INT,
+      enquiry_id INT, lead_id INT, card_code TEXT,
+      company TEXT NOT NULL, contact TEXT, phone TEXT, email TEXT, gstin TEXT, address TEXT, city TEXT, state TEXT, pincode TEXT,
+      quote_date DATE NOT NULL DEFAULT CURRENT_DATE, valid_until DATE, status TEXT NOT NULL DEFAULT 'draft',
+      lines JSONB NOT NULL DEFAULT '[]', subtotal NUMERIC NOT NULL DEFAULT 0, freight NUMERIC NOT NULL DEFAULT 0, freight_note TEXT,
+      gst_pct NUMERIC NOT NULL DEFAULT 18, gst_mode TEXT NOT NULL DEFAULT 'intra', cgst NUMERIC NOT NULL DEFAULT 0, sgst NUMERIC NOT NULL DEFAULT 0,
+      igst NUMERIC NOT NULL DEFAULT 0, round_off NUMERIC NOT NULL DEFAULT 0, total NUMERIC NOT NULL DEFAULT 0, total_qty NUMERIC NOT NULL DEFAULT 0,
+      terms TEXT, notes TEXT, delivery TEXT, payment TEXT, owner_email TEXT, created_by TEXT,
+      token TEXT UNIQUE, sent_at TIMESTAMPTZ, sent_log JSONB NOT NULL DEFAULT '[]', reject_reason TEXT, decided_at TIMESTAMPTZ,
+      source_doc JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    await sql`CREATE INDEX IF NOT EXISTS crm_quotes_enq ON crm_quotes(enquiry_id)`;
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS data_viewed INT`;
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS viewed_at TIMESTAMPTZ`;
+    // SAP item master (OITM), pushed on the daily full run — used for quotation lines
+    await sql`CREATE TABLE IF NOT EXISTS crm_items (
+      item_code TEXT PRIMARY KEY, name TEXT NOT NULL, frgn_name TEXT, group_name TEXT, uom TEXT, hsn TEXT,
+      on_hand NUMERIC, committed NUMERIC, on_order NUMERIC, list_price NUMERIC, last_price NUMERIC, last_sale DATE,
+      avg_price90 NUMERIC, qty365 NUMERIC, active BOOLEAN NOT NULL DEFAULT true, in_sap BOOLEAN NOT NULL DEFAULT true,
+      run_id TEXT, data JSONB, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS category TEXT`;
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS ip TEXT`;
     await sql`ALTER TABLE crm_wa_contacts ADD COLUMN IF NOT EXISTS src TEXT`;

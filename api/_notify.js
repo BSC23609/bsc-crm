@@ -15,6 +15,7 @@ export const TEMPLATES = {
   enq: ['WATI_ENQ_TEMPLATE', 'bsc_enquiry_assigned', 'Enquiry assigned / transferred (to staff)', '{{name}} {{ref}} {{company}} {{details}} {{by}}'],
   followup: ['WATI_FOLLOWUP_TEMPLATE', 'bsc_followup_reminder', 'Follow-up reminder (to staff)', '{{name}} {{customer}} {{task}} {{time}}'],
   lead: ['WATI_LEAD_TEMPLATE', 'bsc_lead_assigned', 'New WhatsApp lead (to staff)', '{{name}} {{lead}} {{phone}} {{message}}'],
+  quote: ['WATI_QUOTE_TEMPLATE', 'bsc_quotation', 'Quotation to customer', '{{name}} {{ref}} {{total}} {{valid}} {{link}}'],
   kyc: ['WATI_KYC_TEMPLATE', 'bsc_ledger_form_8', 'Ledger form link', '(existing template)']
 };
 let _tc = null, _tcAt = 0;
@@ -308,4 +309,50 @@ export async function watiPing() {
     const list = (d.messageTemplates || []).map(t => ({ name: t.elementName, status: t.status }));
     return { ok: true, message: 'Connected to WATI', templates: list };
   } catch (e) { return { ok: false, message: 'Could not reach WATI: ' + e.message }; }
+}
+
+/* ---------------- Quotations ---------------- */
+// WhatsApp template (Utility) bsc_quotation:
+//   Dear {{name}}, thank you for your enquiry with Bharat Steel (Chennai) Pvt. Ltd. Our quotation {{ref}} for {{total}} (valid till {{valid}}) is ready.
+//   View / download: {{link}} For any clarification, reply to this message.
+export async function sendQuoteWhatsApp(phone, f) {
+  return watiTemplate(phone, await tplName('quote'),
+    { name: f.name || 'Sir / Madam', ref: f.ref, total: inr(f.total), valid: dmy(f.valid), link: f.link }, 'crm_quote');
+}
+export async function sendQuoteEmail({ to, q, pdf, link, ownerName, logoUrl }) {
+  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* settings)' };
+  const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 3);
+  if (!list.length) return { ok: false, message: 'No valid email address' };
+  const lines = (q.lines || []).slice(0, 12).map(l => `<tr><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(l.description)}</td>
+    <td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;text-align:right">${esc(String(l.qty))} ${esc(l.uom || '')}</td>
+    <td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;text-align:right">${inr(l.rate)}</td></tr>`).join('');
+  const html = `<!doctype html><html><body style="margin:0;background:#F4F6F8;font-family:Arial,Helvetica,sans-serif;color:#1E1D1D">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F4F6F8;padding:24px 0"><tr><td align="center">
+<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden">
+  <tr><td style="height:6px;background:#0A2B66"></td></tr>
+  <tr><td style="padding:22px 28px 6px">${logoUrl ? `<img src="${esc(logoUrl)}" alt="Bharat Steel (Chennai) Pvt. Ltd." height="44" style="display:block;height:44px">` : ''}</td></tr>
+  <tr><td style="padding:10px 28px 0;font-size:15px;line-height:1.55">
+    <p style="margin:0 0 12px">Dear ${esc(q.contact || 'Sir / Madam')},</p>
+    <p style="margin:0 0 12px">Thank you for your enquiry. Please find attached our quotation <b>${esc(q.ref)}</b> for <b>${esc(q.company)}</b>, for a total of <b>${inr(q.total)}</b> including GST, valid till <b>${esc(dmy(q.valid_until))}</b>.</p>
+  </td></tr>
+  <tr><td style="padding:4px 28px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;border-collapse:collapse">
+    <tr style="background:#0A2B66;color:#ffffff"><th align="left" style="padding:7px 8px">Item</th><th align="right" style="padding:7px 8px">Qty</th><th align="right" style="padding:7px 8px">Rate</th></tr>
+    ${lines}</table></td></tr>
+  <tr><td style="padding:16px 28px 24px;font-size:14px;line-height:1.55">The full quotation with GST, terms and conditions is attached as a PDF${link ? `, and can also be viewed <a href="${esc(link)}" style="color:#01578C">here</a>` : ''}.<br><br>
+    To confirm the order or for any clarification, reply to this email, call 044 6791 7800 or WhatsApp <a href="https://wa.me/919500680093" style="color:#01578C">+91 95006 80093</a>.<br><br>
+    Regards,<br><b>${esc(ownerName || 'Sales team')}</b><br>Bharat Steel (Chennai) Pvt. Ltd.</td></tr>
+  <tr><td style="background:#F4F6F8;padding:14px 28px;font-size:11.5px;color:#5b6475;line-height:1.5">No.147, Survey No. 133, Thirunilai Village, Ponneri Taluk, Chennai - 600103 · 044 6791 7800 · info@bharatsteels.in · www.bharatsteels.in</td></tr>
+</table></td></tr></table></body></html>`;
+  const text = `Dear ${q.contact || 'Sir / Madam'},\n\nPlease find attached our quotation ${q.ref} for ${q.company}, total ${inr(q.total)} incl. GST, valid till ${dmy(q.valid_until)}.${link ? '\nView: ' + link : ''}\n\nRegards,\n${ownerName || 'Sales team'}\nBharat Steel (Chennai) Pvt. Ltd.`;
+  try {
+    const from = env('SMTP_FROM', 'info@bharatsteels.in');
+    await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: from, to: list,
+      subject: `Quotation ${q.ref} – Bharat Steel (Chennai) Pvt. Ltd.`, text, html,
+      attachments: pdf ? [{ filename: `${q.ref} - ${String(q.company).replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf`, content: pdf, contentType: 'application/pdf' }] : [] });
+    return { ok: true, message: 'Email sent to ' + list.join(', ') };
+  } catch (e) {
+    _tx = null;
+    const hint = /535|auth/i.test(e.message) ? ' (check SMTP_USER / SMTP_PASS)' : '';
+    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 160) + hint };
+  }
 }

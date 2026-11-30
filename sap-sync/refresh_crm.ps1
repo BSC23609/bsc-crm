@@ -198,6 +198,33 @@ SELECT Z.CardCode, Z.M, SUM(Z.Amt) AS Sales, SUM(Z.Qty) AS Qty FROM (
 GROUP BY Z.CardCode, Z.M
 "@
 
+# Item master for quotations: sellable items with group, unit, HSN, stock, price-list price and recent selling prices.
+# Sent on the daily full run only (items change rarely). HSN needs the India localisation tables; the lite query drops it.
+$itemCols = @"
+  T.ItemCode, T.ItemName, T.FrgnName, T.ItmsGrpCod, B.ItmsGrpNam AS GroupName, T.SalUnitMsr, T.InvntryUom, T.SWeight1,
+  T.OnHand, T.IsCommited, T.OnOrder, T.validFor, T.frozenFor, T.SellItem, T.UpdateDate,
+  (SELECT TOP 1 P.Price FROM ITM1 P WHERE P.ItemCode = T.ItemCode AND P.PriceList = 1) AS ListPrice,
+  L.LastPrice, L.LastSaleDate, A.AvgPrice90, A.Qty365
+"@
+$itemFrom = @"
+FROM OITM T
+LEFT JOIN OITB B ON B.ItmsGrpCod = T.ItmsGrpCod
+OUTER APPLY (SELECT TOP 1 R.Price AS LastPrice, I.DocDate AS LastSaleDate FROM INV1 R JOIN OINV I ON I.DocEntry = R.DocEntry
+             WHERE R.ItemCode = T.ItemCode AND I.CANCELED = 'N' ORDER BY I.DocDate DESC, I.DocEntry DESC) L
+LEFT JOIN (
+  SELECT R.ItemCode,
+         SUM(CASE WHEN I.DocDate >= DATEADD(day,-90,CAST(GETDATE() AS date)) THEN R.LineTotal END)
+           / NULLIF(SUM(CASE WHEN I.DocDate >= DATEADD(day,-90,CAST(GETDATE() AS date)) THEN R.Quantity END), 0) AS AvgPrice90,
+         SUM(R.Quantity) AS Qty365
+  FROM INV1 R JOIN OINV I ON I.DocEntry = R.DocEntry
+  WHERE I.CANCELED = 'N' AND I.DocDate >= DATEADD(day,-365,CAST(GETDATE() AS date))
+  GROUP BY R.ItemCode
+) A ON A.ItemCode = T.ItemCode
+WHERE T.SellItem = 'Y'
+"@
+$itemSql  = "SELECT H.ChapterID AS HSN, $itemCols $itemFrom".Replace("FROM OITM T", "FROM OITM T LEFT JOIN OCHP H ON H.AbsEntry = T.ChapterID")
+$itemLite = "SELECT NULL AS HSN, $itemCols $itemFrom"
+
 # ======================= RUN =======================
 try {
   Log "CRM refresh ($(if($isFull){'FULL'}else{'incremental'})) run $Run"
@@ -213,6 +240,7 @@ try {
   $t=Invoke-Sql $monthlySql;             $counts.monthly   = Send-Section 'monthly'   $t $up;       Log "  monthly rows $($counts.monthly)"
   $t=Invoke-SqlTry $addrSql $addrLite;   $counts.addresses = Send-Section 'addresses' $t $up;       Log "  addresses $($counts.addresses)"
   $t=Invoke-Sql $contSql;                $counts.contacts  = Send-Section 'contacts'  $t $up;       Log "  contacts $($counts.contacts)"
+  if($isFull){ $t=Invoke-SqlTry $itemSql $itemLite; $counts.items = Send-Section 'items' $t 'replace'; Log "  items $($counts.items)" }
 
   $r = Send-Crm @{ run=$Run; section='done'; full=[bool]$isFull; counts=$counts }
   if($isFull){ Set-Content -Path $StateFile -Value $today }

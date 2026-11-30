@@ -150,6 +150,24 @@ export default route(async (req, res) => {
   }
   if (b.action === 'wati_test') return send(res, 200, await watiPing());
 
+  /* ---------------- Admin → Quotation settings ---------------- */
+  if (b.action === 'quote_settings_save') {
+    const cur = await loadConfig(), x = b.quote || {};
+    const gstin = clean(x.companyGstin, 15).toUpperCase();
+    if (gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) return send(res, 400, { error: 'Company GSTIN looks wrong' });
+    const quote = { ...cur.quote,
+      companyGstin: gstin, companyPan: clean(x.companyPan, 10).toUpperCase(), cin: clean(x.cin, 25).toUpperCase(),
+      phone: clean(x.phone, 40) || cur.quote.phone, email: clean(x.email, 80) || cur.quote.email, website: clean(x.website, 80) || cur.quote.website,
+      branchOffice: clean(x.branchOffice, 200), signatory: clean(x.signatory, 80) || cur.quote.signatory,
+      validityDays: Math.min(90, Math.max(1, Number(x.validityDays) || 7)), gstPct: Math.min(28, Math.max(0, Number(x.gstPct ?? 18))),
+      delivery: clean(x.delivery, 200), payment: clean(x.payment, 200),
+      bank: { name: clean(x.bank?.name, 80), branch: clean(x.bank?.branch, 80), account: clean(x.bank?.account, 30), ifsc: clean(x.bank?.ifsc, 11).toUpperCase() },
+      terms: String(x.terms || '').split('\n').map(t => clean(t, 300)).filter(Boolean).slice(0, 25) };
+    await sql`UPDATE crm_config SET data = ${JSON.stringify({ ...cur, quote })}::jsonb, updated_at = now(), updated_by = ${me.email} WHERE id = 1`;
+    await audit(me.email, 'quote_settings', {});
+    return send(res, 200, { ok: true });
+  }
+
   /* ---------------- Admin → Website & Google Ads ---------------- */
   if (b.action === 'web_get') {
     const cfg = await loadConfig();

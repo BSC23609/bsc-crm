@@ -6,9 +6,23 @@ import { route, send, getSql, query, readBody, loadConfig, clientIp } from './_l
 import { handleWati, handleWeb, handleGads } from './_leads.js';
 import { runMailSync } from './_mail.js';
 import { runReminders } from './_reminders.js';
+import { quotePdfFor } from './_quotes.js';
 import { waitUntil } from '@vercel/functions';
 
 export default route(async (req, res) => {
+  // Customer's quotation link: /q/<token> (rewritten to /api/cron?doc=quote&t=…) shows the PDF; the token is unguessable
+  if (query(req).get('doc') === 'quote') {
+    const t = String(query(req).get('t') || '');
+    const r = /^[A-Za-z0-9_-]{16,40}$/.test(t) ? await quotePdfFor(getSql(), await loadConfig(), { token: t }) : null;
+    if (!r || r.q.status === 'superseded') {
+      res.statusCode = 404; res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.end('<!doctype html><meta name="viewport" content="width=device-width"><body style="font-family:Arial;padding:40px;color:#1E1D1D"><h2>Quotation not available</h2><p>This link has been replaced by a newer quotation or is no longer valid. Please contact Bharat Steel (Chennai) Pvt. Ltd. on 044 6791 7800.</p>');
+    }
+    await getSql()`UPDATE crm_quotes SET data_viewed = COALESCE(data_viewed, 0) + 1, viewed_at = now() WHERE id = ${r.q.id}`.catch(() => null);
+    res.statusCode = 200; res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Disposition', `inline; filename="${r.q.ref}.pdf"`);
+    return res.end(r.pdf);
+  }
   // Inbound lead webhooks: /hook/wati?t=<token>  (rewritten to /api/cron?hook=wati). Token is in Admin → WATI.
   const hook = query(req).get('hook');
   if (hook === 'web') {

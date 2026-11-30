@@ -12,6 +12,7 @@ const fmtWhen = d => new Date(new Date(d).getTime() + IST).toISOString().replace
 export async function runReminders() {
   const sql = getSql();
   let bp = null; try { bp = await bpCheck(sql); } catch (e) { bp = { error: e.message }; }   // order received -> BP created
+  try { const { expireQuotes } = await import('./_quotes.js'); await expireQuotes(sql); } catch (e) { console.error('expire quotes', e); }
   const due = await sql`
     SELECT a.id, a.subject, a.type, a.owner_email, a.card_code, a.lead_id, a.enquiry_id,
       COALESCE(a.follow_up_ts, (a.follow_up_at + time '09:30') AT TIME ZONE 'Asia/Kolkata') AS due_at,

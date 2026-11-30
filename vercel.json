@@ -27,6 +27,10 @@
     {
       "source": "/hook/:src",
       "destination": "/api/cron?hook=:src"
+    },
+    {
+      "source": "/q/:t",
+      "destination": "/api/cron?doc=quote&t=:t"
     }
   ],
   "crons": [
@@ -65,10 +69,12 @@
   ],
   "functions": {
     "api/cron.js": {
-      "maxDuration": 300
+      "maxDuration": 300,
+      "includeFiles": "{fonts/**,public/img/bsc-logo.png}"
     },
     "api/crm.js": {
-      "maxDuration": 120
+      "maxDuration": 120,
+      "includeFiles": "{fonts/**,public/img/bsc-logo.png}"
     },
     "api/customers.js": {
       "maxDuration": 300
