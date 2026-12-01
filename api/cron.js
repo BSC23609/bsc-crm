@@ -27,9 +27,12 @@ export default route(async (req, res) => {
   // Statement of overdue bills sent with a payment reminder: /s/<token>.pdf (rewritten to /api/cron?doc=ars&t=…)
   if (query(req).get('doc') === 'ars') {
     const t = String(query(req).get('t') || '').replace(/\.pdf$/i, '');
-    const [st] = /^[A-Za-z0-9_-]{16,40}$/.test(t) ? await getSql()`SELECT data FROM crm_ar_statements WHERE token = ${t}` : [];
+    // /s/sample.pdf: a made-up statement, used as the sample document when creating the WATI template
+    const sample = t === 'sample' ? { data: { ref: 'ST-SAMPLE', code: 'C00000', company: 'ABC STEELS PVT LTD', amount: 80000, notDue: 0, at: new Date().toISOString(),
+      bills: [{ bill_no: '2637', bill_date: '2026-09-01', due_date: '2026-10-01', days: 61, amount: 50000 }, { bill_no: '2714', bill_date: '2026-10-05', due_date: '2026-11-04', days: 27, amount: 30000 }] } } : null;
+    const [st] = sample ? [sample] : /^[A-Za-z0-9_-]{16,40}$/.test(t) ? await getSql()`SELECT data FROM crm_ar_statements WHERE token = ${t}` : [];
     if (!st) { res.statusCode = 404; res.setHeader('Content-Type', 'text/plain; charset=utf-8'); return res.end('Statement not found'); }
-    await getSql()`UPDATE crm_ar_statements SET views = views + 1 WHERE token = ${t}`.catch(() => null);
+    if (!sample) await getSql()`UPDATE crm_ar_statements SET views = views + 1 WHERE token = ${t}`.catch(() => null);
     const pdf = await arStatementPdf(await loadConfig(), st.data);
     res.statusCode = 200; res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Cache-Control', 'private, max-age=3600');
     res.setHeader('Content-Disposition', `inline; filename="Statement of overdue bills - ${String(st.data.company || '').replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf"`);
