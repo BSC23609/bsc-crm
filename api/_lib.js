@@ -73,24 +73,63 @@ export const DEFAULT_CFG = {
   watiTemplates: {},
   // Quotations — Admin → Quotation settings
   quote: {
-    homeState: 'Tamil Nadu', gstPct: 18, validityDays: 7, rateUnit: 'MT',
-    companyName: 'BHARAT STEEL (CHENNAI) PVT. LTD.',
-    regdOffice: 'No.147, Survey No. 133, Thirunilai Village, Ponneri Taluk, Chennai - 600103',
-    branchOffice: 'Indian Bank Building, 16, Senthil Kumar Nagar, Vilankurichi Main Road, Cheranmanagar, Coimbatore - 641035',
-    phone: '044 6791 7800', email: 'info@bharatsteels.in', website: 'www.bharatsteels.in',
-    companyGstin: '', companyPan: '', cin: '',
-    bank: { name: '', branch: '', account: '', ifsc: '' },
-    signatory: 'For Bharat Steel (Chennai) Pvt. Ltd.',
-    delivery: 'Within 3–5 working days from order confirmation, subject to stock', payment: '100% advance before dispatch',
-    terms: [
-      'Prices are in Indian Rupees per unit shown, GST extra as stated.',
-      'Validity: as mentioned above, subject to stock availability at the time of order.',
-      'Payment: 100% advance before dispatch, unless agreed otherwise in writing.',
-      'Delivery: within 3–5 working days from the date of order and payment, subject to stock.',
-      'Weight: actual weighbridge weight at dispatch will be billed.',
-      'Material Test Certificate will be provided along with the material.',
-      'Freight and unloading as mentioned above; any other charges are to the buyer\'s account.'
-    ]
+    homeState: 'Tamil Nadu', gstPct: 18, validityDays: 3, rateUnit: 'MT', roundOff: false,
+    // header and layout follow the SAP B1 quotation print (Proforma_Quotation)
+    companyName: 'BHARAT STEEL (CHENNAI) PRIVATE LIMITED',
+    regdOffice: 'NO 147, SURVEY NO. 133, THIRUNILAI VILLAGE, CHENNAI - 600103',
+    branchOffice: '',
+    phone: '044-67917800', email: 'info@bharatsteels.in', website: 'www.bharatsteels.in',
+    companyGstin: '33AACCB3537G1Z2', companyPan: '', cin: '',
+    tagline: 'TIER I SAIL STRUCTURALS & TIER II SAIL TMT DISTRIBUTOR | JSW DISTRIBUTOR | RINL DISTRIBUTOR',
+    greeting: 'We Thank you For Your Esteemed Enquiry And We Are Pleased To Submit Our Lowest Offer.',
+    bank: { name: 'HDFC BANK LTD', branch: 'KILPAUK', account: '57500000463229', ifsc: 'HDFC0000124' },
+    signatory: 'For BHARAT STEEL (CHENNAI) PRIVATE LIMITED',
+    chargeLabels: ['Cutting charges', 'Loading charges', 'Transport charges'],
+    delivery: '', payment: 'Advance 100%',
+    // "Commercial Terms & Conditions" table on page 1 (Payment Terms and Transport come from each quotation)
+    cterms: {
+      tax: 'Mention as above', make: 'SAIL/VSP', handling: 'weightment charges extra at actual',
+      inspection: 'Pre- inspection of material is mandatory we do not accept any return or replacement of material',
+      priceValidity: 'If any increase in price /taxes & Duties by Govt/Manufacturer the same will be charged extra at the time of delivery',
+      weightment: 'Weight variations upto(+)or(-)by 50kgs/truck load of 9-10tons and 100kgs/trailer load of 18-20tons respectively have to be accepted by both of us.In case of dispute weighment bills are compulsory.',
+      others: 'Material subject to availability at time of confirmation'
+    },
+    // page 2 "TERMS OF SALES" (headings end with ':')
+    salesTerms: [
+      'WEIGHMENT:',
+      'Our weighbridges are regular calibrated by govt agencies on regular basis hence there is very remote chances of weighment shortage beyond the tolerance limit, however in occasion of shortage beyond tolerance limit, below terms and conditions are applicable',
+      '-- Standard Weighment tolerance of 100kgs per 10tons is to be accepted',
+      '-- Any claim for weighment shortage will be entered on below conditions only',
+      "-- BSC doesn't hold liability of any weighment shortage if the transaction is on EX works bases",
+      '-- BSC performs single weighment for multiple items loaded in single vehicle, hence item wise weight split up is done as per theoretical section weight of the product. In such cases marginal weighment variation item wise should be acceptable',
+      '-- BSC bills material based on weighment only and not no of pieces, since steel products are bulky and heavy in nature, approx no of pieces is mentioned in the invoice, no weighment shortage is claimable in the event of weighment difference due to shortage/access no of pieces mentioned in invoice.',
+      "-- BSC doesn't hold liability of any weighment shortage claims if vehicle is pre loaded from third party place upon arrival at over yard",
+      'a. Information with proof to be provided at the time of emptying the vehicle, and Invoice/LR should mention the same',
+      'b. Proper loaded and empty weighment statement.slip required for comparison',
+      'c. No claim will be acceptable if mismatch is on the basis of difference due to theoretical section weight calculation of material.',
+      'RETURNS/REPLACEMENT:',
+      '--Goods once Invoiced will not be applicable for return/replacement on any circumstances',
+      '--BSC is not aware of the application/use of the buyer, hence it is compulsory to inspect the material at time of dispatch.',
+      '--If no inspection is made, the material is deemed to be accepted and buyer has no right to request for return/replacement of the material',
+      'MATERIAL TC:',
+      '--MTC will not be given for items purchased less than 1ton',
+      '--MTC will not be given for Re-Rolled material/ Pipe material',
+      '--Incase Endorsed TC is required the same to be informed prior.',
+      '--We provide only soft copy of TC, if hard copies are required the same may be collected at time of dispatch',
+      'VALIDITY & PAYMENTS:',
+      '--All quotation and sales order as per date mentioned in the document',
+      '--Validity of our document/price stands as per receipt of payment/Purchase order whichever is later.',
+      '--BSC will hold no liability of sales in case of payment/PO received after the validity of the material in any condition',
+      'GENERAL CONDITIONS:',
+      '--All material is handled by EOT/GANTRY/MOBILE Cranes only, no manual loading is performed',
+      '--BSC will not unload/shift any material sent on vehicle by customer on any circumstances, such vehicles having non steel material will not be permitted inside the yard',
+      '--Any accidental damages caused to BSC property by your vehicle will be penalised and halted until the financial damages are ascertained and settled.',
+      '--Material will be loaded only as per Purchase order / Delivery order by customer, any verbal changes to the same will not be updated in the system',
+      '--Bill once generated is not changeable or cancellable on any condition due to error made by customer in respect to billing/shipping details or any other error',
+      '',
+      'ALL THE ABOVE TERMS AND CONDITIONS ARE DEEMED TO BE ACCEPTED BY CUSTOMER UPON RECEIPT OF PURCHASE ORDER/PAYMENT IRRESPECTIVE OF CUSTOMERS PURCHASE ORDER TERMS AND CONDITION UNLESS AND UNTIL DISCUSSED AND AGREED MUTUALLY OTHEREWISE IN WRITTEN.'
+    ],
+    terms: []
   },
   // Website forms (bharatsteels.in, plain HTML + /lead.js) and Google Ads lead forms (webhook) — Admin → Website & Google Ads
   web: { capture: true, origins: ['https://bharatsteels.in', 'https://www.bharatsteels.in'] },             // template-name overrides: { ar, feedback, enq, followup, lead, kyc }
@@ -148,7 +187,10 @@ export async function loadConfig() {
   w.others = { ...DEFAULT_CFG.wati.others, ...(d.wati?.others || {}) };
   if (!Array.isArray(w.categories) || !w.categories.length) w.categories = DEFAULT_CFG.wati.categories;
   if (!Array.isArray(w.tags)) w.tags = DEFAULT_CFG.wati.tags;
-  const q = { ...DEFAULT_CFG.quote, ...(d.quote || {}) }; q.bank = { ...DEFAULT_CFG.quote.bank, ...(d.quote?.bank || {}) };
+  const filled = o => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v !== '' && v != null));
+  const q = { ...DEFAULT_CFG.quote, ...filled(d.quote) };
+  q.bank = { ...DEFAULT_CFG.quote.bank, ...filled(d.quote?.bank) }; q.cterms = { ...DEFAULT_CFG.quote.cterms, ...filled(d.quote?.cterms) };
+  if (!Array.isArray(q.salesTerms) || !q.salesTerms.length) q.salesTerms = DEFAULT_CFG.quote.salesTerms;
   return { ...DEFAULT_CFG, ...d, wati: w, web: { ...DEFAULT_CFG.web, ...(d.web || {}) }, quote: q, watiTemplates: { ...(d.watiTemplates || {}) } };
 }
 
@@ -439,6 +481,9 @@ export function ensureSchema() {
     await sql`CREATE INDEX IF NOT EXISTS crm_quotes_enq ON crm_quotes(enquiry_id)`;
     await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS data_viewed INT`;
     await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS viewed_at TIMESTAMPTZ`;
+    // SAP-style print: other charges (cutting / loading / transport…), shipping address, PO / LC no, per-quote commercial terms
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS charges JSONB NOT NULL DEFAULT '[]'`;
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS extra JSONB NOT NULL DEFAULT '{}'`;
     // SAP item master (OITM), pushed on the daily full run — used for quotation lines
     await sql`CREATE TABLE IF NOT EXISTS crm_items (
       item_code TEXT PRIMARY KEY, name TEXT NOT NULL, frgn_name TEXT, group_name TEXT, uom TEXT, hsn TEXT,

@@ -241,7 +241,8 @@ export default route(async (req, res) => {
     const [it] = await sql`SELECT COUNT(*) FILTER (WHERE in_sap AND active)::int AS n, MAX(updated_at) AS at FROM crm_items`;
     const cfg = await loadConfig();
     return send(res, 200, { rows, manual, statuses: QUOTE_STATUS, items: it, rejectReasons: cfg.rejectReasons,
-      defaults: { terms: cfg.quote.terms.join('\n'), delivery: cfg.quote.delivery || '', payment: cfg.quote.payment || '', gst_pct: cfg.quote.gstPct, validityDays: cfg.quote.validityDays } });
+      defaults: { terms: '', delivery: cfg.quote.delivery || '', payment: cfg.quote.payment || '', gst_pct: cfg.quote.gstPct, validityDays: cfg.quote.validityDays,
+        chargeLabels: cfg.quote.chargeLabels, roundOff: !!cfg.quote.roundOff, make: cfg.quote.cterms?.make || '' } });
   }
   if (b.action === 'quote_get') {
     const q = await loadQuote(sql, { id: Number(b.id) });
@@ -448,7 +449,7 @@ export default route(async (req, res) => {
     const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
     const d = { company: sapC?.name || cu.company || '', contact: cu.contact || '', phone: phoneDigits(cu.phone) || sapC?.phone || '', email: cu.email || sapC?.email || '',
       gstin: String(cu.gstin || sapC?.gstin || '').toUpperCase(), address: cu.address || '', city: cu.city || sapC?.city || '', state: cu.state || sapC?.state || '', pincode: cu.pincode || '',
-      card_code: sapC?.card_code || null, quote_date: today, lines: x.lines, freight: 0, gst_pct: cfg.quote.gstPct, terms: cfg.quote.terms.join('\n'),
+      card_code: sapC?.card_code || null, quote_date: today, lines: x.lines, freight: 0, gst_pct: cfg.quote.gstPct, terms: '',
       delivery: x.delivery || cfg.quote.delivery || '', payment: x.payment || cfg.quote.payment || '', notes: [x.doc_ref && `Your ref: ${x.doc_ref}`, x.remarks].filter(Boolean).join('\n'),
       owner_email: me.email, source_doc: { name: clean(f.name, 120), type: f.type, doc_type: x.doc_type, doc_ref: x.doc_ref } };
     return send(res, 200, { draft: { ...d, ...computeQuote(cfg, d), lines: x.lines.map(l => ({ ...l, ...computeQuote(cfg, { lines: [l] }).lines[0], matches: l.matches })) },

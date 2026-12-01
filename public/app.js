@@ -1085,6 +1085,7 @@ async function viewQuotes() {
     { h: 'Sub total (₹)', k: 'subtotal', fmt: 'inr', total: true, w: 14 }, { h: 'Total incl. GST (₹)', k: 'total', fmt: 'inr', total: true, w: 16 }, { h: 'Owner', v: r => staffName(r.owner_email), w: 18 },
     { h: 'Status', v: r => QT_L[r.status], w: 11 }, { h: 'Reject reason', k: 'reject_reason', w: 18 }, { h: 'Valid until', k: 'valid_until', fmt: 'date', w: 12 }],
     QF.stage === 'manual' ? [] : shown, 'Bharat Steel — quotations');
+  QDEF = d.defaults || QDEF;
   if ($('#qNew')) $('#qNew').onclick = () => { const D = d.defaults || {}, v = new Date(Date.now() + (D.validityDays || 7) * 864e5).toISOString().slice(0, 10);
     quoteEditor({ company: '', lines: [{ uom: 'MT', qty: '', rate: '' }], quote_date: today(), valid_until: v, owner_email: S.me.key, status: 'draft',
       terms: D.terms, delivery: D.delivery, payment: D.payment, gst_pct: D.gst_pct ?? 18 }); };
@@ -1127,20 +1128,28 @@ async function openQuote(id) {
   quoteEditor({ ...r.quote, _revisions: r.revisions, _rejectReasons: r.rejectReasons });
 }
 
+let QDEF = { chargeLabels: ['Cutting charges', 'Loading charges', 'Transport charges'], roundOff: false, make: 'SAIL/VSP' };
 // Totals exactly as the server works them out (server recomputes on save)
 function quoteTotals(q) {
   const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
   const lines = q.lines.map(l => ({ ...l, amount: r2((Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - Math.min(100, Number(l.disc) || 0) / 100)) }));
-  const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0)), freight = r2(Number(q.freight) || 0), pct = q.gst_pct === '' || q.gst_pct == null ? 18 : Number(q.gst_pct);
+  const charges = (q.charges || []).filter(c => c.label && Number(c.amount) > 0).map(c => ({ label: c.label, amount: r2(c.amount) }));
+  const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0)), freight = r2(charges.reduce((a, c) => a + c.amount, 0)), pct = q.gst_pct === '' || q.gst_pct == null ? 18 : Number(q.gst_pct);
   const g = String(q.gstin || '').trim();
   const intra = /^\d{2}/.test(g) ? g.slice(0, 2) === '33' : !q.state || /^tamil\s*nadu$/i.test(String(q.state).trim());
-  const gst = r2((subtotal + freight) * pct / 100), exact = subtotal + freight + gst, total = Math.round(exact);
-  return { lines, subtotal, freight, pct, intra, gst, cgst: intra ? r2(gst / 2) : 0, sgst: intra ? r2(gst - r2(gst / 2)) : 0, igst: intra ? 0 : gst, round: r2(total - exact), total,
+  const gst = r2((subtotal + freight) * pct / 100), cg = intra ? r2(gst / 2) : 0, exact = r2(subtotal + freight + (intra ? cg + r2(gst - cg) : gst)), total = QDEF.roundOff ? Math.round(exact) : exact;
+  return { lines, charges, subtotal, freight, pct, intra, gst, cgst: intra ? r2(gst / 2) : 0, sgst: intra ? r2(gst - r2(gst / 2)) : 0, igst: intra ? 0 : gst, round: r2(total - exact), total,
     qty: lines.filter(l => /^(mt|ton|tons|tonne)$/i.test(l.uom || '')).reduce((a, l) => a + (Number(l.qty) || 0), 0) };
 }
 
 function quoteEditor(q0) {
   const q = JSON.parse(JSON.stringify(q0)); q.lines = (q.lines || []).length ? q.lines : [{ uom: 'MT' }];
+  // other charges: the saved ones, else the standard labels (old quotations had one freight figure)
+  if (!Array.isArray(q.charges) || !q.charges.length) {
+    q.charges = (QDEF.chargeLabels || []).map(label => ({ label, amount: '' }));
+    if (Number(q.freight) > 0) { const t = q.charges.find(c => /transport/i.test(c.label)); if (t) t.amount = q.freight; else q.charges.push({ label: 'Transport charges', amount: q.freight }); }
+  }
+  q.extra = q.extra || {}; q.extra.ship = q.extra.ship || { same: true };
   const ed = canEdit() && (!q.id || ['draft', 'sent'].includes(q.status));
   const M = S.meta;
   const hint = l => { const m = l._hint || (l.matches || []).find(x => x.item_code === l.item_code); if (!m) return '';
@@ -1153,6 +1162,7 @@ function quoteEditor(q0) {
         ${ed && !l.item_code && (l.matches || []).length ? `<div class="small">Did you mean: ${(l.matches || []).slice(0, 3).map((m, k) => `<a href="#" data-pick="${k}">${esc(m.name)}</a>`).join(' · ')}</div>` : ''}
         <div class="small" style="color:#01578C">${esc(hint(l))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
+      <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces (approx.)"></td>
       <td><input data-f="hsn" value="${esc(l.hsn || '')}" style="width:74px"></td>
       <td><input data-f="qty" type="number" step="0.001" min="0" value="${esc(l.qty ?? '')}" style="width:80px;text-align:right"></td>
       <td><input data-f="uom" value="${esc(l.uom || 'MT')}" style="width:54px"></td>
@@ -1177,18 +1187,30 @@ function quoteEditor(q0) {
       <div class="f"><label>Quotation date</label><input id="qD" type="date" value="${esc(d10(q.quote_date) || today())}"></div>
       <div class="f"><label>Valid until</label><input id="qV" type="date" value="${esc(d10(q.valid_until) || '')}"></div>
     </div>
-    <div class="tw" style="overflow:visible"><table class="irow"><tr><th>#</th><th>Item (SAP item master)</th><th>HSN</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
+    <div class="tw" style="overflow:visible"><table class="irow"><tr><th>#</th><th>Item (SAP item master)</th><th class="r">Nos</th><th>HSN</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
       <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div>
     ${ed ? '<button class="btn sm sec" id="qAdd">+ Add line</button>' : ''}
     <div style="display:grid;grid-template-columns:1fr 330px;gap:16px;margin-top:10px">
       <div class="fg" style="grid-template-columns:1fr 1fr;align-content:start">
-        <div class="f"><label>Delivery</label><input id="qDl" value="${esc(q.delivery || '')}" placeholder="e.g. Within 3 days from our Ponneri yard"></div>
-        <div class="f"><label>Payment</label><input id="qPy" value="${esc(q.payment || '')}" placeholder="e.g. 100% advance"></div>
-        <div class="f"><label>Freight (₹, taxable)</label><input id="qF" type="number" min="0" step="0.01" value="${esc(q.freight || '')}"></div>
-        <div class="f"><label>Freight note</label><input id="qFn" value="${esc(q.freight_note || '')}" placeholder="e.g. Door delivery Chennai"></div>
+        <div class="f" style="grid-column:1/-1"><label>Other charges (₹, GST applies)</label>
+          <table class="irow small" id="qCh">${q.charges.map((c, k) => `<tr data-ch="${k}"><td><input data-c="label" value="${esc(c.label || '')}" style="width:220px"></td>
+            <td><input data-c="amount" type="number" min="0" step="0.01" value="${esc(c.amount ?? '')}" style="width:120px;text-align:right" placeholder="0.00"></td></tr>`).join('')}</table>
+          ${ed ? '<button class="btn sm sec" id="qChAdd">+ Add charge</button>' : ''}</div>
         <div class="f"><label>GST %</label><input id="qGp" type="number" min="0" max="28" step="0.01" value="${esc(q.gst_pct ?? 18)}"></div>
-        <div class="f" style="grid-column:1/-1"><label>Notes (shown on the PDF)</label><textarea id="qN" rows="2">${esc(q.notes || '')}</textarea></div>
-        <div class="f" style="grid-column:1/-1"><label>Terms & conditions (one per line)</label><textarea id="qT" rows="5">${esc(q.terms || '')}</textarea></div>
+        <div class="f"><label>Payment terms</label><input id="qPy" value="${esc(q.payment || '')}" placeholder="Advance 100%"></div>
+        <div class="f"><label>Transport (terms)</label><input id="qTr" value="${esc(q.extra.transport || q.delivery || '')}" placeholder="e.g. TRANSPORT INCLUDED & UNLOADING YOUR SCOPE"></div>
+        <div class="f"><label>Make</label><input id="qMk" value="${esc(q.extra.make || '')}" placeholder="${esc(QDEF.make || 'SAIL/VSP')}"></div>
+        <div class="f"><label>Customer PO No</label><input id="qPo" value="${esc(q.extra.po_no || '')}"></div>
+        <div class="f"><label>LC No</label><input id="qLc" value="${esc(q.extra.lc_no || '')}"></div>
+        <div class="f" style="grid-column:1/-1"><label>Remark (printed in the box under the items, e.g. "Transport")</label><input id="qRm" value="${esc(q.extra.remark || '')}"></div>
+        <div class="f" style="grid-column:1/-1"><label><input type="checkbox" id="qShS" ${q.extra.ship.same !== false ? 'checked' : ''}> Shipping address same as billing</label>
+          <div id="qShB" class="fg" style="${q.extra.ship.same !== false ? 'display:none' : ''}">
+            <div class="f" style="grid-column:span 2"><label>Ship to (name)</label><input id="qShN" value="${esc(q.extra.ship.name || '')}"></div>
+            <div class="f"><label>GSTIN</label><input id="qShG" value="${esc(q.extra.ship.gstin || '')}" maxlength="15" style="text-transform:uppercase"></div>
+            <div class="f" style="grid-column:span 2"><label>Address</label><textarea id="qShA" rows="2">${esc(q.extra.ship.address || '')}</textarea></div>
+            <div class="f"><label>State</label><input id="qShSt" value="${esc(q.extra.ship.state || '')}" placeholder="Tamil Nadu"></div></div></div>
+        <div class="f" style="grid-column:1/-1"><label>Other notes (printed under "Others" in the terms)</label><textarea id="qN" rows="2">${esc(q.notes || '')}</textarea></div>
+        <input type="hidden" id="qT" value="${esc(q.terms || '')}"><input type="hidden" id="qDl" value="${esc(q.delivery || '')}">
       </div>
       <div class="card" style="margin:0;align-self:start" id="qTot"></div>
     </div>
@@ -1208,16 +1230,19 @@ function quoteEditor(q0) {
 
   const readTop = () => ({ company: $('#qC').value, contact: $('#qP').value, phone: $('#qM').value, email: $('#qE').value, gstin: $('#qG').value.toUpperCase(), address: $('#qA').value,
     city: $('#qCi').value, state: $('#qSt').value, pincode: $('#qPi').value, owner_email: $('#qO').value, quote_date: $('#qD').value, valid_until: $('#qV').value,
-    delivery: $('#qDl').value, payment: $('#qPy').value, freight: $('#qF').value, freight_note: $('#qFn').value, gst_pct: $('#qGp').value, notes: $('#qN').value, terms: $('#qT').value });
+    delivery: $('#qDl').value, payment: $('#qPy').value, gst_pct: $('#qGp').value, notes: $('#qN').value, terms: $('#qT').value,
+    charges: $$('#qCh tr').map(tr => ({ label: tr.querySelector('[data-c="label"]').value.trim(), amount: tr.querySelector('[data-c="amount"]').value })),
+    extra: { transport: $('#qTr').value, make: $('#qMk').value, po_no: $('#qPo').value, lc_no: $('#qLc').value, remark: $('#qRm').value,
+      ship: $('#qShS').checked ? { same: true } : { same: false, name: $('#qShN').value, address: $('#qShA').value, gstin: $('#qShG').value.toUpperCase(), state: $('#qShSt').value } } });
   const readLines = () => $$('#qL tr').forEach(tr => { const l = q.lines[+tr.dataset.li]; tr.querySelectorAll('[data-f]').forEach(x => { l[x.dataset.f] = x.value; }); });
   const recalc = () => {
     readLines(); Object.assign(q, readTop());
     const t = quoteTotals(q);
     $$('#qL tr').forEach(tr => { const a = t.lines[+tr.dataset.li]; tr.querySelector('[data-amt]').textContent = inr2(a?.amount); });
     const row = (k, v, b) => `<div style="display:flex;justify-content:space-between;padding:3px 0;${b ? 'font-weight:700;font-size:15px;border-top:2px solid #0A2B66;margin-top:4px;padding-top:6px' : ''}"><span class="${b ? '' : 'muted'}">${k}</span><span>${v}</span></div>`;
-    $('#qTot').innerHTML = row('Sub total', inr2(t.subtotal)) + (t.freight ? row('Freight', inr2(t.freight)) : '')
+    $('#qTot').innerHTML = row('Sub total', inr2(t.subtotal)) + t.charges.map(c => row(esc(c.label), inr2(c.amount))).join('')
       + (t.intra ? row(`CGST ${t.pct / 2}%`, inr2(t.cgst)) + row(`SGST ${t.pct / 2}%`, inr2(t.sgst)) : row(`IGST ${t.pct}%`, inr2(t.igst)))
-      + (t.round ? row('Round off', inr2(t.round)) : '') + row('Grand total', inr2(t.total), true)
+      + (t.round ? row('Round off', inr2(t.round)) : '') + row('Net amount', inr2(t.total), true)
       + `<div class="small muted" style="margin-top:6px">${t.intra ? 'Tamil Nadu customer → CGST + SGST' : 'Other state → IGST'}${t.qty ? ` · ${num(t.qty).toLocaleString('en-IN')} MT` : ''}</div>`;
   };
   // read = false when the lines were just changed in code (picked item, removed line): re-reading the screen would undo it
@@ -1245,7 +1270,10 @@ function quoteEditor(q0) {
     });
   }
   bindLines(); recalc();
-  ['#qF', '#qGp', '#qG', '#qSt'].forEach(s => $(s).oninput = recalc);
+  ['#qGp', '#qG', '#qSt'].forEach(s => $(s).oninput = recalc);
+  const bindCh = () => $$('#qCh input').forEach(x => x.oninput = recalc); bindCh();
+  if ($('#qChAdd')) $('#qChAdd').onclick = () => { $('#qCh').insertAdjacentHTML('beforeend', `<tr data-ch="${$$('#qCh tr').length}"><td><input data-c="label" style="width:220px" placeholder="e.g. Unloading charges"></td><td><input data-c="amount" type="number" min="0" step="0.01" style="width:120px;text-align:right"></td></tr>`); bindCh(); };
+  $('#qShS').onchange = () => { $('#qShB').style.display = $('#qShS').checked ? 'none' : ''; };
   if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'MT' }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
   $$('[data-rev]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.rev); });
 
@@ -1253,7 +1281,7 @@ function quoteEditor(q0) {
     readLines(); Object.assign(q, readTop()); $('#qErr').textContent = '';
     const body = { action: 'quote_save', id: q.id || null, enquiry_id: q.enquiry_id || null, lead_id: q.lead_id || null, card_code: q.card_code || null,
       create_enquiry: !!q.create_enquiry, source_doc: q.source_doc || null, ...readTop(),
-      lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note })) };
+      lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note })) };
     const r = await api('/api/crm', body);
     q.id = r.id; q.ref = r.ref; if (r.enquiry_id) q.enquiry_id = r.enquiry_id; q.create_enquiry = false;
     return r;

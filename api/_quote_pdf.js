@@ -6,7 +6,7 @@ import path from 'node:path';
 const NAVY = '#0A2B66', BLUE = '#01578C', INK = '#1E1D1D', MUTED = '#5B6475', LINE = '#D5DCE6', SHADE = '#F4F6F8';
 const root = process.cwd();
 const fontR = path.join(root, 'fonts/DejaVuSansCondensed.ttf'), fontB = path.join(root, 'fonts/DejaVuSansCondensed-Bold.ttf');
-const logo = path.join(root, 'public/img/bsc-logo.png');
+const logo = path.join(root, 'public/img/bsc-logo.png'), mark = path.join(root, 'public/img/bsc-mark.png');
 
 const inr = n => '₹' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const num = (n, d = 3) => (Number(n) || 0).toLocaleString('en-IN', { maximumFractionDigits: d });
@@ -30,134 +30,170 @@ export function inWords(amount) {
   return `Rupees ${parts.join(' ') || 'Zero'}${paise ? ` and ${two(paise)} Paise` : ''} Only`;
 }
 
-export function quotePdf(cfg, q, { ownerName = '' } = {}) {
-  const C = cfg.quote;
+// Layout copied from the SAP Business One quotation print (Proforma_Quotation): framed A4 page, centred letterhead,
+// billing / shipping / document boxes, item grid, charges + GST + net amount, commercial terms, signatures;
+// page 2 carries the standard terms of sales.
+export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
+  const C = cfg.quote, CT = C.cterms || {}, X = q.extra || {};
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margins: { top: 36, bottom: 50, left: 36, right: 36 }, bufferPages: true,
+    const doc = new PDFDocument({ size: 'A4', margin: 0, bufferPages: true, autoFirstPage: true,
       info: { Title: `Quotation ${q.ref}`, Author: C.companyName, Subject: `Quotation for ${q.company}` } });
     const out = []; doc.on('data', b => out.push(b)); doc.on('end', () => resolve(Buffer.concat(out))); doc.on('error', reject);
     const hasFont = fs.existsSync(fontR) && fs.existsSync(fontB);
     if (hasFont) { doc.registerFont('R', fontR); doc.registerFont('B', fontB); } else { doc.registerFont('R', 'Helvetica'); doc.registerFont('B', 'Helvetica-Bold'); }
-    const money = hasFont ? inr : n => 'Rs. ' + inr(n).slice(1);
-    const L = 36, R = doc.page.width - 36, W = R - L;
+    const K = '#000000', G = '#444444';
+    const F = 24, L = F, R = doc.page.width - F, T = F, B = doc.page.height - 30, W = R - L;   // the frame
+    const amt = n => (Number(n) || 0).toFixed(2), qty3 = n => (Number(n) || 0).toFixed(3);
+    const dmyS = d => dmy(d).replace(/-/g, '/');
+    const line = (x1, y1, x2, y2, w = 0.6) => doc.moveTo(x1, y1).lineTo(x2, y2).lineWidth(w).strokeColor(K).stroke();
+    const txt = (t, x, y, o = {}) => doc.font(o.b ? 'B' : 'R').fontSize(o.s || 7.6).fillColor(o.c || K).text(String(t ?? ''), x, y, { width: o.w, align: o.a || 'left', lineGap: o.lg ?? 0.5, ...(o.h ? { height: o.h, ellipsis: true } : {}) });
+    const FOOT = 74;   // signature block height at the bottom of every page
 
-    // ---- letterhead ----
-    const header = () => {
-      doc.rect(0, 0, doc.page.width, 6).fill(NAVY);
-      if (fs.existsSync(logo)) doc.image(logo, L, 20, { height: 46 });
-      doc.font('B').fontSize(13).fillColor(NAVY).text(C.companyName, L + 200, 20, { width: W - 200, align: 'right' });
-      doc.font('R').fontSize(7.6).fillColor(MUTED);
-      const lines = [`Regd. Office: ${C.regdOffice}`, C.branchOffice ? `Branch: ${C.branchOffice}` : '',
-        [C.phone && `Ph: ${C.phone}`, C.email, C.website].filter(Boolean).join('  ·  '),
-        [C.companyGstin && `GSTIN: ${C.companyGstin}`, C.companyPan && `PAN: ${C.companyPan}`, C.cin && `CIN: ${C.cin}`].filter(Boolean).join('  ·  ')].filter(Boolean);
-      doc.text(lines.join('\n'), L + 150, 37, { width: W - 150, align: 'right', lineGap: 1 });
-      doc.moveTo(L, 84).lineTo(R, 84).lineWidth(1).strokeColor(NAVY).stroke();
+    // ---- every page: frame, letterhead, signatures ----
+    const letterhead = () => {
+      doc.rect(L, T, W, B - T).lineWidth(0.8).strokeColor(K).stroke();
+      const lg = fs.existsSync(mark) ? mark : logo;   // the round bsc mark only, as on the SAP print
+      if (fs.existsSync(lg)) doc.image(lg, L + 14, T + 6, { fit: [70, 60] });
+      txt(C.companyName, L, T + 9, { b: 1, s: 15, w: W, a: 'center' });
+      txt(C.regdOffice, L, T + 30, { s: 8.2, w: W, a: 'center' });
+      txt(`Contact Details : ${[C.phone, C.email, C.website].filter(Boolean).join(' | ')}`, L, T + 42, { s: 8.2, w: W, a: 'center' });
+      if (C.companyGstin) txt(`GSTIN No: ${C.companyGstin}`, L, T + 54, { s: 8.2, w: W, a: 'center' });
+      line(L + 100, T + 70, R, T + 70);
+      return T + 70;
     };
-    header();
-    doc.on('pageAdded', () => { header(); doc.y = 96; });
+    const signatures = () => {
+      const y = B - FOOT;
+      line(L, y, R, y); line(L, y + 6, R, y + 6);
+      doc.font('R').fontSize(8).fillColor(K).text('For ', R - 250, y + 16, { continued: true, width: 240 }).font('B').text(C.companyName);
+      if (ownerName) txt(ownerName, L + 60, B - 30, { s: 8, w: 120, a: 'center' });
+      txt('Prepared By', L + 60, B - 16, { s: 8, w: 120, a: 'center' });
+      txt('Checked', L + 210, B - 16, { s: 8, w: 100, a: 'center' });
+      txt('Authorised Signatory', R - 160, B - 16, { s: 8, w: 150, a: 'center' });
+    };
 
-    // ---- title and parties ----
-    doc.rect(L, 92, W, 22).fill(NAVY);
-    doc.font('B').fontSize(12).fillColor('#FFFFFF').text(q.status === 'draft' ? 'QUOTATION (DRAFT)' : 'QUOTATION', L, 97, { width: W, align: 'center', characterSpacing: 1.5 });
-    const top = 122, half = W * 0.6;
-    doc.rect(L, top, W, 96).lineWidth(0.6).strokeColor(LINE).stroke();
-    doc.moveTo(L + half, top).lineTo(L + half, top + 96).stroke();
-    doc.font('R').fontSize(7.5).fillColor(MUTED).text('TO', L + 8, top + 6);
-    doc.font('B').fontSize(10.5).fillColor(INK).text(q.company || '', L + 8, top + 17, { width: half - 16 });
-    const addr = [q.contact && `Kind attn: ${q.contact}`, q.address, [q.city, q.state, q.pincode].filter(Boolean).join(', '),
-      [q.phone && `Ph: ${q.phone}`, q.email].filter(Boolean).join('  ·  '), q.gstin && `GSTIN: ${q.gstin}`].filter(Boolean).join('\n');
-    doc.font('R').fontSize(8.5).fillColor(INK).text(addr, L + 8, doc.y + 2, { width: half - 16, height: 60, lineGap: 1 });
-    const kv = [['Quotation No.', q.ref], ['Date', dmy(q.quote_date)], ['Valid until', dmy(q.valid_until)], q.enquiry_ref ? ['Your enquiry', q.enquiry_ref] : null,
-      ownerName ? ['Contact person', ownerName] : null].filter(Boolean);
-    let ky = top + 8;
-    for (const [k, v] of kv) {
-      doc.font('R').fontSize(8).fillColor(MUTED).text(k, L + half + 8, ky, { width: 80 });
-      doc.font('B').fontSize(9).fillColor(INK).text(String(v || ''), L + half + 90, ky - 0.5, { width: W - half - 98 });
-      ky += 16;
-    }
-    doc.y = top + 106;
-    doc.font('R').fontSize(9).fillColor(INK).text('Dear Sir / Madam, with reference to your enquiry, we are pleased to quote our best prices as below:', L, doc.y, { width: W });
-    doc.moveDown(0.5);
+    // ================= page 1 =================
+    let y = letterhead();
+    line(L, y + 4, R, y + 4);
+    txt(q.status === 'draft' ? 'QUOTATION (DRAFT)' : 'QUOTATION', L, y + 9, { b: 1, s: 10, w: W, a: 'center' });
+    line(L, y + 23, R, y + 23);
+    y += 23;
+    if (C.tagline) { txt(C.tagline, L, y + 5, { b: 1, s: 7.4, w: W, a: 'center' }); y += 17; line(L, y, R, y); }
 
-    // ---- item table ----
-    const cols = [['S.No', 28, 'center'], ['Description', 0, 'left'], ['HSN', 58, 'center'], ['Qty', 50, 'right'], ['Unit', 32, 'center'],
-      ['Rate', 70, 'right'], ['Disc %', 36, 'right'], ['Amount', 78, 'right']];
+    // billing | shipping | document details
+    const c1 = L + W * 0.355, c2 = L + W * 0.705, boxTop = y, boxH = 112;
+    line(c1, boxTop, c1, boxTop + boxH); line(c2, boxTop, c2, boxTop + boxH); line(L, boxTop + boxH, R, boxTop + boxH);
+    const sh = X.ship && X.ship.same === false ? X.ship : null;
+    const party = (x, w, title, name, addrLines, gstin, state) => {
+      txt(title, x + 5, boxTop + 4, { b: 1, s: 7.4 });
+      txt(name, x + 5, boxTop + 14, { b: 1, s: 7.4, w: w - 10 });
+      txt(addrLines.filter(Boolean).join('\n'), x + 5, doc.y + 1, { s: 7.2, w: w - 10, h: 52 });
+      txt('GSTIN No', x + 5, boxTop + boxH - 22, { s: 7.4 }); txt(`:  ${gstin || ''}`, x + 70, boxTop + boxH - 22, { s: 7.4, w: w - 75 });
+      txt('State', x + 5, boxTop + boxH - 11, { s: 7.4 }); txt(`:  ${state || ''}`, x + 70, boxTop + boxH - 11, { s: 7.4, w: w - 75 });
+      line(x, boxTop + boxH - 25, x + w, boxTop + boxH - 25, 0.3);
+    };
+    const billAddr = [q.address, [q.city, q.pincode].filter(Boolean).join('-')];
+    party(L, c1 - L, 'Billing Address :', (q.company || '').toUpperCase(), billAddr, q.gstin, q.state);
+    party(c1, c2 - c1, 'Shipping address', (sh ? sh.name || q.company : q.company || '').toUpperCase(), sh ? [sh.address] : billAddr, sh ? sh.gstin : q.gstin, sh ? sh.state : q.state);
+    const kv = [['Number', q.ref], ['Date', dmyS(q.quote_date)], ['Validity', dmyS(q.valid_until)], ['Mobile No', ownerMobile], ['Contact Person', (ownerName || '').toUpperCase()]];
+    kv.forEach(([k, v], i) => { const yy = boxTop + 8 + i * 16; txt(k, c2 + 6, yy, { s: 8 }); txt(`:  ${v || ''}`, c2 + 80, yy, { s: 8, w: R - c2 - 84 }); });
+    y = boxTop + boxH;
+    txt('Dear Sir,', L + 10, y + 8, { s: 8 });
+    txt(C.greeting || '', L + 30, y + 20, { s: 8, w: W - 40 });
+    y += 38; line(L, y, R, y);
+
+    // item grid
+    const cols = [['S.No', 30, 'center'], ['Product Description', 0, 'left'], ['Nos', 46, 'right'], ['HSN Code', 58, 'center'], ['Quantity', 60, 'center'],
+      ['UOM', 36, 'center'], ['Rate', 60, 'right'], ['Amount', 76, 'right']];
     cols[1][1] = W - cols.reduce((a, c) => a + c[1], 0);
     const xs = []; { let x = L; for (const c of cols) { xs.push(x); x += c[1]; } }
-    const headRow = () => {
-      const y = doc.y;
-      doc.rect(L, y, W, 18).fill(BLUE);
-      doc.font('B').fontSize(8).fillColor('#FFFFFF');
-      cols.forEach((c, i) => doc.text(c[0], xs[i] + 4, y + 5, { width: c[1] - 8, align: c[2] }));
-      doc.y = y + 18;
+    const gridHead = () => {
+      cols.forEach((c, i) => txt(c[0], xs[i] + 3, y + 6, { b: 1, s: 7.8, w: c[1] - 6, a: c[2] === 'left' ? 'center' : c[2] === 'right' ? 'center' : 'center' }));
+      y += 20; line(L, y, R, y);
     };
-    headRow();
-    (q.lines || []).forEach((l, i) => {
-      const desc = l.description || '', sub = [l.item_code && `Item ${l.item_code}`, l.note].filter(Boolean).join(' · ');
-      doc.font('R').fontSize(8.6);
-      const hDesc = doc.heightOfString(desc, { width: cols[1][1] - 8 }) + (sub ? doc.font('R').fontSize(7).heightOfString(sub, { width: cols[1][1] - 8 }) + 1 : 0);
-      const h = Math.max(18, hDesc + 8);
-      if (doc.y + h > doc.page.height - 190) { doc.addPage(); headRow(); }
-      const y = doc.y;
-      if (i % 2) doc.rect(L, y, W, h).fill(SHADE);
-      doc.fillColor(INK).font('R').fontSize(8.6);
-      const cell = (k, v, f = 'R') => doc.font(f).fontSize(8.6).fillColor(INK).text(v, xs[k] + 4, y + 5, { width: cols[k][1] - 8, align: cols[k][2] });
-      cell(0, String(i + 1));
-      doc.font('B').fontSize(8.6).text(desc, xs[1] + 4, y + 4, { width: cols[1][1] - 8 });
-      if (sub) doc.font('R').fontSize(7).fillColor(MUTED).text(sub, xs[1] + 4, doc.y + 1, { width: cols[1][1] - 8 });
-      cell(2, l.hsn || ''); cell(3, num(l.qty)); cell(4, l.uom || ''); cell(5, money(l.rate)); cell(6, l.disc ? num(l.disc, 2) : '-'); cell(7, money(l.amount), 'B');
-      doc.moveTo(L, y + h).lineTo(R, y + h).lineWidth(0.4).strokeColor(LINE).stroke();
-      doc.y = y + h;
+    gridHead();
+    let gridTop = y - 20;
+    const vlines = (y1, y2) => xs.slice(1).forEach(x => line(x, y1, x, y2, 0.5));
+    const lines = q.lines || [];
+    const REST = 300;   // room needed after the grid (charges box + commercial terms + signatures)
+    lines.forEach((l, i) => {
+      const desc = (l.description || '').toUpperCase();
+      doc.font('R').fontSize(7.4);
+      const h = Math.max(17, doc.heightOfString(desc, { width: cols[1][1] - 8 }) + 7);
+      if (y + h > B - FOOT - 30) {   // next page: close this grid, start again under the letterhead
+        vlines(gridTop, y); signatures(); doc.addPage(); y = letterhead(); line(L, y + 4, R, y + 4); y += 4; gridTop = y; gridHead();
+      }
+      const c = (k, v) => txt(v, xs[k] + 4, y + 5, { s: 7.4, w: cols[k][1] - 8, a: cols[k][2] });
+      c(0, String(i + 1)); txt(desc, xs[1] + 4, y + 4, { s: 7.4, w: cols[1][1] - 8 });
+      c(2, l.nos ? String(l.nos) : ''); c(3, l.hsn || ''); c(4, qty3(l.qty)); c(5, (l.uom || '').toUpperCase()); c(6, amt(l.rate)); c(7, amt(l.amount));
+      y += h;
     });
+    y += 2; line(L, y, R, y);
+    txt('Total', xs[3] + 3, y + 4, { b: 1, s: 7.8, w: cols[3][1] - 6, a: 'center' });
+    txt(String(Number(q.total_qty) || ''), xs[4] + 3, y + 4, { b: 1, s: 7.8, w: cols[4][1] - 6, a: 'center' });
+    txt(amt(q.subtotal), xs[7] + 3, y + 4, { b: 1, s: 7.8, w: cols[7][1] - 6, a: 'right' });
+    vlines(gridTop, y + 15); y += 15; line(L, y, R, y, 0.9);
 
-    // ---- totals ----
-    const half2 = Number(q.gst_pct) / 2;
-    const tot = [['Sub total', money(q.subtotal)], Number(q.freight) ? [`Freight${q.freight_note ? ' (' + q.freight_note + ')' : ''}`, money(q.freight)] : null,
-      q.gst_mode === 'inter' ? [`IGST @ ${num(q.gst_pct, 2)}%`, money(q.igst)] : [`CGST @ ${num(half2, 2)}%`, money(q.cgst)],
-      q.gst_mode === 'inter' ? null : [`SGST @ ${num(half2, 2)}%`, money(q.sgst)],
-      Number(q.round_off) ? ['Round off', (Number(q.round_off) > 0 ? '+' : '-') + money(Math.abs(q.round_off))] : null].filter(Boolean);
-    if (doc.y + 30 + tot.length * 15 + 40 > doc.page.height - 60) doc.addPage();
-    let ty = doc.y + 6; const tx = L + W * 0.55, tw = W * 0.45;
-    if (Number(q.total_qty)) doc.font('R').fontSize(8.4).fillColor(MUTED).text(`Total quantity: ${num(q.total_qty)} MT`, L, ty, { width: W * 0.5 });
-    doc.font('R').fontSize(8.6);
-    for (const [k, v] of tot) { doc.fillColor(MUTED).text(k, tx, ty, { width: tw * 0.6 }); doc.fillColor(INK).text(v, tx + tw * 0.6, ty, { width: tw * 0.4 - 4, align: 'right' }); ty += 14; }
-    doc.rect(tx, ty + 1, tw, 20).fill(NAVY);
-    doc.font('B').fontSize(10).fillColor('#FFFFFF').text('GRAND TOTAL', tx + 6, ty + 6, { width: tw * 0.5 });
-    doc.text(money(q.total), tx + tw * 0.4, ty + 6, { width: tw * 0.6 - 6, align: 'right' });
-    doc.y = ty + 26;
-    doc.font('B').fontSize(8.4).fillColor(INK).text(`Amount in words: ${inWords(q.total)}`, L, doc.y, { width: W });
-    doc.moveDown(0.6);
+    // charges, GST, net amount | PO, LC, remark, amount in words
+    if (y + REST > B - FOOT) { signatures(); doc.addPage(); y = letterhead(); line(L, y + 4, R, y + 4); y += 4; }
+    const mid = xs[4], sumTop = y;
+    const charges = Array.isArray(q.charges) && q.charges.length ? q.charges : (Number(q.freight) ? [{ label: `Transport charges${q.freight_note ? ' (' + q.freight_note + ')' : ''}`, amount: q.freight }] : []);
+    let ry = y + 8;
+    for (const ch of charges) { txt(String(ch.label).toUpperCase(), mid + 6, ry, { s: 7.6, w: R - mid - 90 }); txt(amt(ch.amount), R - 90, ry, { s: 7.6, w: 84, a: 'right' }); ry += 13; }
+    ry = Math.max(ry + 18, y + 70);
+    const half = (Number(q.gst_pct) / 2).toFixed(2);
+    const gst = q.gst_mode === 'inter' ? [[`IGST @ ${Number(q.gst_pct).toFixed(2)}%`, q.igst]] : [[`CGST @ ${half}%`, q.cgst], [`SGST @ ${half}%`, q.sgst]];
+    for (const [k, v] of gst) { txt(k, mid + 6, ry, { s: 7.6 }); txt(amt(v), R - 90, ry, { s: 7.6, w: 84, a: 'right' }); ry += 13; }
+    if (Number(q.round_off)) { txt('Round off', mid + 6, ry, { s: 7.6 }); txt(amt(q.round_off), R - 90, ry, { s: 7.6, w: 84, a: 'right' }); ry += 13; }
+    ry += 14; txt('Net Amount', mid + 6, ry, { b: 1, s: 8 }); txt(amt(q.total), R - 90, ry, { s: 8, w: 84, a: 'right' });
+    const sumBottom = Math.max(ry + 26, sumTop + 150);
+    txt(`LC No : ${X.lc_no || ''}`, L + 6, sumTop + 8, { s: 7.8, w: mid - L - 12 });
+    txt(`Customer PO No : ${X.po_no || ''}`, L + 6, sumTop + 26, { s: 7.8, w: mid - L - 12 });
+    txt('Note:Please refer terms and Conditions on next page', L + 6, sumTop + 44, { b: 1, s: 7.8, w: mid - L - 12 });
+    if (X.remark) txt(X.remark, L + 6, sumTop + 62, { s: 10, w: mid - L - 12, h: 40 });
+    txt(inWords(q.total).toUpperCase(), L + 6, sumBottom - 34, { s: 7.8, w: mid - L - 40 });
+    line(mid, sumTop, mid, sumBottom); line(L, sumBottom, R, sumBottom);
+    y = sumBottom;
 
-    // ---- terms, notes, bank, signature ----
-    const block = (title, body) => {
-      if (!body) return;
-      if (doc.y + 40 > doc.page.height - 60) doc.addPage();
-      doc.font('B').fontSize(9).fillColor(NAVY).text(title, L, doc.y, { width: W });
-      doc.font('R').fontSize(8.2).fillColor(INK).text(body, L, doc.y + 2, { width: W, lineGap: 1.5 });
-      doc.moveDown(0.5);
-    };
-    block('Delivery & payment', [q.delivery && `Delivery: ${q.delivery}`, q.payment && `Payment: ${q.payment}`].filter(Boolean).join('\n'));
-    block('Notes', q.notes);
-    const terms = String(q.terms || '').split('\n').map(s => s.trim()).filter(Boolean);
-    block('Terms & conditions', terms.map((t, i) => `${i + 1}. ${t}`).join('\n'));
-    const b = C.bank || {};
-    if (b.account) block('Bank details', [`${C.companyName}`, b.name && `Bank: ${b.name}${b.branch ? ', ' + b.branch : ''}`, `A/c No.: ${b.account}`, b.ifsc && `IFSC: ${b.ifsc}`].filter(Boolean).join('\n'));
-    if (doc.y + 60 > doc.page.height - 60) doc.addPage();
-    const sy = doc.y + 10;
-    doc.font('R').fontSize(8.4).fillColor(INK).text('We look forward to your valued order.', L, sy, { width: W * 0.5 });
-    doc.font('B').fontSize(9).text(C.signatory, L + W * 0.5, sy, { width: W * 0.5, align: 'right' });
-    doc.font('R').fontSize(8).fillColor(MUTED).text('Authorised Signatory', L + W * 0.5, sy + 34, { width: W * 0.5, align: 'right' });
-    doc.text('This is a computer-generated quotation.', L, sy + 34, { width: W * 0.5 });
+    // commercial terms
+    txt('Commercial Terms & Conditions', L, y + 6, { b: 1, s: 8.4, w: W, a: 'center' });
+    y += 22;
+    const bk = C.bank || {};
+    const rows = [['Tax', CT.tax], ['Make', X.make || CT.make], ['Payment Terms', q.payment || C.payment], ['Handling', CT.handling],
+      ['Transport', X.transport || q.delivery || ''], ['Inspection', CT.inspection],
+      ['Bank', bk.account ? `Bank : ${bk.name || ''}, A/C No : ${bk.account}, IFSC : ${bk.ifsc || ''}, Branch : ${bk.branch || ''}` : ''],
+      ['Price Validity', CT.priceValidity], ['Weightment', CT.weightment], ['Others', [CT.others, q.notes, q.terms].filter(Boolean).join('\n')]];
+    for (const [k, v] of rows) {
+      if (!v) continue;
+      doc.font('R').fontSize(7.6);
+      const h = doc.heightOfString(String(v), { width: W - 190 });
+      if (y + h > B - FOOT - 6) { signatures(); doc.addPage(); y = letterhead() + 10; }
+      txt(k, L + 36, y, { s: 7.6 }); txt(':', L + 158, y, { b: 1, s: 7.6 }); txt(v, L + 166, y, { s: 7.6, w: W - 190 });
+      y += h + 3;
+    }
+    signatures();
 
-    // ---- footer on every page ----
+    // ================= page 2: terms of sales =================
+    doc.addPage(); y = letterhead();
+    line(L, y + 2, R, y + 2);
+    txt('TERMS OF SALES:', L + 8, y + 8, { b: 1, s: 8 });
+    y += 24;
+    for (const t of C.salesTerms || []) {
+      if (!t) { y += 6; continue; }
+      const head = /:$/.test(t) && t.length < 40;
+      doc.font(head ? 'B' : 'R').fontSize(head ? 7.8 : 7.4);
+      const h = doc.heightOfString(t, { width: W - 24 });
+      if (y + h > B - FOOT - 6) { signatures(); doc.addPage(); y = letterhead() + 10; }
+      if (head) y += 5;
+      txt(t, L + 10, y, { b: head, s: head ? 7.8 : 7.4, w: W - 24 });
+      y += h + (head ? 3 : 1.5);
+    }
+    signatures();
+
+    // page numbers under the frame
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
-      doc.page.margins.bottom = 0;   // the footer sits in the bottom margin; without this pdfkit would start a new page
-      const fy = doc.page.height - 34;
-      doc.moveTo(L, fy - 4).lineTo(R, fy - 4).lineWidth(0.5).strokeColor(LINE).stroke();
-      doc.font('R').fontSize(7.2).fillColor(MUTED).text(`${q.ref}  ·  ${q.company}`, L, fy, { width: W * 0.7, lineBreak: false });
-      doc.text(`Page ${i - range.start + 1} of ${range.count}`, L + W * 0.7, fy, { width: W * 0.3, align: 'right', lineBreak: false });
+      txt(String(i - range.start + 1), L, B + 6, { s: 8, w: W, a: 'center' });
     }
     doc.end();
   });

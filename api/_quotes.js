@@ -25,16 +25,20 @@ export function computeQuote(cfg, q) {
   const lines = (Array.isArray(q.lines) ? q.lines : []).map(l => {
     const qty = Math.max(0, Number(l.qty) || 0), rate = Math.max(0, Number(l.rate) || 0), disc = Math.min(100, Math.max(0, Number(l.disc) || 0));
     return { item_code: clean(l.item_code, 50) || null, description: clean(l.description, 300), hsn: clean(l.hsn, 12) || null, uom: clean(l.uom, 12) || cfg.quote.rateUnit,
+      nos: l.nos === '' || l.nos == null ? null : Math.max(0, Math.round(Number(l.nos) || 0)),
       qty: r2(qty * 1000) / 1000, rate: r2(rate), disc: r2(disc), amount: r2(qty * rate * (1 - disc / 100)), note: clean(l.note, 200) || null,
       src: clean(l.src, 300) || null };
   }).filter(l => l.description || l.item_code);
   const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0));
-  const freight = r2(Math.max(0, Number(q.freight) || 0));
+  // other charges (cutting / loading / transport…), all taxable. Old quotations only had one freight figure.
+  let charges = (Array.isArray(q.charges) ? q.charges : []).map(c => ({ label: clean(c.label, 60), amount: r2(Math.max(0, Number(c.amount) || 0)) })).filter(c => c.label && c.amount);
+  if (!Array.isArray(q.charges) && Number(q.freight) > 0) charges = [{ label: q.freight_note ? `Transport charges (${clean(q.freight_note, 60)})` : 'Transport charges', amount: r2(Number(q.freight)) }];
+  const freight = r2(charges.reduce((a, c) => a + c.amount, 0));
   const gst_pct = Number.isFinite(Number(q.gst_pct)) && q.gst_pct !== '' && q.gst_pct != null ? Number(q.gst_pct) : cfg.quote.gstPct;
   const mode = gstMode(cfg, q), taxable = subtotal + freight, gst = r2(taxable * gst_pct / 100);
   const cgst = mode === 'intra' ? r2(gst / 2) : 0, sgst = mode === 'intra' ? r2(gst - cgst) : 0, igst = mode === 'inter' ? gst : 0;
-  const exact = taxable + cgst + sgst + igst, total = Math.round(exact);
-  return { lines, subtotal, freight, gst_pct, gst_mode: mode, cgst, sgst, igst, round_off: r2(total - exact), total,
+  const exact = r2(taxable + cgst + sgst + igst), total = cfg.quote.roundOff ? Math.round(exact) : exact;
+  return { lines, charges, subtotal, freight, gst_pct, gst_mode: mode, cgst, sgst, igst, round_off: r2(total - exact), total,
     total_qty: r2(lines.filter(l => /^(mt|ton|tons|tonne)$/i.test(l.uom || '')).reduce((a, l) => a + l.qty, 0) * 1000) / 1000 };
 }
 
@@ -71,7 +75,7 @@ export async function draftFromEnquiry(sql, cfg, enquiryId) {
   return { enquiry_id: e.id, enquiry_ref: e.ref, lead_id: e.lead_id, card_code: e.card_code, company: e.company, contact: e.contact, phone: e.phone, email: e.email,
     gstin: e.gstin || cust.gstin || '', address: e.address || '', city: e.city || cust.city || '', state: e.state || cust.state || '', pincode: e.pincode || '',
     quote_date: today, valid_until: addDays(today, cfg.quote.validityDays), lines, freight: 0, gst_pct: cfg.quote.gstPct,
-    terms: cfg.quote.terms.join('\n'), delivery: cfg.quote.delivery || '', payment: cfg.quote.payment || '', owner_email: e.owner_email, status: 'draft' };
+    terms: '', delivery: cfg.quote.delivery || '', payment: cfg.quote.payment || '', owner_email: e.owner_email, status: 'draft' };
 }
 
 // Move the linked enquiry along: a sent quote -> "Quote shared" with its value; accepted -> "Order received"; rejected -> "Rejected"
@@ -104,8 +108,15 @@ export async function saveQuote(sql, cfg, me, b) {
     owner_email: clean(b.owner_email, 160) || me.email, card_code: clean(b.card_code, 40) || null,
     enquiry_id: b.enquiry_id ? Number(b.enquiry_id) : null, lead_id: b.lead_id ? Number(b.lead_id) : null
   };
+  // shipping address, PO / LC no, remark and the per-quote commercial terms (printed like the SAP quotation)
+  const x = b.extra || {}, sh = x.ship || {};
+  const extra = {
+    ship: sh.same === false ? { same: false, name: clean(sh.name, 200), address: cleanMulti(sh.address, 400), gstin: clean(sh.gstin, 15).toUpperCase(), state: clean(sh.state, 60) } : { same: true },
+    po_no: clean(x.po_no, 60), lc_no: clean(x.lc_no, 60), remark: cleanMulti(x.remark, 300),
+    make: clean(x.make, 120), transport: clean(x.transport, 200)
+  };
   v.valid_until = /^\d{4}-\d{2}-\d{2}$/.test(b.valid_until || '') ? b.valid_until : addDays(v.quote_date, cfg.quote.validityDays);
-  if (!v.terms && !b.id) v.terms = cfg.quote.terms.join('\n');   // a new quotation always carries the standard terms
+  if (!v.terms && !b.id) v.terms = '';   // a new quotation always carries the standard terms
   if (!v.company) throw new Error('Enter the customer / company name');
   if (v.gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v.gstin)) throw new Error('GSTIN looks wrong — check it or leave it empty');
   const c = computeQuote(cfg, { ...b, state: v.state, gstin: v.gstin });
@@ -120,7 +131,8 @@ export async function saveQuote(sql, cfg, me, b) {
       city = ${v.city}, state = ${v.state}, pincode = ${v.pincode}, quote_date = ${v.quote_date}, valid_until = ${v.valid_until}, lines = ${JSON.stringify(c.lines)}::jsonb,
       subtotal = ${c.subtotal}, freight = ${c.freight}, freight_note = ${v.freight_note}, gst_pct = ${c.gst_pct}, gst_mode = ${c.gst_mode}, cgst = ${c.cgst}, sgst = ${c.sgst},
       igst = ${c.igst}, round_off = ${c.round_off}, total = ${c.total}, total_qty = ${c.total_qty}, terms = ${v.terms}, notes = ${v.notes}, delivery = ${v.delivery},
-      payment = ${v.payment}, owner_email = ${v.owner_email}, card_code = ${v.card_code}, updated_at = now() WHERE id = ${old.id}`;
+      payment = ${v.payment}, owner_email = ${v.owner_email}, card_code = ${v.card_code}, charges = ${JSON.stringify(c.charges)}::jsonb, extra = ${JSON.stringify(extra)}::jsonb,
+      updated_at = now() WHERE id = ${old.id}`;
     return { id: old.id, ref: old.ref, ...c };
   }
   const ref = await nextRef(sql);
@@ -132,6 +144,7 @@ export async function saveQuote(sql, cfg, me, b) {
       ${c.cgst}, ${c.sgst}, ${c.igst}, ${c.round_off}, ${c.total}, ${c.total_qty}, ${v.terms}, ${v.notes}, ${v.delivery}, ${v.payment}, ${v.owner_email}, ${me.email},
       ${randomToken(18)}, ${b.source_doc ? JSON.stringify(b.source_doc) : null}::jsonb)
     RETURNING id`;
+  await sql`UPDATE crm_quotes SET charges = ${JSON.stringify(c.charges)}::jsonb, extra = ${JSON.stringify(extra)}::jsonb WHERE id = ${r.id}`;
   await audit(me.email, 'quote_create', { id: r.id, ref, enquiry: v.enquiry_id });
   return { id: r.id, ref, ...c };
 }
@@ -144,10 +157,10 @@ export async function reviseQuote(sql, me, id) {
   const ref = `${q.base_ref}-R${n}`;
   const [r] = await sql`INSERT INTO crm_quotes (ref, base_ref, rev, parent_id, enquiry_id, lead_id, card_code, company, contact, phone, email, gstin, address, city, state, pincode,
       quote_date, valid_until, status, lines, subtotal, freight, freight_note, gst_pct, gst_mode, cgst, sgst, igst, round_off, total, total_qty, terms, notes, delivery, payment,
-      owner_email, created_by, token, source_doc)
+      owner_email, created_by, token, source_doc, charges, extra)
     SELECT ${ref}, base_ref, ${n}, id, enquiry_id, lead_id, card_code, company, contact, phone, email, gstin, address, city, state, pincode,
       CURRENT_DATE, valid_until, 'draft', lines, subtotal, freight, freight_note, gst_pct, gst_mode, cgst, sgst, igst, round_off, total, total_qty, terms, notes, delivery, payment,
-      owner_email, ${me.email}, ${randomToken(18)}, source_doc FROM crm_quotes WHERE id = ${id} RETURNING id`;
+      owner_email, ${me.email}, ${randomToken(18)}, source_doc, charges, extra FROM crm_quotes WHERE id = ${id} RETURNING id`;
   if (['draft', 'sent'].includes(q.status)) await sql`UPDATE crm_quotes SET status = 'superseded', updated_at = now() WHERE id = ${id}`;
   await audit(me.email, 'quote_revise', { from: q.ref, to: ref });
   return { id: r.id, ref };
@@ -180,7 +193,7 @@ export async function loadQuote(sql, where) {
 }
 export async function quotePdfFor(sql, cfg, where) {
   const q = await loadQuote(sql, where);
-  return q ? { q, pdf: await quotePdf(cfg, q, { ownerName: [q.owner_name, q.owner_mobile].filter(Boolean).join(' · ') }) } : null;
+  return q ? { q, pdf: await quotePdf(cfg, q, { ownerName: q.owner_name, ownerMobile: q.owner_mobile }) } : null;
 }
 
 // Email (PDF attached) and/or WhatsApp (link to the PDF); a sent quote moves its enquiry to "Quote shared"
