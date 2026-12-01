@@ -364,9 +364,11 @@ export async function handleGads(body, { test = false } = {}) {
   const extra = cols.filter(c => !KNOWN.includes(String(c.column_id || '').toUpperCase()) && c.string_value)
     .map(c => `${clean(c.column_name || c.column_id, 120)}: ${clean(c.string_value, 500)}`).join('\n');
   // Google's "Send test data" always uses the same lead_id, so each test click is logged under its own id (real leads keep theirs: retries stay single)
+  // the form's own "which product…" question becomes the enquiry's product line
+  const prodCol = cols.find(c => !KNOWN.includes(String(c.column_id || '').toUpperCase()) && /product|material|item/i.test(String(c.column_name || c.column_id || '')) && c.string_value);
   const r = await captureForm({ channel: 'gads', ext: b.is_test ? `test:${b.lead_id || ''}:${Date.now()}` : (b.lead_id || null), name, company: val('COMPANY_NAME'), phone: val('PHONE_NUMBER') || val('WORK_PHONE'), email: val('EMAIL') || val('WORK_EMAIL'),
     city: [val('CITY'), val('POSTAL_CODE')].filter(Boolean).join(' '), message: [val('JOB_TITLE') && 'Job title: ' + val('JOB_TITLE'), extra].filter(Boolean).join('\n'),
-    source: 'Google Ads – lead form', detail: [b.campaign_id && `campaign ${b.campaign_id}`, b.form_id && `form ${b.form_id}`, b.is_test && 'TEST'].filter(Boolean).join(' · '),
+    product: prodCol ? clean(prodCol.string_value, 120) : '', source: 'Google Ads – lead form', detail: [b.campaign_id && `campaign ${b.campaign_id}`, b.form_id && `form ${b.form_id}`, b.is_test && 'TEST'].filter(Boolean).join(' · '),
     test, dry: !!b.is_test && !test, raw: b });
   return r;
 }
