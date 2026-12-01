@@ -363,7 +363,8 @@ export async function handleGads(body, { test = false } = {}) {
   const name = val('FULL_NAME') || [val('FIRST_NAME'), val('LAST_NAME')].filter(Boolean).join(' ');
   const extra = cols.filter(c => !KNOWN.includes(String(c.column_id || '').toUpperCase()) && c.string_value)
     .map(c => `${clean(c.column_name || c.column_id, 120)}: ${clean(c.string_value, 500)}`).join('\n');
-  const r = await captureForm({ channel: 'gads', ext: b.lead_id || null, name, company: val('COMPANY_NAME'), phone: val('PHONE_NUMBER') || val('WORK_PHONE'), email: val('EMAIL') || val('WORK_EMAIL'),
+  // Google's "Send test data" always uses the same lead_id, so each test click is logged under its own id (real leads keep theirs: retries stay single)
+  const r = await captureForm({ channel: 'gads', ext: b.is_test ? `test:${b.lead_id || ''}:${Date.now()}` : (b.lead_id || null), name, company: val('COMPANY_NAME'), phone: val('PHONE_NUMBER') || val('WORK_PHONE'), email: val('EMAIL') || val('WORK_EMAIL'),
     city: [val('CITY'), val('POSTAL_CODE')].filter(Boolean).join(' '), message: [val('JOB_TITLE') && 'Job title: ' + val('JOB_TITLE'), extra].filter(Boolean).join('\n'),
     source: 'Google Ads – lead form', detail: [b.campaign_id && `campaign ${b.campaign_id}`, b.form_id && `form ${b.form_id}`, b.is_test && 'TEST'].filter(Boolean).join(' · '),
     test, dry: !!b.is_test && !test, raw: b });
