@@ -454,6 +454,9 @@ export function ensureSchema() {
       phone TEXT, email TEXT, wa_ok BOOLEAN, email_ok BOOLEAN, detail JSONB, sent_by TEXT, sent_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`;
     await sql`CREATE INDEX IF NOT EXISTS crm_ar_rem_card ON crm_ar_reminders(card_code, sent_at DESC)`;
+    // Statement-of-overdue-bills PDFs sent with reminders: /s/<token>.pdf rebuilds the PDF from this snapshot
+    await sql`CREATE TABLE IF NOT EXISTS crm_ar_statements (token TEXT PRIMARY KEY, card_code TEXT, company TEXT, data JSONB NOT NULL,
+      created_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), views INT NOT NULL DEFAULT 0)`;
     // Extra WhatsApp numbers / emails for payment reminders, remembered per customer (on top of the SAP ones)
     await sql`CREATE TABLE IF NOT EXISTS crm_ar_contacts (card_code TEXT PRIMARY KEY, phones TEXT[] NOT NULL DEFAULT '{}', emails TEXT[] NOT NULL DEFAULT '{}',
       updated_by TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`;

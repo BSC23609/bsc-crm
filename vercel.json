@@ -31,6 +31,10 @@
     {
       "source": "/q/:t",
       "destination": "/api/cron?doc=quote&t=:t"
+    },
+    {
+      "source": "/s/:t",
+      "destination": "/api/cron?doc=ars&t=:t"
     }
   ],
   "crons": [
@@ -70,14 +74,15 @@
   "functions": {
     "api/cron.js": {
       "maxDuration": 300,
-      "includeFiles": "{fonts/**,public/img/bsc-logo.png}"
+      "includeFiles": "{fonts/**,public/img/bsc-logo.png,public/img/bsc-mark.png}"
     },
     "api/crm.js": {
       "maxDuration": 120,
       "includeFiles": "{fonts/**,public/img/bsc-logo.png}"
     },
     "api/customers.js": {
-      "maxDuration": 300
+      "maxDuration": 300,
+      "includeFiles": "{fonts/**,public/img/bsc-logo.png}"
     },
     "api/feedback.js": {
       "maxDuration": 300

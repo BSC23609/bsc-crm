@@ -1,3 +1,5 @@
+import { arStatementPdf } from './_ar_pdf.js';
+import crypto from 'node:crypto';
 // Activities & follow-ups, leads pipeline, dashboard.
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
@@ -374,8 +376,13 @@ export default route(async (req, res) => {
       const g = { company, amount: 80000, maxDays: 45, bills: [
         { bill_no: 'TEST/0001', bill_date: '2026-09-01', due_date: '2026-10-01', days: 45, amount: 50000 },
         { bill_no: 'TEST/0002', bill_date: '2026-10-05', due_date: '2026-11-04', days: 11, amount: 30000 }] };
-      if (phone) results.push({ via: 'whatsapp', to: phone, ...(await sendReminderWhatsApp(phone, g)) });
-      if (email) results.push({ via: 'email', to: email, ...(await sendReminderEmail(email, g, logo)) });
+      // test statement PDF too, so the PDF template can be checked once WATI approves it
+      const token = crypto.randomBytes(18).toString('base64url');
+      const snap = { ref: 'ST-TEST', code: 'TEST', company, amount: g.amount, notDue: 0, at: new Date().toISOString(), bills: g.bills };
+      await sql`INSERT INTO crm_ar_statements (token, card_code, company, data, created_by) VALUES (${token}, 'TEST', ${company}, ${JSON.stringify(snap)}::jsonb, ${me.email || null})`;
+      const pdf = email ? await arStatementPdf(await loadConfig(), snap).catch(() => null) : null;
+      if (phone) results.push({ via: 'whatsapp', to: phone, ...(await sendReminderWhatsApp(phone, g, `${base}/s/${token}.pdf`)) });
+      if (email) results.push({ via: 'email', to: email, ...(await sendReminderEmail(email, g, logo, pdf)) });
     } else {
       const f = { company, invoice: 'TEST/0001', link: base + '/feedback?inv=TEST%2F0001' };
       if (phone) results.push({ via: 'whatsapp', to: phone, ...(await sendFeedbackWhatsApp(phone, f)) });

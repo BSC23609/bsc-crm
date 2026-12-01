@@ -480,7 +480,8 @@ function arPromptHtml(pv, what) {
       : (x => `<div style="margin-top:8px;font-size:16px">Overdue <b style="color:var(--bad)">${inr(x.amount)}</b> · ${x.bills.length} bill(s)${x.notDue ? ` <span class="small muted">(not yet due ${inr(x.notDue)} — not included)</span>` : ''}</div>
         ${x.bills.length ? `<table class="small" style="margin-top:6px"><tr><th>Bill no.</th><th>Due date</th><th class="n">Days overdue</th><th class="n">Amount</th></tr>${x.bills.map(i => `<tr><td>${esc(i.bill_no)}</td><td>${fdate(i.due_date)}</td><td class="n">${i.days}</td><td class="n">${inr(i.amount)}</td></tr>`).join('')}</table>` : '<div class="banner warn" style="margin:6px 0 0">Nothing is overdue in SAP now — no reminder will be sent.</div>'}
         ${x.differs ? `<div class="banner warn" style="margin:8px 0 0">⚠️ SAP open invoices show ${inr(x.sapOverdue)} overdue — a payment may have been booked after the receivables report. Check in SAP before sending.</div>` : ''}`)(pv.items[0])}
-    <div class="small" style="margin-top:8px">${what}</div></div>`;
+    <div class="small" style="margin-top:8px">${what}</div>
+    <div class="small muted" style="margin-top:4px">📄 A PDF statement of these bills on our letterhead goes with the message (WhatsApp document and email attachment).</div></div>`;
 }
 // One company, one channel: tick the SAP / saved numbers (or emails) and add more, comma separated.
 const arTen = p => { const d = String(p || '').replace(/\D/g, '').replace(/^(91|0)(?=[6-9]\d{9}$)/, ''); return /^[6-9]\d{9}$/.test(d) ? d : ''; };
@@ -538,7 +539,8 @@ function remindOneModal(g, ch, contacts, done) {
         $('#oGo').remove();
         $('#oOut').innerHTML = y.message ? `<div class="banner bad">${esc(y.message)}</div>`
           : `<div class="banner ${m && m.ok ? (wa && m.sent < m.total ? 'warn' : 'ok') : 'bad'}" style="margin:8px 0">${m && m.ok ? (wa ? `${inr(y.amount)} reminder sent to ${m.sent} of ${m.total} number${m.total === 1 ? '' : 's'}` : `${inr(y.amount)} reminder mailed`) : 'Not sent'}</div>
-             <div class="small">${esc(m ? m.message : '').split(' · ').map(l => `<div>${/: sent$/.test(l) ? '✓' : wa ? '✗' : ''} ${l}</div>`).join('')}</div>`;
+             <div class="small">${esc(m ? m.message : '').split(' · ').map(l => `<div>${/: sent/.test(l) ? '✓' : wa ? '✗' : ''} ${l}</div>`).join('')}</div>
+             ${y.statement ? `<div class="small" style="margin-top:6px">📄 <a href="${esc(y.statement)}" target="_blank" rel="noopener">View the statement PDF that was sent</a></div>` : ''}`;
         done && done();
       } catch (e) { $('#oErr').textContent = e.message; $('#oOk').disabled = false; $('#oOk').textContent = 'Confirm & send'; }
     };
@@ -597,7 +599,7 @@ function remindModal(groups, pre, done) {
         $('#rGo').remove();
         $('#rOut').innerHTML = `<div class="banner ${okN === r.results.length ? 'ok' : okN ? 'warn' : 'bad'}" style="margin:8px 0">Sent to ${okN} of ${r.results.length} compan${r.results.length === 1 ? 'y' : 'ies'}.</div>
           <div class="tw" style="max-height:260px"><table class="small">${r.results.map(x => `<tr><td><b>${esc(x.company || x.code)}</b>${x.amount ? `<div class="muted">${inr(x.amount)}</div>` : ''}</td>
-            <td>${x.message ? `<span style="color:var(--bad)">${esc(x.message)}</span>` : [x.wa, x.email].filter(Boolean).map(m => `<div style="color:${m.ok ? 'var(--ok)' : 'var(--bad)'}">${m.ok ? '✓' : '✗'} ${esc(m.message)}</div>`).join('')}</td></tr>`).join('')}</table></div>`;
+            <td>${x.message ? `<span style="color:var(--bad)">${esc(x.message)}</span>` : [x.wa, x.email].filter(Boolean).map(m => `<div style="color:${m.ok ? 'var(--ok)' : 'var(--bad)'}">${m.ok ? '✓' : '✗'} ${esc(m.message)}</div>`).join('')}${x.statement ? `<a class="small" href="${esc(x.statement)}" target="_blank" rel="noopener">📄 Statement PDF</a>` : ''}</td></tr>`).join('')}</table></div>`;
         done && done();
       } catch (e) { $('#rErr').textContent = e.message; $('#rOk').disabled = false; $('#rOk').textContent = 'Confirm & send'; }
     };

@@ -1,5 +1,8 @@
 import { route, send, readBody, getSql, needUser, query, audit, clean, cleanMulti, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES } from './_lib.js';
 import { sapStatus, customer360, moreRows } from './_sap.js';
+import { arStatementPdf } from './_ar_pdf.js';
+import { loadConfig } from './_lib.js';
+import crypto from 'node:crypto';
 import { sendReminderWhatsApp, sendReminderEmail, appUrl } from './_notify.js';
 
 // Accounts receivable: the same receivables.csv the MIS portal reads (published by refresh_receivables.ps1 on the SAP box).
@@ -97,6 +100,7 @@ export default route(async (req, res) => {
       if (b.expect) arCache = null;   // confirmed from the prompt: read SAP figures fresh again
       const ar = await receivables();
       const logo = appUrl() + '/img/bsc-logo.png';
+      const cfg = await loadConfig();
       const known = new Set((await sql`SELECT card_code FROM crm_customers WHERE card_code = ANY(${codes}::text[])`).map(r => r.card_code));
       // per-customer numbers / emails chosen in the dialog; "extra" ones can be remembered for next time
       const targets = b.targets && typeof b.targets === 'object' ? b.targets : {};
@@ -123,21 +127,29 @@ export default route(async (req, res) => {
         const phones = Array.isArray(t.phones) ? uniqPhones(t.phones) : uniqPhones([...sapPhones(inv), ...(saved[code]?.phones || [])]);
         const emails = Array.isArray(t.emails) ? uniqEmails(t.emails) : uniqEmails([...sapEmails(inv), ...(saved[code]?.emails || [])]);
         const phone = phones.join(', '), email = emails.join(', ');
+        // statement of overdue bills: a snapshot + unguessable link (WhatsApp document header) and the same PDF for the email
+        const token = crypto.randomBytes(18).toString('base64url');
+        const snap = { ref: `ST-${code}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`, code, company: g.company, amount: g.amount,
+          notDue: inv.filter(r => r.days <= 0).reduce((a, r) => a + r.amount, 0), at: new Date().toISOString(),
+          bills: due.map(r => ({ bill_no: r.bill_no, bill_date: r.bill_date, due_date: r.due_date, days: r.days, amount: r.amount })) };
+        await sql`INSERT INTO crm_ar_statements (token, card_code, company, data, created_by) VALUES (${token}, ${code}, ${g.company}, ${JSON.stringify(snap)}::jsonb, ${me.email || me.key || null})`;
+        const pdfUrl = `${appUrl()}/s/${token}.pdf`;
+        const pdf = b.email === false ? null : await arStatementPdf(cfg, snap).catch(() => null);
         const waOne = async () => {
           if (!phones.length) return { ok: false, message: 'No mobile number' };
           const rs = [];
-          for (const p of phones) rs.push({ p, r: await sendReminderWhatsApp(p, g) });
+          for (const p of phones) rs.push({ p, r: await sendReminderWhatsApp(p, g, pdfUrl) });
           const okN = rs.filter(x => x.r.ok).length;
-          return { ok: okN > 0, sent: okN, total: rs.length, message: rs.map(x => `${x.p}: ${x.r.ok ? 'sent' : x.r.message}`).join(' · ') };
+          return { ok: okN > 0, sent: okN, total: rs.length, pdf: rs.some(x => x.r.pdf), message: rs.map(x => `${x.p}: ${x.r.ok ? (x.r.pdf ? 'sent with PDF statement' : 'sent without PDF (statement template not approved in WATI yet)') : x.r.message}`).join(' · ') };
         };
-        const [wa, em] = await Promise.all([b.whatsapp === false ? null : waOne(), b.email === false ? null : sendReminderEmail(email, g, logo)]);
+        const [wa, em] = await Promise.all([b.whatsapp === false ? null : waOne(), b.email === false ? null : sendReminderEmail(email, g, logo, pdf)]);
         await sql`INSERT INTO crm_ar_reminders (card_code, company, amount, overdue, bills, phone, email, wa_ok, email_ok, detail, sent_by)
           VALUES (${code}, ${g.company}, ${g.amount}, ${g.amount}, ${g.bills.length}, ${phone || null}, ${email || null}, ${wa ? wa.ok : null}, ${em ? em.ok : null},
                   ${JSON.stringify({ wa: wa?.message, email: em?.message })}::jsonb, ${me.email})`;
         if (known.has(code) && (wa?.ok || em?.ok)) await sql`INSERT INTO crm_activities (card_code, type, subject, notes, done, owner_email, created_by)
           VALUES (${code}, ${wa?.ok ? 'whatsapp' : 'email'}, ${'Payment reminder sent – ' + Math.round(g.amount).toLocaleString('en-IN')},
                   ${[wa?.message, em?.message].filter(Boolean).join('\n')}, true, ${me.email}, ${me.email})`;
-        return { code, company: g.company, amount: g.amount, ok: !!(wa?.ok || em?.ok), wa, email: em };
+        return { code, company: g.company, amount: g.amount, ok: !!(wa?.ok || em?.ok), wa, email: em, statement: pdfUrl };
       };
       const results = [];
       for (let i = 0; i < codes.length; i += 4) results.push(...await Promise.all(codes.slice(i, i + 4).map(c => one(c).catch(e => ({ code: c, ok: false, message: e.message })))));

@@ -10,7 +10,8 @@ import { loadConfig } from './_lib.js';
 
 // WhatsApp template names: Admin → WATI override > Vercel env var > default
 export const TEMPLATES = {
-  ar: ['WATI_AR_TEMPLATE', 'bsc_payment_reminder', 'Payment reminder (Receivables)', '{{company}} {{amount}} {{bills}}'],
+  ar: ['WATI_AR_TEMPLATE', 'bsc_payment_reminder', 'Payment reminder (Receivables) — text only, used until the PDF one is approved', '{{company}} {{amount}} {{bills}}'],
+  arpdf: ['WATI_AR_PDF_TEMPLATE', 'bsc_payment_statement', 'Payment reminder with PDF statement (Document header)', 'header {{statement}} · body {{company}} {{amount}} {{bills}}'],
   feedback: ['WATI_FEEDBACK_TEMPLATE', 'bsc_feedback_request', 'Feedback request', '{{company}} {{invoice}} {{link}}'],
   enq: ['WATI_ENQ_TEMPLATE', 'bsc_enquiry_assigned', 'Enquiry assigned / transferred (to staff)', '{{name}} {{ref}} {{company}} {{details}} {{by}}'],
   followup: ['WATI_FOLLOWUP_TEMPLATE', 'bsc_followup_reminder', 'Follow-up reminder (to staff)', '{{name}} {{customer}} {{task}} {{time}}'],
@@ -197,11 +198,19 @@ function mailer() {
 export function reminderText(g) {
   return `Dear ${g.company}, this is a gentle reminder from Bharat Steel (Chennai) Pvt. Ltd. An amount of ${inr(g.amount)} is overdue in your account with us against ${g.bills.length} bill(s) past the due date. Kindly arrange the payment at the earliest. Please ignore this message if already paid. For queries call 044 6791 7800.`;
 }
-export async function sendReminderWhatsApp(phone, g) {
-  return watiTemplate(phone, await tplName('ar'),
-    { company: g.company, amount: inr(g.amount), bills: g.bills.length }, 'crm_ar');
+// With a statement link: the PDF template first (document header {{statement}}); while that template is not
+// approved in WATI, fall back to the text-only reminder so customers still get it.
+export async function sendReminderWhatsApp(phone, g, pdfUrl) {
+  const body = { company: g.company, amount: inr(g.amount), bills: g.bills.length };
+  if (pdfUrl) {
+    const r = await watiTemplate(phone, await tplName('arpdf'), { statement: pdfUrl, ...body }, 'crm_ar');
+    if (r.ok || /not on WhatsApp|No valid mobile|not set up/.test(r.message || '')) return { ...r, pdf: r.ok };
+    const t = await watiTemplate(phone, await tplName('ar'), body, 'crm_ar');
+    return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} (without PDF — WATI said: ${String(r.message || '').replace(/^WhatsApp failed: /, '').slice(0, 90)})` : t.message };
+  }
+  return watiTemplate(phone, await tplName('ar'), body, 'crm_ar');
 }
-export async function sendReminderEmail(to, g, logoUrl) {
+export async function sendReminderEmail(to, g, logoUrl, pdf) {
   if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   if (!list.length) return { ok: false, message: 'No valid email address' };
@@ -230,8 +239,9 @@ export async function sendReminderEmail(to, g, logoUrl) {
     const from = env('SMTP_FROM', 'info@bharatsteels.in');
     const cc = env('AR_REMINDER_CC');
     await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: env('AR_REMINDER_REPLY_TO', from), to: list, ...(cc ? { cc } : {}),
-      subject: `Payment reminder – ${inr(g.amount)} overdue | ${g.company}`, text, html });
-    return { ok: true, message: 'Email sent to ' + list.join(', ') };
+      subject: `Payment reminder – ${inr(g.amount)} overdue | ${g.company}`, text, html,
+      attachments: pdf ? [{ filename: `Statement of overdue bills - ${String(g.company).replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf`, content: pdf, contentType: 'application/pdf' }] : [] });
+    return { ok: true, message: 'Email sent to ' + list.join(', ') + (pdf ? ' (statement PDF attached)' : '') };
   } catch (e) {
     _tx = null;
     const hint = /535|auth/i.test(e.message) ? ' (check SMTP_USER / SMTP_PASS)' : '';

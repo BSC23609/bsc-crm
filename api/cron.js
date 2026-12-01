@@ -8,6 +8,7 @@ import { runMailSync } from './_mail.js';
 import { runReminders } from './_reminders.js';
 import { quotePdfFor } from './_quotes.js';
 import { waitUntil } from '@vercel/functions';
+import { arStatementPdf } from './_ar_pdf.js';
 
 export default route(async (req, res) => {
   // Customer's quotation link: /q/<token> (rewritten to /api/cron?doc=quote&t=…) shows the PDF; the token is unguessable
@@ -22,6 +23,17 @@ export default route(async (req, res) => {
     res.statusCode = 200; res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Disposition', `inline; filename="${r.q.ref}.pdf"`);
     return res.end(r.pdf);
+  }
+  // Statement of overdue bills sent with a payment reminder: /s/<token>.pdf (rewritten to /api/cron?doc=ars&t=…)
+  if (query(req).get('doc') === 'ars') {
+    const t = String(query(req).get('t') || '').replace(/\.pdf$/i, '');
+    const [st] = /^[A-Za-z0-9_-]{16,40}$/.test(t) ? await getSql()`SELECT data FROM crm_ar_statements WHERE token = ${t}` : [];
+    if (!st) { res.statusCode = 404; res.setHeader('Content-Type', 'text/plain; charset=utf-8'); return res.end('Statement not found'); }
+    await getSql()`UPDATE crm_ar_statements SET views = views + 1 WHERE token = ${t}`.catch(() => null);
+    const pdf = await arStatementPdf(await loadConfig(), st.data);
+    res.statusCode = 200; res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('Content-Disposition', `inline; filename="Statement of overdue bills - ${String(st.data.company || '').replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf"`);
+    return res.end(pdf);
   }
   // Inbound lead webhooks: /hook/wati?t=<token>  (rewritten to /api/cron?hook=wati). Token is in Admin → WATI.
   const hook = query(req).get('hook');
