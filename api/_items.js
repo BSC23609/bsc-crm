@@ -16,11 +16,15 @@ export async function loadItems(force = false) {
 // Words that mean the same thing in steel enquiries
 const SYN = { plates: 'plate', sheets: 'sheet', coils: 'coil', beams: 'beam', channels: 'channel', angles: 'angle', bars: 'bar', rods: 'rod', flats: 'flat',
   pipes: 'pipe', tubes: 'tube', chequered: 'chequer', checkered: 'chequer', chq: 'chequer', hot: 'hr', cold: 'cr', galvanised: 'gi', galvanized: 'gi',
-  mild: 'ms', rebar: 'tmt', saria: 'tmt', sariya: 'tmt', ismb: 'ismb', npb: 'npb', wpb: 'wpb', thk: '', thick: '', mm: '', mtr: '', meter: '', metre: '',
+  mild: 'ms', rebar: 'tmt', saria: 'tmt', sariya: 'tmt', npb: 'npb', wpb: 'wpb', thk: '',
+  // section names written many ways in enquiries vs. the SAP item names (ISMB 200 = MB 200 = RS joist / beam 200)
+  ismb: 'beam', mb: 'beam', rsj: 'beam', joist: 'beam', joists: 'beam', isjb: 'beam', islb: 'beam', ismc: 'channel', mc: 'channel', isjc: 'channel', islc: 'channel',
+  isa: 'angle', ang: 'angle', chnl: 'channel', ch: 'channel', plt: 'plate', pl: 'plate', shts: 'sheet', sht: 'sheet', sail: '', jsw: '', rinl: '', vsp: '', thick: '', mm: '', mtr: '', meter: '', metre: '',
   size: '', grade: '', of: '', and: '', the: '', for: '', with: '', is: '', nos: '', no: '', qty: '', mt: '', ton: '', tons: '', kg: '' };
 // "10mm" -> 10 ; "2.00" -> 2 ; "2500x6300" -> 2500 6300 ; "Fe550D" -> fe550d + 550 ; "E 350" -> e350
 export function tokens(text) {
   let t = ' ' + String(text || '').toLowerCase() + ' ';
+  t = t.replace(/\b([a-z]{2,5})(\d{2,4})\b/g, (m, a, b) => ['fe', 'is'].includes(a) ? m : `${a} ${b}`);   // "ismb200" -> "ismb 200"
   t = t.replace(/(\d)\s*[x×*]\s*(\d)/g, '$1 $2').replace(/(\d)\s*(mm|mtr|m|kg|mt)\b/g, '$1')
        .replace(/\b(e|fe|is)\s+(\d{3,4})/g, '$1$2').replace(/[^a-z0-9.]+/g, ' ');
   const out = new Set();
@@ -63,13 +67,20 @@ export async function matchItems(text, n = 3) {
   return items.map(it => [it, score(q, it)]).filter(x => x[1] > 1.5).sort((a, b) => b[1] - a[1]).slice(0, n).map(([it, sc]) => pub(it, sc));
 }
 
-// Typeahead: every word typed must appear in the code or name
+// Typeahead: items containing every word typed come first (most sold first); then the closest matches by
+// size, grade and product (so "ISMB 200" also finds "MS BEAM 200X100MM" / "RS JOIST 200X100")
 export async function searchItems(qs, n = 20) {
   const items = await loadItems();
   const words = String(qs || '').toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  const hit = items.filter(it => { const h = `${it.item_code} ${it.name} ${it.frgn_name || ''}`.toLowerCase(); return words.every(w => h.includes(w)); });
-  return hit.sort((a, b) => (b.qty365 || 0) - (a.qty365 || 0)).slice(0, n).map(it => pub(it));
+  const hit = items.filter(it => { const h = `${it.item_code} ${it.name} ${it.frgn_name || ''}`.toLowerCase(); return words.every(w => h.includes(w)); })
+    .sort((a, b) => (b.qty365 || 0) - (a.qty365 || 0)).slice(0, n);
+  if (hit.length < n) {
+    const q = tokens(qs), have = new Set(hit.map(it => it.item_code));
+    if (q.size) items.filter(it => !have.has(it.item_code)).map(it => [it, score(q, it)]).filter(x => x[1] > 1.2)
+      .sort((a, b) => b[1] - a[1]).slice(0, n - hit.length).forEach(([it]) => hit.push(it));
+  }
+  return hit.map(it => pub(it));
 }
 
 export async function itemByCode(code) {
