@@ -1143,7 +1143,7 @@ async function viewEnquiries() {
       <select id="es">${opts([['open', 'Open (received / quote shared)'], ['all', 'All stages'], ...d.statuses.map(x => [x, ENQ_L[x]])], EF.status, null)}</select>
       <select id="eo">${opts([[S.me.key, 'My enquiries'], ...S.meta.staff.filter(x => x.email !== S.me.key).map(x => [x.email, x.name || x.email])], EF.owner, 'All owners')}</select>
       <select id="esr">${opts(d.sources, EF.source, 'All sources')}</select>
-      <span class="sp"></span>${canEdit() ? '<button class="btn" id="eNew">+ New enquiry</button>' : ''}<button class="btn sec" id="eX">Export Excel</button></div>
+      <span class="sp"></span>${isAdmin() ? '<button class="btn sec" id="eImp" title="Record past enquiries from mail, website, Google Ads and WhatsApp">⤓ Import past enquiries</button>' : ''}${canEdit() ? '<button class="btn" id="eNew">+ New enquiry</button>' : ''}<button class="btn sec" id="eX">Export Excel</button></div>
     <div class="tw" id="eT"></div>`;
   let shown = [];
   const draw = () => {
@@ -1169,6 +1169,17 @@ async function viewEnquiries() {
   $('#eo').onchange = e => { EF.owner = e.target.value; draw(); };
   $('#esr').onchange = e => { EF.source = e.target.value; draw(); };
   if ($('#eNew')) $('#eNew').onclick = () => enquiryModal(null, d);
+  if ($('#eImp')) $('#eImp').onclick = async () => {
+    const days = prompt('Record enquiries that came in by mail, website, Google Ads and WhatsApp in the last how many days?\n(Ones already on this screen are not repeated.)', '30');
+    if (!days) return;
+    const btn = $('#eImp'); btn.disabled = true; btn.textContent = 'Importing…';
+    try {
+      let tot = { added: 0, updated: 0 }, r;
+      do { r = await api('/api/crm', { action: 'enq_import', days: Number(days) }); tot.added += r.added; tot.updated += r.updated; } while (r.more);
+      toast(`${tot.added} enquiries added${tot.updated ? `, ${tot.updated} added to open ones` : ''}`, 6000);
+      viewEnquiries();
+    } catch (e) { toast(e.message, 6000); btn.disabled = false; btn.textContent = '⤓ Import past enquiries'; }
+  };
   $('#eX').onclick = () => downloadXlsx(`BSC-enquiries-${today()}.xlsx`, 'Enquiries', [
     { h: 'Ref', k: 'ref', w: 13 }, { h: 'Date', k: 'enq_date', fmt: 'date', w: 12 }, { h: 'Company', k: 'company', w: 32 }, { h: 'Contact', k: 'contact', w: 18 },
     { h: 'Mobile', k: 'phone', w: 13 }, { h: 'Email', k: 'email', w: 24 }, { h: 'City', k: 'city', w: 13 }, { h: 'GSTIN', k: 'gstin', w: 17 },
@@ -1533,9 +1544,9 @@ async function enquiryModal(id, d, pre = {}) {
     ${id ? `<p class="small muted" style="margin-top:-8px">Received ${fdate(e.enq_date)} · created by ${esc(staffName(e.created_by))} ${fdt(e.created_at)}</p>` : ''}
     <h3>Customer</h3>
     <div class="fg"><div class="f"><label>Company *</label><input id="eC" value="${esc(e.company || '')}"></div>
-      <div class="f"><label>Contact person *</label><input id="eP" value="${esc(e.contact || '')}"></div>
+      <div class="f"><label>Contact person</label><input id="eP" value="${esc(e.contact || '')}"></div>
       <div class="f"><label>Designation</label><input id="eDs" value="${esc(e.designation || '')}"></div>
-      <div class="f"><label>Mobile *</label><input id="eM" inputmode="tel" value="${esc(e.phone || '')}"></div>
+      <div class="f"><label>Mobile <span class="muted small">(or email)</span></label><input id="eM" inputmode="tel" value="${esc(e.phone || '')}"></div>
       <div class="f"><label>Email</label><input id="eE" type="email" value="${esc(e.email || '')}"></div>
       <div class="f"><label>GSTIN</label><input id="eG" value="${esc(e.gstin || '')}" maxlength="15" style="text-transform:uppercase"></div>
       <div class="f" style="grid-column:1/-1"><label>Address</label><input id="eA" value="${esc(e.address || '')}"></div>

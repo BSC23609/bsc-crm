@@ -7,6 +7,7 @@ import { emailReady, whatsappReady, appUrl, sendKycWhatsApp, sendKycEmail, sendR
 import { runMailSync, mailStatus, sapCheck } from './_mail.js';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
+import { autoEnquiry, toItems, enqSource } from './_autoenq.js';
 import { searchItems, matchItems, itemByCode, priceOf } from './_items.js';
 import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote } from './_quotes.js';
 
@@ -561,8 +562,9 @@ export default route(async (req, res) => {
   if (b.action === 'enq_save') {
     const company = clean(b.company, 200), contact = clean(b.contact, 120), phone = phoneDigits(b.phone);
     if (!company) return send(res, 400, { error: 'Enter the company name' });
-    if (!contact) return send(res, 400, { error: 'Enter the contact person' });
-    if (phone.replace(/^(91|0)(?=\d{10}$)/, '').length < 10) return send(res, 400, { error: 'Enter a valid mobile number' });
+    // enquiries opened by themselves from a mail may have only an email; one way to reach the customer is enough
+    if (phone && phone.replace(/^(91|0)(?=\d{10}$)/, '').length < 10) return send(res, 400, { error: 'Enter a valid mobile number' });
+    if (!phone && !/@/.test(String(b.email || ''))) return send(res, 400, { error: 'Enter a mobile number or an email' });
     const gstin = clean(b.gstin, 15).toUpperCase() || null;
     if (gstin) { const e = gstinProblem(gstin); if (e) return send(res, 400, { error: e }); }
     let status = ENQ_PICK.includes(b.status) ? b.status : 'received';
@@ -653,6 +655,34 @@ export default route(async (req, res) => {
     }
     await audit(me.email, 'enq_save', { id, ref, status, owner });
     return send(res, 200, { ok: true, id, ref, sap: chk, notified: notes });
+  }
+  if (b.action === 'enq_import') {   // one-off: record past mail / website / Google Ads / WhatsApp enquiries that came before auto-recording
+    if (!isAdmin(me)) throw fail(403, 'Admins only');
+    const days = Math.min(365, Math.max(1, Number(b.days) || 30)), t0 = Date.now(), cfg = await loadConfig();
+    const out = { leads: 0, mails: 0, added: 0, updated: 0, more: false };
+    const leads = await sql`SELECT l.* FROM crm_leads l WHERE l.channel IN ('whatsapp', 'web', 'gads') AND l.created_at > now() - make_interval(days => ${days})
+      AND NOT EXISTS (SELECT 1 FROM crm_enquiries e WHERE e.lead_id = l.id) ORDER BY l.created_at LIMIT 400`;
+    for (const l of leads) {
+      if (Date.now() - t0 > 90000) { out.more = true; break; }
+      const r = await autoEnquiry(sql, cfg, { lead_id: l.id, owner: l.owner_email, category: l.category, source: enqSource(l.source, l.channel), source_detail: l.source_detail,
+        company: l.company, contact: l.contact, phone: l.phone, email: l.email, city: l.city, remarks: l.notes, at: l.created_at, by: 'import',
+        items: toItems(l.product ? [{ item: l.product }] : [], (cfg.wati.categories.find(c => c.key === l.category)?.label || '') ? cfg.wati.categories.find(c => c.key === l.category).label + ' enquiry' : 'Requirement to be confirmed') }).catch(() => null);
+      out.leads++; if (r) r.created ? out.added++ : out.updated++;
+    }
+    const mails = out.more ? [] : await sql`SELECT DISTINCT ON (m.party_id) m.party_id, m.received_at, m.subject, m.extracted, p.* FROM crm_mail m JOIN crm_mail_party p ON p.id = m.party_id
+      WHERE m.category = 'customer_enquiry' AND m.received_at > now() - make_interval(days => ${days}) AND p.enquiry_id IS NULL AND p.sap_status <> 'ignored'
+      ORDER BY m.party_id, m.received_at DESC LIMIT 600`;
+    for (const m of mails) {
+      if (Date.now() - t0 > 90000) { out.more = true; break; }
+      const x = m.extracted || {};
+      const r = await autoEnquiry(sql, cfg, { party_id: m.party_id, source: enqSource(m.via_portal || 'mail'), source_detail: clean(`Mail: ${m.subject || ''}`, 160),
+        company: m.company, contact: m.contact, designation: m.designation, phone: m.mobile || m.phone, email: m.email, gstin: m.gstin, address: m.address, city: m.city,
+        state: m.state, pincode: m.pincode, card_code: m.card_code, items: toItems(x.products || m.products), at: m.received_at, by: 'import',
+        remarks: [x.summary || m.last_summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n') }).catch(() => null);
+      out.mails++; if (r) r.created ? out.added++ : out.updated++;
+    }
+    await audit(me.email, 'enq_import', { days, ...out });
+    return send(res, 200, out);
   }
   if (b.action === 'enq_delete') {
     if (!isAdmin(me)) throw fail(403, 'Admins only');

@@ -1,0 +1,115 @@
+// Every enquiry that comes in by itself — mail to info@, website form, Google Ads lead form, WhatsApp — is recorded on the
+// Enquiries screen as "Received", with the customer, the requirement lines, the source and an owner.
+// One open enquiry per customer contact: a second mail / form while the first is still Received or Quote shared adds to it
+// instead of opening a duplicate.
+import { clean, cleanMulti, phoneDigits, audit } from './_lib.js';
+import { sapCheck } from './_mail.js';
+import { keywordSort, pickOwner } from './_leads.js';
+import { sendEnquiryAssigned } from './_notify.js';
+
+const UNITS = ['MT', 'Kg', 'Nos', 'Sheets', 'Coils', 'Mtr'];
+const d10 = col => `right(regexp_replace(coalesce(${col}, ''), '\\D', '', 'g'), 10)`;
+
+// lead / form source text -> the Enquiries source list
+export function enqSource(src = '', channel = '') {
+  const s = `${src} ${channel}`.toLowerCase();
+  if (/indiamart/.test(s)) return 'IndiaMART';
+  if (/google ads|gads/.test(s)) return /whatsapp/.test(s) ? 'WhatsApp' : 'Google Ads';
+  if (/whatsapp|wati/.test(s)) return 'WhatsApp';
+  if (/paid|campaign|cpc|ads/.test(s)) return 'Website – paid campaign';
+  if (/web|site|organic|form/.test(s)) return 'Website – organic';
+  if (/mail/.test(s)) return 'Email';
+  return 'Other';
+}
+
+// products as read from a mail / form -> enquiry item lines
+export function toItems(products = [], fallback = '') {
+  const items = (products || []).slice(0, 30).map(p => {
+    let qty = Number(String(p.qty ?? '').replace(/[^\d.]/g, '')) || 0;
+    const u = String(p.unit || '').toLowerCase();
+    const unit = /^(mt|ton|tons|tonne|tonnes|t)$/.test(u) ? 'MT' : /^kgs?$/.test(u) ? 'Kg' : /^(nos?|pcs?|pieces?|numbers?|plates?)$/.test(u) ? 'Nos'
+      : /^sheets?$/.test(u) ? 'Sheets' : /^coils?$/.test(u) ? 'Coils' : /^(m|mtr|mtrs|meters?|metres?)$/.test(u) ? 'Mtr' : 'MT';
+    if (!u && !qty) qty = 0;
+    return { product: clean(p.item || p.product, 120), grade: clean(p.grade, 40), size: clean(p.size, 80), qty, unit: UNITS.includes(unit) ? unit : 'MT' };
+  }).filter(i => i.product);
+  if (!items.length && fallback) items.push({ product: clean(fallback, 120), grade: '', size: '', qty: 0, unit: 'MT' });
+  return items;
+}
+const totalMt = items => items.reduce((a, x) => a + (x.unit === 'MT' ? x.qty : x.unit === 'Kg' ? x.qty / 1000 : 0), 0);
+
+async function nextRef(sql, attempt) {
+  const yy = String(new Date(Date.now() + 330 * 6e4).getUTCFullYear()).slice(2);
+  const [{ n }] = await sql`SELECT COALESCE(MAX(substring(ref from 8)::int), 0) + 1 + ${attempt} AS n FROM crm_enquiries WHERE ref LIKE ${'ENQ-' + yy + '-%'}`;
+  return `ENQ-${yy}-${String(n).padStart(4, '0')}`;
+}
+
+/**
+ * x: { source, source_detail, company, contact, designation, phone, email, gstin, address, city, state, pincode, card_code,
+ *      items, remarks, owner, lead_id, party_id, at, by, category, notify }
+ * returns { id, ref, created } or null when there is nothing to record
+ */
+export async function autoEnquiry(sql, cfg, x) {
+  const phone = phoneDigits(x.phone || '') || null, email = clean(x.email, 160).toLowerCase() || null;
+  const company = clean(x.company || x.contact || email || phone || '', 200);
+  if (!company) return null;
+  const items = x.items && x.items.length ? x.items : [{ product: 'Requirement to be confirmed', grade: '', size: '', qty: 0, unit: 'MT' }];
+  const remarks = cleanMulti(x.remarks, 3000) || null;
+  const stamp = x.at ? new Date(x.at) : new Date();
+  const stampTxt = new Date(stamp.getTime() + 5.5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
+
+  // already an open enquiry for this customer contact? add to it
+  let open = null;
+  if (x.party_id) [open] = await sql`SELECT e.id, e.ref, e.items, e.remarks FROM crm_mail_party p JOIN crm_enquiries e ON e.id = p.enquiry_id
+      WHERE p.id = ${x.party_id} AND e.status IN ('received', 'quoted')`;
+  if (!open && x.lead_id) [open] = await sql`SELECT id, ref, items, remarks FROM crm_enquiries WHERE lead_id = ${x.lead_id} AND status IN ('received', 'quoted') ORDER BY id DESC LIMIT 1`;
+  if (!open && (phone || email)) {
+    const p10 = (phone || '').replace(/\D/g, '').slice(-10);
+    [open] = await sql.query(`SELECT id, ref, items, remarks FROM crm_enquiries WHERE status IN ('received', 'quoted') AND created_at > now() - interval '30 days'
+      AND (($1 <> '' AND ${d10('phone')} = $1) OR ($2 <> '' AND lower(email) = $2)) ORDER BY id DESC LIMIT 1`, [p10, email || '']);
+  }
+  if (open) {
+    const seen = new Set((open.items || []).map(i => `${i.product}|${i.size}`.toLowerCase()));
+    const add = (x.items || []).filter(i => !/to be confirmed/i.test(i.product) && !seen.has(`${i.product}|${i.size}`.toLowerCase()));
+    const merged = [...(open.items || []).filter(i => !(add.length && /to be confirmed/i.test(i.product))), ...add].slice(0, 40);
+    const note = remarks ? `${open.remarks ? open.remarks + '\n\n' : ''}[${stampTxt} · ${x.source}] ${remarks}`.slice(-3800) : open.remarks;
+    await sql`UPDATE crm_enquiries SET items = ${JSON.stringify(merged)}::jsonb, total_qty = ${totalMt(merged) || null}, remarks = ${note},
+        phone = COALESCE(phone, ${phone}), email = COALESCE(email, ${email}), lead_id = COALESCE(lead_id, ${x.lead_id || null}), updated_at = now() WHERE id = ${open.id}`;
+    if (x.party_id) await sql`UPDATE crm_mail_party SET enquiry_id = ${open.id} WHERE id = ${x.party_id}`;
+    return { id: open.id, ref: open.ref, created: false };
+  }
+
+  // owner: given (lead owner) -> by BSC category of the requirement (Admin → WATI categories, round robin) -> general owners
+  let owner = x.owner || null;
+  if (!owner) {
+    const k = keywordSort([x.category ? '' : items.map(i => [i.product, i.grade, i.size].join(' ')).join(' '), remarks || ''].join(' '), cfg);
+    owner = await pickOwner(sql, cfg, x.category || (k.found && k.company === 'bsc' ? k.category : null));
+  }
+  const chk = await sapCheck(sql, { company, phone, email, gstin: x.gstin, city: x.city });
+  const card = x.card_code || (chk.status === 'existing' ? chk.code : null);
+  const enqDate = new Date(stamp.getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  let id = null, ref = null;
+  for (let attempt = 0; attempt < 4 && !id; attempt++) {
+    ref = await nextRef(sql, attempt);
+    try {
+      [{ id }] = await sql`INSERT INTO crm_enquiries (ref, enq_date, company, contact, designation, phone, email, gstin, address, city, state, pincode, source, source_detail,
+          items, total_qty, remarks, status, owner_email, card_code, sap_status, match_basis, suggest_code, lead_id, created_by, stage_log)
+        VALUES (${ref}, ${enqDate}, ${company}, ${clean(x.contact, 120) || null}, ${clean(x.designation, 100) || null}, ${phone}, ${email}, ${clean(x.gstin, 15).toUpperCase() || null},
+          ${clean(x.address, 400) || null}, ${clean(x.city, 80) || null}, ${clean(x.state, 60) || null}, ${(String(x.pincode || '').match(/[1-9][0-9]{5}/) || [null])[0]},
+          ${x.source}, ${clean(x.source_detail, 160) || null}, ${JSON.stringify(items)}::jsonb, ${totalMt(items) || null}, ${remarks}, 'received', ${owner},
+          ${card}, ${card ? 'existing' : chk.status}, ${chk.basis || null}, ${chk.code || chk.suggest || null}, ${x.lead_id || null}, ${x.by || 'auto'},
+          ${JSON.stringify([{ status: 'received', at: stamp.toISOString(), by: x.by || 'auto' }])}::jsonb) RETURNING id`;
+    } catch (e) { if (!/duplicate key/.test(e.message)) throw e; }
+  }
+  if (!id) return null;
+  if (x.party_id) await sql`UPDATE crm_mail_party SET enquiry_id = ${id} WHERE id = ${x.party_id}`;
+  await audit(x.by || 'auto', 'enq_auto', { id, ref, source: x.source });
+  // tell the owner (mail enquiries; form / WhatsApp leads already told the owner about the lead)
+  if (x.notify && owner && cfg.wati.notifyOwner) {
+    const [u] = await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`;
+    if (u?.mobile) {
+      const details = items.slice(0, 3).map(i => [i.product, i.grade, i.size, i.qty ? i.qty + ' ' + i.unit : ''].filter(Boolean).join(' ')).join('; ') + (items.length > 3 ? ` +${items.length - 3} more` : '');
+      await sendEnquiryAssigned(u.mobile, { name: (u.name || '').split(' ')[0], ref, company, details, by: x.source }).catch(() => null);
+    }
+  }
+  return { id, ref, created: true, owner };
+}

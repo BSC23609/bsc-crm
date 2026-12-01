@@ -14,6 +14,7 @@ import { getSql, clean, cleanMulti, loadConfig, audit, phoneDigits, emailOk } fr
 import { sapCheck } from './_mail.js';
 import { sendLeadAssigned } from './_notify.js';
 import { claudeMessages } from './_ai.js';
+import { autoEnquiry, toItems, enqSource } from './_autoenq.js';
 
 const env = (...ks) => { for (const k of ks) { const v = String(process.env[k] ?? '').trim().replace(/^['"]|['"]$/g, ''); if (v) return v; } return ''; };
 const istToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -103,7 +104,7 @@ export async function sortContact(c, cfg) {
 }
 
 /* ---------------- owners and lead creation ---------------- */
-async function pickOwner(sql, cfg, category) {
+export async function pickOwner(sql, cfg, category) {
   if (!cfg.wati.autoAssign) return null;
   const cat = cfg.wati.categories.find(c => c.key === category);
   let list = (cat?.owners || []).filter(Boolean);
@@ -157,6 +158,12 @@ export async function createInboundLead(sql, cfg, x) {
         ${sent ? new Date().toISOString() : null}, ${sent ? 'Told about the new lead on WhatsApp' : null})`;
   }
   if (owner) { const [on] = await sql`SELECT name FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`; out.ownerName = on?.name || owner; }
+  // every new lead is also an enquiry on the Enquiries screen
+  try {
+    out.enquiry = await autoEnquiry(sql, cfg, { lead_id: id, owner, category: x.category, source: enqSource(x.source, x.channel), source_detail: x.source_detail,
+      company, contact: x.name, phone: x.phone, email: x.email, city: x.city, remarks: x.text, by: x.channel.toUpperCase(),
+      items: toItems(x.product ? [{ item: x.product }] : [], product ? product + ' enquiry' : '') });
+  } catch { /* the lead is saved; the enquiry can be added by hand */ }
   return out;
 }
 
@@ -278,6 +285,9 @@ export function webSource(a = {}) {
 }
 
 // x: { channel: 'web'|'gads', ext, ip, name, company, phone, email, city, product, message, extra, source, detail, test }
+const formEnquiry = (sql, cfg, x, o) => autoEnquiry(sql, cfg, { source: enqSource(x.source, x.channel), source_detail: clean(x.detail, 160), company: o.company || x.name,
+  contact: x.name, phone: o.phone, email: o.email, city: x.city, remarks: o.text, owner: o.owner, lead_id: o.lead_id, card_code: o.card_code, by: x.channel.toUpperCase(),
+  items: toItems(x.product ? [{ item: x.product }] : [], 'Requirement to be confirmed') }).catch(() => null);
 async function captureForm(x) {
   const sql = getSql();
   const phone = (() => { const d = phoneDigits(x.phone); return /^[6-9]\d{9}$/.test(d) ? d : d.length >= 8 ? '+' + d : ''; })();
@@ -302,7 +312,8 @@ async function captureForm(x) {
     await sql`UPDATE crm_leads SET last_inbound_at = now() WHERE id = ${lead.id}`;
     await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, follow_up_at, done, owner_email, created_by)
       VALUES (${lead.id}, 'call', ${label + ' filled again — call back'}, ${text || null}, ${istToday()}, false, ${lead.owner_email}, ${x.channel.toUpperCase()})`;
-    return done(`existing lead #${lead.id} (${lead.company}): call-back follow-up added for its owner`, lead.id);
+    const e = await formEnquiry(sql, cfg, x, { phone, email, text, lead_id: lead.id, owner: lead.owner_email, company: x.company || lead.company });
+    return done(`existing lead #${lead.id} (${lead.company}): call-back follow-up added for its owner${e ? `; enquiry ${e.ref}${e.created ? ' opened' : ' updated'}` : ''}`, lead.id);
   }
   // existing SAP customer -> follow-up for the customer's salesperson (not a new lead)
   const chk = await sapCheck(sql, { company: x.company || '', phone, email, city: x.city });
@@ -314,12 +325,13 @@ async function captureForm(x) {
     await sql`INSERT INTO crm_activities (card_code, type, subject, notes, follow_up_at, done, owner_email, created_by)
       VALUES (${chk.code}, 'call', ${label + ' from existing customer — call back'}, ${[x.name && 'From: ' + x.name, text].filter(Boolean).join('\n') || null}, ${istToday()}, false, ${owner}, ${x.channel.toUpperCase()})`;
     const [on] = !u && owner ? await sql`SELECT name FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}` : [];
-    return done(`existing SAP customer ${chk.code} (${chk.name || ''}) — call-back follow-up for ${u?.name || on?.name || 'nobody (no owner set)'}`);
+    const e = await formEnquiry(sql, cfg, x, { phone, email, text, owner, card_code: chk.code, company: chk.name || x.company });
+    return done(`existing SAP customer ${chk.code} (${chk.name || ''}) — call-back follow-up for ${u?.name || on?.name || 'nobody (no owner set)'}${e ? `; enquiry ${e.ref}${e.created ? ' opened' : ' updated'}` : ''}`);
   }
   const k = keywordSort([x.product, x.message].join(' '), cfg);
   const category = k.found && k.company === 'bsc' ? k.category : null;
   const r = await createInboundLead(sql, cfg, { channel: x.channel, name: x.name, company: x.company, phone, email, city: x.city, text, textLabel: label,
-    source: x.source, source_detail: clean(x.detail, 300) || null, category });
+    source: x.source, source_detail: clean(x.detail, 300) || null, category, product: clean(x.product, 120) });
   if (r.duplicate) return done('duplicate lead');
   await audit(x.channel.toUpperCase(), 'lead_captured', { id: r.id, source: x.source });
   const cat = category ? ' – ' + catLabel(cfg, category) : '';

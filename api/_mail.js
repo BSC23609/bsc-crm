@@ -2,8 +2,9 @@
 //   Microsoft Graph (app-only, Mail.Read)  ->  quick local filter  ->  Claude reads body + signature (+ PDF/image attachments)
 //   ->  checked against the SAP customers already in the CRM  ->  one "customer data sheet" per company (crm_mail_party).
 // Runs from /api/cron?job=mail (GitHub Actions every 15 min) or the "Check mail now" button.
-import { getSql, gstinProblem, phoneDigits, clean } from './_lib.js';
+import { getSql, gstinProblem, phoneDigits, clean, loadConfig } from './_lib.js';
 import { claudeMessages } from './_ai.js';
+import { autoEnquiry, toItems, enqSource } from './_autoenq.js';
 
 const env = (...names) => { for (const n of names) if (process.env[n]) return process.env[n].trim(); return ''; };
 const G = () => ({
@@ -295,6 +296,16 @@ async function handle(sql, M, m, stats) {
   const sh = sheetFrom(x, from, fromName);
   const { id: party, card } = await upsertParty(sql, M, sh, { received_at: base.at }, x);
   stats.customers++;
+  // an enquiry mail goes straight onto the Enquiries screen (added to the customer's open enquiry if there is one)
+  if (category === 'customer_enquiry') {
+    try {
+      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, source: enqSource(sh.via_portal || 'mail'), source_detail: clean(`Mail: ${base.subject || ''}`, 160),
+        company: sh.company, contact: sh.contact, designation: sh.designation, phone: sh.mobile || sh.phone, email: sh.email, gstin: sh.gstin, address: sh.address, city: sh.city,
+        state: sh.state, pincode: sh.pincode, card_code: card, items: toItems(sh.products), remarks: [x.summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n'),
+        at: base.at, by: 'MAIL', notify: Date.now() - new Date(base.at).getTime() < 2 * 864e5 });
+      if (e?.created) stats.enquiries = (stats.enquiries || 0) + 1;
+    } catch (err) { stats.enqErrors = (stats.enqErrors || 0) + 1; }
+  }
   return save('done', null, { category, customer: true, x: { ...x, documents_seen: x.documents_seen || [] }, party, card, tokens, atts: attList });
 }
 
