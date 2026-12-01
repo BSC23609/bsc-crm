@@ -13,6 +13,7 @@
 import { getSql, clean, cleanMulti, loadConfig, audit, phoneDigits, emailOk } from './_lib.js';
 import { sapCheck } from './_mail.js';
 import { sendLeadAssigned } from './_notify.js';
+import { claudeMessages } from './_ai.js';
 
 const env = (...ks) => { for (const k of ks) { const v = String(process.env[k] ?? '').trim().replace(/^['"]|['"]$/g, ''); if (v) return v; } return ''; };
 const istToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -75,13 +76,8 @@ Messages may be in English, Tamil, Hindi or Tanglish. Decide from what the perso
     confidence: { type: 'number', description: '0 to 1' },
     product: { type: 'string', description: 'what they asked for, a few words, empty if nothing' } }, required: ['company', 'category', 'confidence'] } };
   try {
-    const r = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST', signal: AbortSignal.timeout(20000),
-      headers: { 'x-api-key': env('ANTHROPIC_API_KEY', 'CLAUDE_API_KEY'), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: env('MAIL_AI_MODEL') || 'claude-haiku-5-5', max_tokens: 300, system, tools: [tool], tool_choice: { type: 'tool', name: 'sort_chat' },
-        messages: [{ role: 'user', content: `Chat so far (customer's messages, oldest first):\n${conv.slice(-2500)}` }] })
-    });
-    const d = await r.json().catch(() => ({}));
+    const { r, d } = await claudeMessages(env('ANTHROPIC_API_KEY', 'CLAUDE_API_KEY'), { model: env('MAIL_AI_MODEL') || 'claude-haiku-5-5', max_tokens: 300, system, tools: [tool], tool_choice: { type: 'tool', name: 'sort_chat' },
+        messages: [{ role: 'user', content: `Chat so far (customer's messages, oldest first):\n${conv.slice(-2500)}` }] }, 20000);
     if (!r.ok) return { error: `Claude ${r.status}` };
     return (d.content || []).find(c => c.type === 'tool_use')?.input || null;
   } catch (e) { return { error: e.message }; }

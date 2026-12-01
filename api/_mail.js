@@ -3,6 +3,7 @@
 //   ->  checked against the SAP customers already in the CRM  ->  one "customer data sheet" per company (crm_mail_party).
 // Runs from /api/cron?job=mail (GitHub Actions every 15 min) or the "Check mail now" button.
 import { getSql, gstinProblem, phoneDigits, clean } from './_lib.js';
+import { claudeMessages } from './_ai.js';
 
 const env = (...names) => { for (const n of names) if (process.env[n]) return process.env[n].trim(); return ''; };
 const G = () => ({
@@ -115,12 +116,7 @@ Rules:
 
 async function claude(content) {
   for (let attempt = 0; ; attempt++) {
-    const r = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST', signal: AbortSignal.timeout(90000),
-      headers: { 'x-api-key': AI_KEY(), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: AI_MODEL(), max_tokens: 2000, system: SYSTEM, tools: [TOOL], tool_choice: { type: 'tool', name: 'save_mail' }, messages: [{ role: 'user', content }] })
-    });
-    const d = await r.json().catch(() => ({}));
+    const { r, d } = await claudeMessages(AI_KEY(), { model: AI_MODEL(), max_tokens: 2000, system: SYSTEM, tools: [TOOL], tool_choice: { type: 'tool', name: 'save_mail' }, messages: [{ role: 'user', content }] }, 90000);
     if ((r.status === 429 || r.status === 529 || r.status >= 500) && attempt < 2) { await sleep(Math.min(30, Number(r.headers.get('retry-after')) || 8) * 1000); continue; }
     if (!r.ok) { const e = new Error(`Claude API ${r.status}: ${d.error?.message || ''}`); e.transient = r.status === 429 || r.status >= 500 || r.status === 401; throw e; }
     const use = (d.content || []).find(c => c.type === 'tool_use');

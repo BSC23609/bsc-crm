@@ -4,6 +4,7 @@ import { getSql, clean, cleanMulti, loadConfig, audit, phoneDigits, emailOk, ran
 import { matchItems, itemByCode, priceOf } from './_items.js';
 import { appUrl, sendQuoteEmail, sendQuoteWhatsApp } from './_notify.js';
 import { quotePdf } from './_quote_pdf.js';
+import { claudeMessages } from './_ai.js';
 
 const env = (...ks) => { for (const k of ks) { const v = String(process.env[k] ?? '').trim().replace(/^['"]|['"]$/g, ''); if (v) return v; } return ''; };
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
@@ -243,14 +244,9 @@ export async function ocrDocument({ data, type, name }) {
   const isPdf = /pdf/i.test(type) || /\.pdf$/i.test(name || '');
   const media = isPdf ? 'application/pdf' : (/png/i.test(type) ? 'image/png' : /webp/i.test(type) ? 'image/webp' : 'image/jpeg');
   const block = isPdf ? { type: 'document', source: { type: 'base64', media_type: media, data } } : { type: 'image', source: { type: 'base64', media_type: media, data } };
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST', signal: AbortSignal.timeout(100000),
-    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    body: JSON.stringify({ model: env('QUOTE_AI_MODEL') || 'claude-sonnet-5-5', max_tokens: 4000, tools: [OCR_TOOL], tool_choice: { type: 'tool', name: 'save_requirement' },
+  const { r, d } = await claudeMessages(key, { model: env('QUOTE_AI_MODEL') || 'claude-sonnet-5-5', max_tokens: 4000, tools: [OCR_TOOL], tool_choice: { type: 'tool', name: 'save_requirement' },
       system: 'You read steel purchase requirements (RFQs, BOMs, purchase orders, handwritten notes, WhatsApp screenshots) for Bharat Steel (Chennai), a steel stockist. Extract every item line exactly; never invent quantities or sizes. Sizes like "10 x 2500 x 6300" mean thickness x width x length in mm. Keep units as written.',
-      messages: [{ role: 'user', content: [block, { type: 'text', text: `File: ${name || 'document'}. Extract the customer details and every steel item line.` }] }] })
-  });
-  const d = await r.json().catch(() => ({}));
+      messages: [{ role: 'user', content: [block, { type: 'text', text: `File: ${name || 'document'}. Extract the customer details and every steel item line.` }] }] }, 100000);
   if (!r.ok) throw new Error(`Could not read the document (Claude ${r.status}${d?.error?.message ? ': ' + d.error.message : ''})`);
   const x = (d.content || []).find(c => c.type === 'tool_use')?.input;
   if (!x) throw new Error('No items found in the document');
