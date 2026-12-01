@@ -37,6 +37,26 @@ async function receivables() {
 // GET ?code=C10001         -> customer 360 (SAP data + CRM history)
 // GET ?code=..&more=invoices|payments&limit=200
 // POST {action:'profile', code, ...}
+// For the confirm prompt: overdue amount and bills per customer from the SAP receivables file (read fresh),
+// plus the open invoices from the SAP push, so a payment booked in SAP since the file was made shows up as a difference.
+async function arPreview(codes) {
+  const ar = await receivables();
+  const st = await sapStatus();
+  const open = await getSql()`SELECT card_code, data, (CURRENT_DATE - (data->>'DocDueDate')::date) AS days FROM crm_sap
+    WHERE section = 'invoices' AND card_code = ANY(${codes}::text[]) AND data->>'DocStatus' = 'O'`;
+  const items = codes.map(code => {
+    const inv = ar.rows.filter(r => r.card_code === code);
+    const due = inv.filter(r => r.days > 0 && r.amount > 0).sort((x, y) => y.days - x.days);
+    const amount = due.reduce((a, r) => a + r.amount, 0);
+    const mine = open.filter(r => r.card_code === code).map(r => ({ amt: (Number(r.data.DocTotal) || 0) - (Number(r.data.PaidToDate) || 0), days: Number(r.days) })).filter(r => r.amt > 0.5);
+    const sapOverdue = mine.length ? mine.filter(r => r.days > 0).reduce((a, r) => a + r.amt, 0) : null;
+    return { code, company: inv[0]?.name || code, amount, notDue: inv.filter(r => r.days <= 0).reduce((a, r) => a + r.amount, 0),
+      bills: due.map(r => ({ bill_no: r.bill_no, bill_date: r.bill_date, due_date: r.due_date, days: r.days, amount: r.amount })),
+      sapOverdue, differs: sapOverdue != null && Math.abs(sapOverdue - amount) > 1 };
+  });
+  return { checkedAt: new Date().toISOString(), sapSyncedAt: st.at || null, sapStale: !!st.stale, items };
+}
+
 // Reminder recipients: SAP numbers / emails plus any extra ones, cleaned and de-duplicated (numbers by their last 10 digits).
 const tenDigit = p => { const d = String(p || '').replace(/\D/g, '').replace(/^(91|0)(?=[6-9]\d{9}$)/, ''); return /^[6-9]\d{9}$/.test(d) ? d : ''; };
 const uniqPhones = list => [...new Set(list.flatMap(x => String(x || '').split(/[,;\/\n]+/)).map(tenDigit).filter(Boolean))].slice(0, 20);
@@ -65,9 +85,16 @@ export default route(async (req, res) => {
       await audit(me.email, 'profile', { code });
       return send(res, 200, { ok: true });
     }
+    if (b.action === 'ar_preview') {   // fresh overdue figures for the confirm prompt, checked against the SAP open-invoice push
+      const codes = [...new Set((Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 40)).filter(Boolean))].slice(0, 150);
+      if (!codes.length) return send(res, 400, { error: 'Select at least one customer' });
+      arCache = null;
+      return send(res, 200, await arPreview(codes));
+    }
     if (b.action === 'ar_remind') {   // payment reminder by WhatsApp + email; amounts are re-read here, never taken from the browser
       const codes = [...new Set((Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 40)).filter(Boolean))].slice(0, 150);
       if (!codes.length) return send(res, 400, { error: 'Select at least one customer' });
+      if (b.expect) arCache = null;   // confirmed from the prompt: read SAP figures fresh again
       const ar = await receivables();
       const logo = appUrl() + '/img/bsc-logo.png';
       const known = new Set((await sql`SELECT card_code FROM crm_customers WHERE card_code = ANY(${codes}::text[])`).map(r => r.card_code));
@@ -89,6 +116,9 @@ export default route(async (req, res) => {
         const due = inv.filter(r => r.days > 0 && r.amount > 0).sort((x, y) => y.days - x.days);
         const g = { company: inv[0].name, amount: due.reduce((a, r) => a + r.amount, 0), bills: due, maxDays: due.length ? due[0].days : 0 };
         if (g.amount <= 0) return { code, company: g.company, ok: false, message: 'Nothing overdue — no reminder sent' };
+        const exp = b.expect && Number(b.expect[code]);
+        if (exp && Math.abs(exp - g.amount) > 1) return { code, company: g.company, ok: false, changed: true, amount: g.amount,
+          message: `Not sent — the overdue amount in SAP changed to ${Math.round(g.amount).toLocaleString('en-IN')} since you checked. Check again and send.` };
         const t = targets[code] || {};
         const phones = Array.isArray(t.phones) ? uniqPhones(t.phones) : uniqPhones([...sapPhones(inv), ...(saved[code]?.phones || [])]);
         const emails = Array.isArray(t.emails) ? uniqEmails(t.emails) : uniqEmails([...sapEmails(inv), ...(saved[code]?.emails || [])]);

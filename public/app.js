@@ -467,6 +467,21 @@ function arChCell(g, ch, d) {
   const below = [last, tag].filter(Boolean).join(' ');
   return btn + (below ? `<div class="small" style="margin-top:3px">${below}</div>` : '');
 }
+// Confirm prompt before a payment reminder: overdue amount read fresh from SAP, bill by bill, with a warning if SAP's open invoices differ.
+function arPromptHtml(pv, what) {
+  const many = pv.items.length > 1, tot = pv.items.reduce((a, x) => a + x.amount, 0);
+  const warn = pv.items.filter(x => x.differs);
+  return `<div class="card" style="margin:10px 0 0;padding:12px 14px;border:2px solid var(--brand,#0A2B66)">
+    <b>Confirm — amount checked in SAP just now</b>
+    <div class="small muted">SAP receivables read ${fdt(pv.checkedAt)}${pv.sapSyncedAt ? ` · SAP invoices last synced ${fdt(pv.sapSyncedAt)}${pv.sapStale ? ' <span style="color:var(--bad)">(sync late)</span>' : ''}` : ''}</div>
+    ${many ? `<div class="tw" style="max-height:220px;margin-top:8px"><table class="small"><tr><th>Company</th><th class="n">Bills</th><th class="n">Overdue (SAP)</th></tr>
+        ${pv.items.map(x => `<tr><td>${esc(x.company)}${x.differs ? ` <span style="color:var(--bad)">⚠️ SAP open invoices: ${inr(x.sapOverdue)}</span>` : ''}</td><td class="n">${x.bills.length}</td><td class="n" style="${x.amount ? '' : 'color:var(--muted)'}">${x.amount ? inr(x.amount) : 'nothing overdue — skipped'}</td></tr>`).join('')}
+        </table></div><div style="margin-top:8px;font-size:15px">Total overdue <b style="color:var(--bad)">${inr(tot)}</b> · ${pv.items.filter(x => x.amount > 0).length} compan${pv.items.filter(x => x.amount > 0).length === 1 ? 'y' : 'ies'}</div>`
+      : (x => `<div style="margin-top:8px;font-size:16px">Overdue <b style="color:var(--bad)">${inr(x.amount)}</b> · ${x.bills.length} bill(s)${x.notDue ? ` <span class="small muted">(not yet due ${inr(x.notDue)} — not included)</span>` : ''}</div>
+        ${x.bills.length ? `<table class="small" style="margin-top:6px"><tr><th>Bill no.</th><th>Due date</th><th class="n">Days overdue</th><th class="n">Amount</th></tr>${x.bills.map(i => `<tr><td>${esc(i.bill_no)}</td><td>${fdate(i.due_date)}</td><td class="n">${i.days}</td><td class="n">${inr(i.amount)}</td></tr>`).join('')}</table>` : '<div class="banner warn" style="margin:6px 0 0">Nothing is overdue in SAP now — no reminder will be sent.</div>'}
+        ${x.differs ? `<div class="banner warn" style="margin:8px 0 0">⚠️ SAP open invoices show ${inr(x.sapOverdue)} overdue — a payment may have been booked after the receivables report. Check in SAP before sending.</div>` : ''}`)(pv.items[0])}
+    <div class="small" style="margin-top:8px">${what}</div></div>`;
+}
 // One company, one channel: tick the SAP / saved numbers (or emails) and add more, comma separated.
 const arTen = p => { const d = String(p || '').replace(/\D/g, '').replace(/^(91|0)(?=[6-9]\d{9}$)/, ''); return /^[6-9]\d{9}$/.test(d) ? d : ''; };
 const arPhones = list => [...new Set(list.flatMap(x => String(x || '').split(/[,;\/\n]+/)).map(arTen).filter(Boolean))];
@@ -505,16 +520,28 @@ function remindOneModal(g, ch, contacts, done) {
     const keep = [...new Set([...kept.filter(x => p.ticked.includes(x)), ...p.extra.filter(x => !sap.includes(x))])];
     const t = wa ? { phones: p.all, extraPhones: keep } : { emails: p.all, extraEmails: keep };
     t.save = $('#oSave').checked;
-    $('#oGo').disabled = true; $('#oGo').textContent = 'Sending…'; $('#oErr').textContent = '';
-    try {
-      const r = await api('/api/customers', { action: 'ar_remind', codes: [g.code], whatsapp: wa, email: !wa, targets: { [g.code]: t } });
-      const x = r.results[0] || {}, m = wa ? x.wa : x.email;
-      $('#oGo').remove();
-      $('#oOut').innerHTML = x.message ? `<div class="banner bad">${esc(x.message)}</div>`
-        : `<div class="banner ${m && m.ok ? (wa && m.sent < m.total ? 'warn' : 'ok') : 'bad'}" style="margin:8px 0">${m && m.ok ? (wa ? `Sent to ${m.sent} of ${m.total} number${m.total === 1 ? '' : 's'}` : 'Mail sent') : 'Not sent'}</div>
-           <div class="small">${esc(m ? m.message : '').split(' · ').map(l => `<div>${/: sent$/.test(l) ? '✓' : wa ? '✗' : ''} ${l}</div>`).join('')}</div>`;
-      done && done();
-    } catch (e) { $('#oErr').textContent = e.message; $('#oGo').disabled = false; $('#oGo').textContent = `Send ${wa ? 'WhatsApp' : 'mail'}`; }
+    $('#oGo').disabled = true; $('#oGo').textContent = 'Checking SAP…'; $('#oErr').textContent = '';
+    let pv;
+    try { pv = await api('/api/customers', { action: 'ar_preview', codes: [g.code] }); }
+    catch (e) { $('#oErr').textContent = e.message; $('#oGo').disabled = false; $('#oGo').textContent = `Send ${wa ? 'WhatsApp' : 'mail'}`; return; }
+    const x = pv.items[0];
+    $('#oGo').style.display = 'none';
+    $('#oOut').innerHTML = arPromptHtml(pv, `${wa ? '💬 WhatsApp to' : '✉️ Mail to'} <b>${esc(p.all.join(', '))}</b>`)
+      + `<div class="acts" style="margin-top:8px"><button class="btn sec" id="oBack">Back</button>${x.amount > 0 ? `<button class="btn" id="oOk">Confirm &amp; send ${inr(x.amount)}</button>` : ''}</div>`;
+    $('#oBack').onclick = () => { $('#oOut').innerHTML = ''; $('#oGo').style.display = ''; $('#oGo').disabled = false; $('#oGo').textContent = `Send ${wa ? 'WhatsApp' : 'mail'}`; };
+    if (!$('#oOk')) return;
+    $('#oOk').onclick = async () => {
+      $('#oOk').disabled = true; $('#oOk').textContent = 'Sending…';
+      try {
+        const r = await api('/api/customers', { action: 'ar_remind', codes: [g.code], whatsapp: wa, email: !wa, targets: { [g.code]: t }, expect: { [g.code]: x.amount } });
+        const y = r.results[0] || {}, m = wa ? y.wa : y.email;
+        $('#oGo').remove();
+        $('#oOut').innerHTML = y.message ? `<div class="banner bad">${esc(y.message)}</div>`
+          : `<div class="banner ${m && m.ok ? (wa && m.sent < m.total ? 'warn' : 'ok') : 'bad'}" style="margin:8px 0">${m && m.ok ? (wa ? `${inr(y.amount)} reminder sent to ${m.sent} of ${m.total} number${m.total === 1 ? '' : 's'}` : `${inr(y.amount)} reminder mailed`) : 'Not sent'}</div>
+             <div class="small">${esc(m ? m.message : '').split(' · ').map(l => `<div>${/: sent$/.test(l) ? '✓' : wa ? '✗' : ''} ${l}</div>`).join('')}</div>`;
+        done && done();
+      } catch (e) { $('#oErr').textContent = e.message; $('#oOk').disabled = false; $('#oOk').textContent = 'Confirm & send'; }
+    };
   };
 }
 function remindModal(groups, pre, done) {
@@ -522,7 +549,7 @@ function remindModal(groups, pre, done) {
   const one = pre.length === 1 ? groups.find(g => g.code === pre[0]) : null;
   const waOk = S.meta.whatsappReady, emOk = S.meta.emailReady;
   modal(`<h2>${one ? 'Send payment reminder' : 'Send payment reminders'}</h2>
-    <p class="small muted" style="margin-top:-8px">Sends each company a WhatsApp message (to the SAP number and any extra numbers saved for it) and an email from info@bharatsteels.in with the company name, the <b>overdue</b> amount and the bills past their due date. Bills not yet due are left out. Amounts are taken fresh from SAP when sending.</p>
+    <p class="small muted" style="margin-top:-8px">Sends each company a WhatsApp message (to the SAP number and any extra numbers saved for it) and an email from info@bharatsteels.in with the company name, the <b>overdue</b> amount and the bills past their due date. Bills not yet due are left out. Before anything is sent, the overdue amount is checked in SAP and shown for you to confirm.</p>
     ${one ? `<div class="card" style="margin:0 0 10px;padding:12px 14px"><b>${esc(one.name)}</b> <span class="muted small">${esc(one.code)}</span>
         <div style="margin-top:4px">Overdue <b style="color:var(--bad)">${inr(one.over)}</b> · ${one.inv.filter(i => i.days > 0).length} bill(s) past due${one.amt > one.over ? ` <span class="muted small">(not yet due ${inrShort(one.amt - one.over)} — not included)</span>` : ''}</div>
         ${one.over ? '' : '<div class="banner warn" style="margin:8px 0 0">Nothing is overdue for this company, so no reminder will be sent.</div>'}
@@ -552,17 +579,28 @@ function remindModal(groups, pre, done) {
     const wa = $('#rWA').checked, em = $('#rEM').checked;
     if (!sel.size) { $('#rErr').textContent = 'Select at least one company'; return; }
     if (!wa && !em) { $('#rErr').textContent = 'Tick WhatsApp or Email'; return; }
-    if (sel.size > 1 && !confirm(`Send payment reminders to ${sel.size} companies?`)) return;
-    $('#rGo').disabled = true; $('#rGo').textContent = `Sending to ${sel.size}…`; $('#rErr').textContent = '';
-    try {
-      const r = await api('/api/customers', { action: 'ar_remind', codes: [...sel], whatsapp: wa, email: em });
-      const okN = r.results.filter(x => x.ok).length;
-      $('#rGo').remove();
-      $('#rOut').innerHTML = `<div class="banner ${okN === r.results.length ? 'ok' : okN ? 'warn' : 'bad'}" style="margin:8px 0">Sent to ${okN} of ${r.results.length} compan${r.results.length === 1 ? 'y' : 'ies'}.</div>
-        <div class="tw" style="max-height:260px"><table class="small">${r.results.map(x => `<tr><td><b>${esc(x.company || x.code)}</b>${x.amount ? `<div class="muted">${inr(x.amount)}</div>` : ''}</td>
-          <td>${x.message ? `<span style="color:var(--bad)">${esc(x.message)}</span>` : [x.wa, x.email].filter(Boolean).map(m => `<div style="color:${m.ok ? 'var(--ok)' : 'var(--bad)'}">${m.ok ? '✓' : '✗'} ${esc(m.message)}</div>`).join('')}</td></tr>`).join('')}</table></div>`;
-      done && done();
-    } catch (e) { $('#rErr').textContent = e.message; $('#rGo').disabled = false; $('#rGo').textContent = 'Send'; }
+    $('#rGo').disabled = true; $('#rGo').textContent = 'Checking SAP…'; $('#rErr').textContent = '';
+    let pv;
+    try { pv = await api('/api/customers', { action: 'ar_preview', codes: [...sel] }); }
+    catch (e) { $('#rErr').textContent = e.message; $('#rGo').disabled = false; $('#rGo').textContent = 'Send'; return; }
+    const go = pv.items.filter(x => x.amount > 0);
+    $('#rGo').style.display = 'none';
+    $('#rOut').innerHTML = arPromptHtml(pv, `Sending by ${[wa && '💬 WhatsApp (SAP number + saved extra numbers)', em && '✉️ email'].filter(Boolean).join(' and ')}`)
+      + `<div class="acts" style="margin-top:8px"><button class="btn sec" id="rBack">Back</button>${go.length ? `<button class="btn" id="rOk">Confirm &amp; send to ${go.length}</button>` : ''}</div>`;
+    $('#rBack').onclick = () => { $('#rOut').innerHTML = ''; $('#rGo').style.display = ''; $('#rGo').disabled = false; $('#rGo').textContent = 'Send'; };
+    if (!$('#rOk')) return;
+    $('#rOk').onclick = async () => {
+      $('#rOk').disabled = true; $('#rOk').textContent = `Sending to ${go.length}…`;
+      try {
+        const r = await api('/api/customers', { action: 'ar_remind', codes: go.map(x => x.code), whatsapp: wa, email: em, expect: Object.fromEntries(go.map(x => [x.code, x.amount])) });
+        const okN = r.results.filter(x => x.ok).length;
+        $('#rGo').remove();
+        $('#rOut').innerHTML = `<div class="banner ${okN === r.results.length ? 'ok' : okN ? 'warn' : 'bad'}" style="margin:8px 0">Sent to ${okN} of ${r.results.length} compan${r.results.length === 1 ? 'y' : 'ies'}.</div>
+          <div class="tw" style="max-height:260px"><table class="small">${r.results.map(x => `<tr><td><b>${esc(x.company || x.code)}</b>${x.amount ? `<div class="muted">${inr(x.amount)}</div>` : ''}</td>
+            <td>${x.message ? `<span style="color:var(--bad)">${esc(x.message)}</span>` : [x.wa, x.email].filter(Boolean).map(m => `<div style="color:${m.ok ? 'var(--ok)' : 'var(--bad)'}">${m.ok ? '✓' : '✗'} ${esc(m.message)}</div>`).join('')}</td></tr>`).join('')}</table></div>`;
+        done && done();
+      } catch (e) { $('#rErr').textContent = e.message; $('#rOk').disabled = false; $('#rOk').textContent = 'Confirm & send'; }
+    };
   };
 }
 // WhatsApp / email check for one kind of message: setup, a test send to your own number / email, and the log of recent sends.
