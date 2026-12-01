@@ -812,7 +812,7 @@ Bharat Steel (Chennai) Pvt. Ltd.
 }
 const mailActs = p => `${p.quote_id ? `<div class="small"><a href="#" data-oq="${p.quote_id}">📄 ${esc(p.quote_ref || 'Quotation')}</a> <span class="muted">${esc(QT_L[p.quote_status] || '')}</span></div>` : ''}
   ${p.regret ? `<div class="small" style="color:var(--bad)" title="${esc(`${p.regret.reason}${p.regret.note ? ' – ' + p.regret.note : ''} · ${p.regret.by_name || p.regret.by || ''}`)}">🙏 Regret sent ${fdate(p.regret.at)}</div>` : ''}
-  ${canEdit() && p.sap_status !== 'ignored' ? `<div class="nowrap" style="margin-top:4px"><button class="btn sm" data-mq="${p.id}">📄 Generate quotation</button> <button class="btn sm sec" data-mr="${p.id}">🙏 Regret</button></div>` : ''}`;
+  ${canEdit() && p.sap_status !== 'ignored' ? `<div style="margin-top:4px"><button class="btn sm" data-mq="${p.id}">📄 Quotation</button><button class="btn sm sec" data-mr="${p.id}">🙏 Regret</button></div>` : ''}`;
 const MF = { tab: 'new', q: '', logF: 'customer' };
 async function viewMail() {
   loading();
@@ -857,15 +857,16 @@ async function viewMail() {
   const draw = async () => {
     if (MF.tab === 'log') return drawLog();
     const rows = rowsNow();
-    $('#mBody').innerHTML = rows.length ? `<div class="tw"><table><tr><th>Company / contact</th><th>Phone / email</th><th>City</th><th>Wants</th><th class="n">Mails</th><th>Last mail</th><th>SAP</th><th>Action</th></tr>
+    $('#mBody').innerHTML = rows.length ? `<div class="tw flat"><table><colgroup><col style="width:16%"><col style="width:19%"><col style="width:9%"><col><col style="width:9%"><col style="width:11%"><col style="width:140px"></colgroup>
+      <tr><th>Company / contact</th><th>Phone / email</th><th>City</th><th>Wants</th><th>Last mail</th><th>SAP</th><th>Action</th></tr>
       ${rows.slice(0, 500).map(p => `<tr class="click" data-party="${p.id}"><td><b>${esc(p.company || p.contact || p.email)}</b>${p.via_portal ? ` <span class="chip">${esc(p.via_portal)}</span>` : ''}
         <div class="small muted">${esc([p.contact, p.designation].filter(Boolean).join(', '))}${p.gstin ? ' · ' + esc(p.gstin) : ''}</div></td>
         <td class="small">${esc(p.mobile || p.phone || '')}<div class="muted">${esc(p.email || '')}</div></td><td>${esc(p.city || '')}<div class="small muted">${esc(p.state || '')}</div></td>
         <td class="small" style="max-width:320px">${catChip(p.last_category)} ${esc(p.last_summary || '')}${prodText(p.products) ? `<div class="muted">${esc(prodText(p.products))}</div>` : ''}</td>
-        <td class="n">${p.mails}</td><td class="nowrap">${fdate(p.last_at)}</td>
+        <td>${fdate(p.last_at)}<div class="small muted">${p.mails} mail${p.mails === 1 ? '' : 's'}</div></td>
         <td>${sapChip(p)}${p.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(p.card_code)}">${esc(p.card_code)}</a> · ${esc(p.match_basis || '')}</div>` : p.suggest_code ? `<div class="small muted">${esc(p.suggest_name || p.suggest_code)}?<br>${esc(p.match_basis || '')}</div>` : ''}
           ${p.lead_id ? `<div class="small"><a href="#/leads?id=${p.lead_id}">Lead · ${esc(STAGE_L[p.lead_stage] || '')}</a></div>` : ''}</td>
-        <td>${mailActs(p)}</td></tr>`).join('')}</table></div>`
+        <td class="acts-col">${mailActs(p)}</td></tr>`).join('')}</table></div>`
       : `<div class="card empty">${P.length ? 'Nothing here.' : 'No customer mails yet. They appear here after the first mail check.'}</div>`;
     $$('[data-party]').forEach(r => r.onclick = e => { if (!e.target.closest('a,button')) partyModal(+r.dataset.party, viewMail); });
     $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq));
@@ -878,7 +879,7 @@ async function viewMail() {
     $('#mBody').innerHTML = `<div class="row"><div class="card" style="flex:1"><h2>What the mails were</h2><table>${d.cats.map(c => `<tr><td>${c.k.startsWith('skipped:') ? `<span class="muted">Filtered: ${esc(c.k.slice(9))}</span>` : catChip(c.k)}<div class="ibar" style="width:${100 * c.n / mx}%"></div></td><td class="n">${c.n}</td></tr>`).join('')}</table>
       <p class="small muted">Claude usage so far: ${(k.tokens / 1e6).toFixed(2)} M tokens.</p></div></div>
       <div class="toolbar"><div class="seg">${[['customer', 'From customers'], ['read', 'Read, not customers'], ['skipped', 'Filtered out'], ['error', 'Errors'], ['all', 'All']].map(([f, l]) => `<button data-lf="${f}" class="${MF.logF === f ? 'on' : ''}">${l}</button>`).join('')}</div><span class="muted small">latest 500</span></div>
-      <div class="tw"><table><tr><th>Received</th><th>From</th><th>Subject</th><th>Result</th></tr>${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdt(m.received_at)}</td>
+      <div class="tw flat"><table><colgroup><col style="width:120px"><col style="width:22%"><col><col style="width:18%"></colgroup><tr><th>Received</th><th>From</th><th>Subject</th><th>Result</th></tr>${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdt(m.received_at)}</td>
         <td>${esc(m.from_name || '')}<div class="small muted">${esc(m.from_email || '')}</div></td><td><b>${esc(m.subject || '(no subject)')}</b><div class="small">${esc(m.summary || '')}</div></td>
         <td>${m.status === 'skipped' ? `<span class="chip">Filtered</span><div class="small muted">${esc(m.reason)}</div>` : m.status === 'error' ? `<span class="chip bad">Error</span><div class="small muted">${esc(m.reason)}</div>` : catChip(m.category)}
           ${m.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(m.card_code)}">${esc(m.card_code)}</a></div>` : ''}</td></tr>`).join('')}</table>${r.rows.length ? '' : '<div class="empty">Nothing here.</div>'}</div>`;

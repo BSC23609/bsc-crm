@@ -49,6 +49,9 @@ td.n,th.n{text-align:right;white-space:nowrap}
 tr.click{cursor:pointer}tr.click:hover td{background:#f6f9fd}
 .tw{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px}
 .tw table th{position:sticky;top:0;z-index:1}
+/* one page scroll, no box scroll: table fits the width and wraps */
+.tw.flat{overflow:visible;max-height:none}.tw.flat table{table-layout:fixed}.tw.flat table th{position:static}
+.tw.flat td{overflow-wrap:anywhere}.tw.flat .acts-col .btn{width:100%;justify-content:center;margin:0 0 4px}
 .chip{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap;background:#eef1f5;color:#3b4456}
 .chip.ok{background:var(--okbg);color:var(--ok)}.chip.warn{background:var(--warnbg);color:var(--warn)}.chip.bad{background:var(--badbg);color:var(--bad)}.chip.info{background:var(--infobg);color:var(--info)}
 .muted{color:var(--muted)}.small{font-size:12px}.nowrap{white-space:nowrap}.b{font-weight:600}
