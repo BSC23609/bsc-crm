@@ -406,6 +406,10 @@ export function ensureSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`;
     await sql`CREATE INDEX IF NOT EXISTS crm_party_gstin ON crm_mail_party(gstin)`;
+    // actions taken on a mail enquiry: quotation made from it, or a regret sent
+    await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS enquiry_id INT`;
+    await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS quote_id INT`;
+    await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS regret JSONB`;
     await sql`CREATE INDEX IF NOT EXISTS crm_party_domain ON crm_mail_party(domain)`;
     // Enquiries: actual purchase requests (separate from leads, which are the marketing database of prospects)
     await sql`CREATE TABLE IF NOT EXISTS crm_enquiries (

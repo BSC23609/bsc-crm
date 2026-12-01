@@ -6,8 +6,8 @@ import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
 import { runMailSync, mailStatus, sapCheck } from './_mail.js';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
-import { sendEnquiryAssigned } from './_notify.js';
-import { searchItems, matchItems, itemByCode } from './_items.js';
+import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
+import { searchItems, matchItems, itemByCode, priceOf } from './_items.js';
 import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote } from './_quotes.js';
 
 const TYPES = ['call', 'visit', 'whatsapp', 'email', 'meeting', 'complaint', 'note'];
@@ -38,8 +38,8 @@ async function enquiryFromQuote(sql, me, b) {
           status, owner_email, card_code, sap_status, match_basis, suggest_code, created_by, stage_log)
         VALUES (${ref}, ${clean(b.company, 200)}, ${clean(b.contact, 120) || null}, ${phoneDigits(b.phone) || null}, ${clean(b.email, 160) || null}, ${clean(b.gstin, 15) || null},
           ${cleanMulti(b.address, 400) || null}, ${clean(b.city, 80) || null}, ${clean(b.state, 60) || null}, ${clean(b.pincode, 6) || null}, ${'Email'},
-          ${'Document read for quotation' + (b.source_doc?.name ? ': ' + clean(b.source_doc.name, 120) : '')}, ${JSON.stringify(items)}::jsonb, ${total || null},
-          'received', ${clean(b.owner_email, 160) || me.email}, ${card}, ${card ? 'existing' : chk.status}, ${chk.basis || null}, ${chk.code || chk.suggest || null}, ${me.email},
+          ${b.mail_party_id ? 'Mail to info@bharatsteels.in' : 'Document read for quotation' + (b.source_doc?.name ? ': ' + clean(b.source_doc.name, 120) : '')}, ${JSON.stringify(items)}::jsonb, ${total || null},
+          ${b._status || 'received'}, ${clean(b.owner_email, 160) || me.email}, ${card}, ${card ? 'existing' : chk.status}, ${chk.basis || null}, ${chk.code || chk.suggest || null}, ${me.email},
           ${JSON.stringify([{ status: 'received', at: new Date().toISOString(), by: me.email }])}::jsonb) RETURNING id`;
       return id;
     } catch (e) { if (!/duplicate key/.test(e.message)) throw e; }
@@ -142,15 +142,16 @@ export default route(async (req, res) => {
         COUNT(*) FILTER (WHERE status = 'error')::int AS errors, COALESCE(SUM(tokens), 0)::int AS tokens,
         COUNT(*) FILTER (WHERE is_customer AND received_at > now() - interval '30 days')::int AS customer30, MIN(received_at) AS oldest, MAX(received_at) AS newest FROM crm_mail`;
     const parties = await sql`SELECT p.id, p.company, p.contact, p.designation, p.mobile, p.phone, p.email, p.city, p.state, p.gstin, p.segment, p.products, p.last_summary, p.last_category,
-        p.sap_status, p.card_code, p.match_basis, p.suggest_code, p.lead_id, p.via_portal, p.mails, p.first_at, p.last_at, c.name AS sap_name, s.name AS suggest_name, l.stage AS lead_stage
-      FROM crm_mail_party p LEFT JOIN crm_customers c ON c.card_code = p.card_code LEFT JOIN crm_customers s ON s.card_code = p.suggest_code LEFT JOIN crm_leads l ON l.id = p.lead_id
+        p.sap_status, p.card_code, p.match_basis, p.suggest_code, p.lead_id, p.via_portal, p.mails, p.first_at, p.last_at, c.name AS sap_name, s.name AS suggest_name, l.stage AS lead_stage,
+        p.regret, p.quote_id, q.ref AS quote_ref, q.status AS quote_status
+      FROM crm_mail_party p LEFT JOIN crm_customers c ON c.card_code = p.card_code LEFT JOIN crm_customers s ON s.card_code = p.suggest_code LEFT JOIN crm_leads l ON l.id = p.lead_id LEFT JOIN crm_quotes q ON q.id = p.quote_id
       ORDER BY p.last_at DESC NULLS LAST LIMIT 3000`;
     const cats = await sql`SELECT COALESCE(category, 'skipped: ' || COALESCE(reason, '')) AS k, COUNT(*)::int AS n FROM crm_mail WHERE status <> 'error' GROUP BY 1 ORDER BY 2 DESC`;
     return send(res, 200, { status, k, parties, cats });
   }
   if (b.action === 'mail_party') {
-    const [p] = await sql`SELECT p.*, c.name AS sap_name, s.name AS suggest_name FROM crm_mail_party p LEFT JOIN crm_customers c ON c.card_code = p.card_code
-      LEFT JOIN crm_customers s ON s.card_code = p.suggest_code WHERE p.id = ${Number(b.id)}`;
+    const [p] = await sql`SELECT p.*, c.name AS sap_name, s.name AS suggest_name, q.ref AS quote_ref, q.status AS quote_status FROM crm_mail_party p LEFT JOIN crm_customers c ON c.card_code = p.card_code
+      LEFT JOIN crm_customers s ON s.card_code = p.suggest_code LEFT JOIN crm_quotes q ON q.id = p.quote_id WHERE p.id = ${Number(b.id)}`;
     if (!p) throw fail(404, 'Not found');
     const mails = await sql`SELECT id, received_at, from_email, from_name, subject, category, extracted->>'summary' AS summary, extracted->>'action_needed' AS action_needed,
         extracted->'products' AS products, extracted->'documents_seen' AS docs, attachments, snippet FROM crm_mail WHERE party_id = ${p.id} ORDER BY received_at DESC LIMIT 100`;
@@ -435,6 +436,72 @@ export default route(async (req, res) => {
     return send(res, 200, { ok: true, id });
   }
 
+  if (b.action === 'mail_quote_draft') {   // quotation straight from a customer's mail: requirement lines matched to the SAP item master
+    const [p] = await sql`SELECT * FROM crm_mail_party WHERE id = ${Number(b.id)}`;
+    if (!p) throw fail(404, 'Not found');
+    const cfg = await loadConfig();
+    if (p.quote_id && !b.again) { const [q] = await sql`SELECT id, ref, status FROM crm_quotes WHERE id = ${p.quote_id}`; if (q) return send(res, 200, { existing: q }); }
+    let d;
+    if (p.enquiry_id) d = await draftFromEnquiry(sql, cfg, p.enquiry_id);
+    if (!d) {
+      let sapC = null;
+      if (p.card_code) [sapC] = await sql`SELECT card_code, name, gstin, city, state, phone, email FROM crm_customers WHERE card_code = ${p.card_code}`;
+      const lines = [];
+      for (const it of (p.products || []).slice(0, 40)) {
+        const text = [it.item, it.grade, it.size].filter(Boolean).join(' ');
+        if (!text) continue;
+        const m = await matchItems(text, 3);
+        const best = m[0] && m[0].score >= 3 ? m[0] : null;
+        let qty = Number(String(it.qty ?? '').replace(/[^\d.]/g, '')) || 0, unit = String(it.unit || '');
+        if (/^kgs?$/i.test(unit)) { qty = Math.round(qty) / 1000; unit = 'MT'; }
+        else if (/^(mt|ton|tons|tonne|tonnes|t)$/i.test(unit)) unit = 'MT';
+        // pieces asked for: keep the count in Nos and leave the weight (MT) for sales to fill
+        const pcs = /^(nos?|pcs?|pieces?|sheets?|plates?|numbers?)$/i.test(unit) ? qty : null;
+        lines.push({ item_code: best?.item_code || null, description: best ? best.name : text, hsn: best?.hsn || null, uom: pcs != null ? (best?.uom || 'MT') : (best?.uom || unit || cfg.quote.rateUnit),
+          nos: pcs, qty: pcs != null ? 0 : qty, rate: best ? priceOf(best) || 0 : 0, disc: 0, src: [text, it.qty && `${it.qty} ${it.unit || ''}`].filter(Boolean).join(' · '), matches: m });
+      }
+      const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+      d = { company: sapC?.name || p.company || p.contact || '', contact: p.contact || '', phone: phoneDigits(p.mobile || p.phone) || sapC?.phone || '', email: p.email || sapC?.email || '',
+        gstin: String(p.gstin || sapC?.gstin || '').toUpperCase(), address: p.address || '', city: p.city || sapC?.city || '', state: p.state || sapC?.state || '', pincode: p.pincode || '',
+        card_code: sapC?.card_code || null, quote_date: today, lines, freight: 0, gst_pct: cfg.quote.gstPct, terms: '', delivery: cfg.quote.delivery || '', payment: cfg.quote.payment || '',
+        notes: '', owner_email: me.email, source_doc: { name: 'Mail to info@bharatsteels.in', doc_type: 'email' }, create_enquiry: true };
+    }
+    d.mail_party_id = p.id;
+    return send(res, 200, { draft: { ...d, ...computeQuote(cfg, d), lines: d.lines.map(l => ({ ...l, ...computeQuote(cfg, { lines: [l] }).lines[0], matches: l.matches })) } });
+  }
+  if (b.action === 'mail_regret') {   // we can't supply: polite regret mail + enquiry recorded as rejected with the reason
+    if (!canEdit(me)) throw fail(403, 'View-only users cannot send');
+    const [p] = await sql`SELECT * FROM crm_mail_party WHERE id = ${Number(b.id)}`;
+    if (!p) throw fail(404, 'Not found');
+    const cfg = await loadConfig();
+    const reason = clean(b.reason, 120);
+    if (!cfg.rejectReasons.includes(reason)) return send(res, 400, { error: 'Pick the regret reason' });
+    const note = clean(b.note, 300) || null;
+    if (reason === 'Other' && !note) return send(res, 400, { error: 'Write the reason' });
+    const text = cleanMulti(b.message, 6000);
+    let mail = null;
+    if (b.send_email !== false) {
+      if (!text) return send(res, 400, { error: 'Write the message' });
+      mail = await sendPlainEmail({ to: b.to, cc: b.cc, subject: clean(b.subject, 200) || 'Your enquiry – Bharat Steel (Chennai) Pvt. Ltd.', text });
+      if (!mail.ok) return send(res, 400, { error: mail.message });
+    }
+    // enquiry pipeline: mark the linked enquiry rejected, or open one already rejected so the regret is counted
+    let enq = p.enquiry_id;
+    if (enq) {
+      await sql`UPDATE crm_enquiries SET status = 'rejected', lost_reason = ${reason}, reject_note = ${note}, updated_at = now(),
+        stage_log = stage_log || ${JSON.stringify([{ status: 'rejected', at: new Date().toISOString(), by: me.email, regret: true }])}::jsonb WHERE id = ${enq} AND status IN ('received', 'quoted')`;
+    } else {
+      enq = await enquiryFromQuote(sql, me, { company: p.company || p.contact || p.email, contact: p.contact, phone: p.mobile || p.phone, email: p.email, gstin: p.gstin,
+        address: p.address, city: p.city, state: p.state, pincode: p.pincode, card_code: p.card_code, mail_party_id: p.id, _status: 'rejected',
+        lines: (p.products || []).map(x => ({ description: [x.item, x.grade, x.size].filter(Boolean).join(' '), qty: Number(String(x.qty ?? '').replace(/[^\d.]/g, '')) || 0, uom: x.unit || 'MT' })) });
+      await sql`UPDATE crm_enquiries SET lost_reason = ${reason}, reject_note = ${note} WHERE id = ${enq}`;
+    }
+    const regret = { reason, note, at: new Date().toISOString(), by: me.email || me.key, by_name: me.name || null, email: mail ? mail.message : 'not mailed', to: mail ? clean(b.to, 400) : null };
+    await sql`UPDATE crm_mail_party SET regret = ${JSON.stringify(regret)}::jsonb, enquiry_id = ${enq}, updated_at = now() WHERE id = ${p.id}`;
+    await audit(me.email, 'mail_regret', { party: p.id, reason, enquiry: enq });
+    return send(res, 200, { ok: true, regret, message: mail ? mail.message : 'Recorded (no mail sent)' });
+  }
+
   /* ---------------- Quotations (write) ---------------- */
   if (b.action === 'quote_draft') {   // a new quotation pre-filled from an enquiry, lines matched to the SAP item master
     const cfg = await loadConfig();
@@ -468,6 +535,7 @@ export default route(async (req, res) => {
       // a quotation read from a document, with no enquiry yet: open one so the sales pipeline sees it
       if (!b.id && !b.enquiry_id && b.create_enquiry) b.enquiry_id = await enquiryFromQuote(sql, me, b);
       const r = await saveQuote(sql, cfg, me, b);
+      if (Number(b.mail_party_id)) await sql`UPDATE crm_mail_party SET quote_id = ${r.id}, enquiry_id = COALESCE(${b.enquiry_id || null}::int, enquiry_id), updated_at = now() WHERE id = ${Number(b.mail_party_id)}`;
       return send(res, 200, { ok: true, ...r, enquiry_id: b.enquiry_id || null });
     } catch (e) { return send(res, 400, { error: e.message }); }
   }

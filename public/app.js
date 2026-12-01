@@ -746,6 +746,73 @@ function mailList(mails) {
     <td><b>${esc(m.subject || '(no subject)')}</b><div class="small">${esc(m.summary || '')}</div>${prodText(m.products) ? `<div class="small muted">${esc(prodText(m.products))}</div>` : ''}${m.action_needed ? `<div class="small" style="color:var(--warn)">➜ ${esc(m.action_needed)}</div>` : ''}</td>
     <td class="small">${(m.attachments || []).map(a => `${a.read ? '📄' : '📎'} ${esc(a.name)}`).join('<br>') || '—'}</td></tr>`).join('')}</table>`;
 }
+// Mail enquiry → quotation (lines matched to the SAP item master) or a regret mail
+async function quoteFromMail(id, again) {
+  toast('Matching the mail requirement to SAP items…');
+  try {
+    const r = await api('/api/crm', { action: 'mail_quote_draft', id, again: !!again });
+    if (r.existing) {
+      if (confirm(`${r.existing.ref} (${QT_L[r.existing.status] || r.existing.status}) was already made from this mail.\n\nOK = open ${r.existing.ref}\nCancel = make a new quotation`)) return openQuote(r.existing.id);
+      return quoteFromMail(id, true);
+    }
+    quoteEditor(r.draft);
+  } catch (e) { toast(e.message, 5000); }
+}
+const REGRET_WHY = { 'MOQ not met': 'the quantity is below our minimum order quantity', 'Product not available': 'this material is currently not available with us',
+  'Grade / size not available': 'the required grade / size is currently not available with us', 'Price not matching': 'we are unable to match the expected price',
+  'Delivery timeline not possible': 'we will not be able to meet the required delivery schedule', 'Credit / payment terms': 'we are unable to accept the requested credit / payment terms' };
+async function regretModal(id, done) {
+  const { party: p, mails } = await api('/api/crm', { action: 'mail_party', id });
+  const rs = S.meta.rejectReasons || ['Product not available', 'Grade / size not available', 'Other'];
+  const req = prodText(p.products);
+  const subj = mails[0] && mails[0].subject ? (/^re:/i.test(mails[0].subject) ? mails[0].subject : 'Re: ' + mails[0].subject) : 'Your enquiry – Bharat Steel (Chennai) Pvt. Ltd.';
+  const msg = why => `Dear ${p.contact || 'Sir / Madam'},
+
+Thank you for your enquiry${req ? ` for ${req.length > 160 ? req.slice(0, 157) + '…' : req}` : ''}.
+
+We regret to inform you that we are unable to offer for this requirement at present, as ${why || '[reason]'}.
+
+We value your interest in Bharat Steel (Chennai) Pvt. Ltd. and look forward to serving you for your future requirements.
+
+Regards,
+${S.me.name || ''}
+Bharat Steel (Chennai) Pvt. Ltd.
+044 6791 7800 | info@bharatsteels.in`;
+  modal(`<h2>🙏 Regret — ${esc(p.company || p.contact || p.email)}</h2>
+    ${p.regret ? `<div class="banner warn">A regret was already recorded on ${fdt(p.regret.at)} by ${esc(p.regret.by_name || p.regret.by || '')} (${esc(p.regret.reason)}).</div>` : ''}
+    ${req ? `<p class="small muted" style="margin-top:-6px">Requirement: ${esc(req)}</p>` : ''}
+    <div class="fg"><div class="f"><label>Reason *</label><select id="gR"><option value="">—</option>${rs.map(r => `<option>${esc(r)}</option>`).join('')}</select></div>
+      <div class="f"><label>Note <span class="muted small">(own words, required for Other)</span></label><input id="gN" maxlength="300"></div></div>
+    <label style="display:block;font-weight:500;color:var(--ink);margin:4px 0 8px"><input type="checkbox" id="gM" ${S.meta.emailReady ? 'checked' : 'disabled'}> Send the regret mail from info@bharatsteels.in${S.meta.emailReady ? '' : ' <span class="muted small">(email not set up — will only be recorded)</span>'}</label>
+    <div id="gMail"><div class="fg"><div class="f"><label>To</label><input id="gTo" value="${esc((p.emails && p.emails.length ? p.emails : [p.email]).filter(Boolean).join(', '))}"></div>
+      <div class="f"><label>Cc <span class="muted small">(optional)</span></label><input id="gCc" placeholder="${esc(S.me.email || '')}"></div></div>
+      <div class="f"><label>Subject</label><input id="gS" value="${esc(subj)}"></div>
+      <div class="f"><label>Message</label><textarea id="gT" rows="13">${esc(msg(''))}</textarea></div></div>
+    <p class="small muted">The enquiry is recorded as <b>Rejected</b> with this reason in Enquiries.</p>
+    <div class="err" id="gErr"></div>
+    <div class="acts">${p.mobile ? `<a class="btn sec" id="gWa" target="_blank" rel="noopener" href="#">💬 Also on WhatsApp</a>` : ''}<span class="sp"></span><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn" id="gGo">Send regret</button></div>`, 'wide');
+  let edited = false;
+  $('#gT').oninput = () => { edited = true; };
+  const wa = () => { if ($('#gWa')) $('#gWa').href = waLink(p.mobile, $('#gT').value); };
+  $('#gR').onchange = () => { const r = $('#gR').value; if (!edited || confirm('Replace the message with the wording for this reason?')) { $('#gT').value = msg(REGRET_WHY[r] || ($('#gN').value || '').trim()); edited = false; } wa(); };
+  $('#gN').oninput = () => { if (!edited && !REGRET_WHY[$('#gR').value]) $('#gT').value = msg($('#gN').value.trim()); wa(); };
+  $('#gM').onchange = () => { $('#gMail').style.display = $('#gM').checked ? '' : 'none'; $('#gGo').textContent = $('#gM').checked ? 'Send regret' : 'Record regret'; };
+  if (!S.meta.emailReady) $('#gM').onchange();
+  wa();
+  $('#gGo').onclick = async () => {
+    const r = $('#gR').value, t = $('#gT').value;
+    if (!r) return $('#gErr').textContent = 'Pick the reason';
+    if ($('#gM').checked && /\[reason\]/.test(t)) return $('#gErr').textContent = 'Write the reason in the message (replace [reason])';
+    $('#gGo').disabled = true; $('#gGo').textContent = 'Sending…'; $('#gErr').textContent = '';
+    try {
+      const x = await api('/api/crm', { action: 'mail_regret', id, reason: r, note: $('#gN').value, send_email: $('#gM').checked, to: $('#gTo').value, cc: $('#gCc').value, subject: $('#gS').value, message: t });
+      toast(x.message); closeModal(); done && done();
+    } catch (e) { $('#gErr').textContent = e.message; $('#gGo').disabled = false; $('#gGo').textContent = $('#gM').checked ? 'Send regret' : 'Record regret'; }
+  };
+}
+const mailActs = p => `${p.quote_id ? `<div class="small"><a href="#" data-oq="${p.quote_id}">📄 ${esc(p.quote_ref || 'Quotation')}</a> <span class="muted">${esc(QT_L[p.quote_status] || '')}</span></div>` : ''}
+  ${p.regret ? `<div class="small" style="color:var(--bad)" title="${esc(`${p.regret.reason}${p.regret.note ? ' – ' + p.regret.note : ''} · ${p.regret.by_name || p.regret.by || ''}`)}">🙏 Regret sent ${fdate(p.regret.at)}</div>` : ''}
+  ${canEdit() && p.sap_status !== 'ignored' ? `<div class="nowrap" style="margin-top:4px"><button class="btn sm" data-mq="${p.id}">📄 Generate quotation</button> <button class="btn sm sec" data-mr="${p.id}">🙏 Regret</button></div>` : ''}`;
 const MF = { tab: 'new', q: '', logF: 'customer' };
 async function viewMail() {
   loading();
@@ -790,16 +857,20 @@ async function viewMail() {
   const draw = async () => {
     if (MF.tab === 'log') return drawLog();
     const rows = rowsNow();
-    $('#mBody').innerHTML = rows.length ? `<div class="tw"><table><tr><th>Company / contact</th><th>Phone / email</th><th>City</th><th>Wants</th><th class="n">Mails</th><th>Last mail</th><th>SAP</th></tr>
+    $('#mBody').innerHTML = rows.length ? `<div class="tw"><table><tr><th>Company / contact</th><th>Phone / email</th><th>City</th><th>Wants</th><th class="n">Mails</th><th>Last mail</th><th>SAP</th><th>Action</th></tr>
       ${rows.slice(0, 500).map(p => `<tr class="click" data-party="${p.id}"><td><b>${esc(p.company || p.contact || p.email)}</b>${p.via_portal ? ` <span class="chip">${esc(p.via_portal)}</span>` : ''}
         <div class="small muted">${esc([p.contact, p.designation].filter(Boolean).join(', '))}${p.gstin ? ' · ' + esc(p.gstin) : ''}</div></td>
         <td class="small">${esc(p.mobile || p.phone || '')}<div class="muted">${esc(p.email || '')}</div></td><td>${esc(p.city || '')}<div class="small muted">${esc(p.state || '')}</div></td>
         <td class="small" style="max-width:320px">${catChip(p.last_category)} ${esc(p.last_summary || '')}${prodText(p.products) ? `<div class="muted">${esc(prodText(p.products))}</div>` : ''}</td>
         <td class="n">${p.mails}</td><td class="nowrap">${fdate(p.last_at)}</td>
         <td>${sapChip(p)}${p.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(p.card_code)}">${esc(p.card_code)}</a> · ${esc(p.match_basis || '')}</div>` : p.suggest_code ? `<div class="small muted">${esc(p.suggest_name || p.suggest_code)}?<br>${esc(p.match_basis || '')}</div>` : ''}
-          ${p.lead_id ? `<div class="small"><a href="#/leads?id=${p.lead_id}">Lead · ${esc(STAGE_L[p.lead_stage] || '')}</a></div>` : ''}</td></tr>`).join('')}</table></div>`
+          ${p.lead_id ? `<div class="small"><a href="#/leads?id=${p.lead_id}">Lead · ${esc(STAGE_L[p.lead_stage] || '')}</a></div>` : ''}</td>
+        <td>${mailActs(p)}</td></tr>`).join('')}</table></div>`
       : `<div class="card empty">${P.length ? 'Nothing here.' : 'No customer mails yet. They appear here after the first mail check.'}</div>`;
-    $$('[data-party]').forEach(r => r.onclick = e => { if (!e.target.closest('a')) partyModal(+r.dataset.party, viewMail); });
+    $$('[data-party]').forEach(r => r.onclick = e => { if (!e.target.closest('a,button')) partyModal(+r.dataset.party, viewMail); });
+    $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq));
+    $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail));
+    $$('#mBody [data-oq]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.oq); });
   };
   const drawLog = async () => {
     const r = await api('/api/crm', { action: 'mail_log', filter: MF.logF, q: MF.q });
@@ -834,7 +905,8 @@ async function partyModal(id, done) {
     ${(p.products || []).length ? `<h3>Requirement</h3><table class="small"><tr><th>Item</th><th>Grade</th><th>Size</th><th class="n">Qty</th></tr>${p.products.map(x => `<tr><td>${esc(x.item)}</td><td>${esc(x.grade || '')}</td><td>${esc(x.size || '')}</td><td class="n">${esc([x.qty, x.unit].filter(Boolean).join(' '))}</td></tr>`).join('')}</table>` : ''}
     <h3>Mails</h3><div class="tw" style="max-height:300px">${mailList(mails)}</div>
     <div class="err" id="pErr"></div>
-    <div class="acts">${ed && p.sap_status !== 'existing' ? (p.lead_id ? `<a class="btn sec" href="#/leads?id=${p.lead_id}">Open lead</a>` : '<button class="btn sec" id="pLead">Create lead</button>') : ''}
+    ${p.quote_id || p.regret ? `<div class="banner" style="margin:10px 0 0">${p.quote_id ? `📄 Quotation <a href="#" id="pOq">${esc(p.quote_ref || '')}</a> ${esc(QT_L[p.quote_status] || '')} ` : ''}${p.regret ? `🙏 Regret sent ${fdt(p.regret.at)} — ${esc(p.regret.reason)}` : ''}</div>` : ''}
+    <div class="acts">${ed ? `<button class="btn" id="pQ">📄 Generate quotation</button><button class="btn sec" id="pRg">🙏 Regret</button>` : ''}${ed && p.sap_status !== 'existing' ? (p.lead_id ? `<a class="btn sec" href="#/leads?id=${p.lead_id}">Open lead</a>` : '<button class="btn sec" id="pLead">Create lead</button>') : ''}
       ${ed && p.sap_status !== 'existing' ? '<button class="btn sec" id="pKyc">Send ledger form</button>' : ''}
       ${p.mobile ? `<a class="btn sec" target="_blank" rel="noopener" href="${esc(waLink(p.mobile, `Dear ${p.contact || 'Sir/Madam'}, thank you for your mail to Bharat Steel (Chennai) Pvt. Ltd.`))}">💬 WhatsApp</a>` : ''}
       <span class="sp"></span><button class="btn sec" onclick="closeModal()">Close</button>${ed ? '<button class="btn" id="pSave">Save</button>' : ''}</div>`, 'wide');
@@ -846,6 +918,9 @@ async function partyModal(id, done) {
   $('#pLink').onclick = () => { if ($('#pCode').value.trim()) save($('#pCode').value.trim()); };
   $$('[data-sap]').forEach(b => b.onclick = () => save(b.dataset.sap));
   if ($('#pLead')) $('#pLead').onclick = async () => { try { await api('/api/crm', { action: 'mail_party_save', id, fields: fields() }); const r = await api('/api/crm', { action: 'mail_party_lead', id }); toast('Lead created'); closeModal(); location.hash = '#/leads?id=' + r.id; } catch (e) { $('#pErr').textContent = e.message; } };
+  if ($('#pQ')) $('#pQ').onclick = () => { closeModal(); quoteFromMail(id); };
+  if ($('#pRg')) $('#pRg').onclick = () => regretModal(id, done);
+  if ($('#pOq')) $('#pOq').onclick = e => { e.preventDefault(); openQuote(p.quote_id); };
   if ($('#pKyc')) $('#pKyc').onclick = () => { const f = fields(); inviteKyc({ company: f.company, contact_person: f.contact, phone: f.mobile || f.phone, email: f.email, lead_id: p.lead_id || undefined }); };
 }
 
@@ -1379,10 +1454,10 @@ function quoteEditor(q0) {
   const save = async () => {
     readLines(); Object.assign(q, readTop()); $('#qErr').textContent = '';
     const body = { action: 'quote_save', id: q.id || null, enquiry_id: q.enquiry_id || null, lead_id: q.lead_id || null, card_code: q.card_code || null,
-      create_enquiry: !!q.create_enquiry, source_doc: q.source_doc || null, ...readTop(),
+      create_enquiry: !!q.create_enquiry, source_doc: q.source_doc || null, mail_party_id: q.mail_party_id || null, ...readTop(),
       lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note })) };
     const r = await api('/api/crm', body);
-    q.id = r.id; q.ref = r.ref; if (r.enquiry_id) q.enquiry_id = r.enquiry_id; q.create_enquiry = false;
+    q.id = r.id; q.ref = r.ref; if (r.enquiry_id) q.enquiry_id = r.enquiry_id; q.create_enquiry = false; q.mail_party_id = null;
     return r;
   };
   if ($('#qSave')) $('#qSave').onclick = async () => { try { const r = await save(); toast(`${r.ref} saved`); closeModal(); route(); } catch (e) { $('#qErr').textContent = e.message; } };

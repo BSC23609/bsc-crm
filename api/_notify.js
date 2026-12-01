@@ -194,6 +194,19 @@ function mailer() {
     auth: { user: env('SMTP_USER'), pass: env('SMTP_PASS') }, connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 20000 });
   return _tx;
 }
+// Regret / any plain staff-written mail to a customer, from the info@ mailbox
+export async function sendPlainEmail({ to, cc, subject, text, replyTo }) {
+  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* settings)' };
+  const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
+  if (!list.length) return { ok: false, message: 'No valid email address' };
+  const ccl = String(cc || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#1E1D1D">${esc(text).replace(/\n/g, '<br>')}</div>`;
+  try {
+    const from = env('SMTP_FROM', 'info@bharatsteels.in');
+    await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: replyTo || from, to: list, ...(ccl.length ? { cc: ccl } : {}), subject, text, html });
+    return { ok: true, message: 'Email sent to ' + list.join(', ') };
+  } catch (e) { _tx = null; return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 160) }; }
+}
 // g: { company, amount, overdue, bills:[{bill_no,bill_date,due_date,days,amount}] }
 export function reminderText(g) {
   return `Dear ${g.company}, this is a gentle reminder from Bharat Steel (Chennai) Pvt. Ltd. An amount of ${inr(g.amount)} is overdue in your account with us against ${g.bills.length} bill(s) past the due date. Kindly arrange the payment at the earliest. Please ignore this message if already paid. For queries call 044 6791 7800.`;
