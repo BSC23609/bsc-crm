@@ -37,6 +37,13 @@ async function receivables() {
 // GET ?code=C10001         -> customer 360 (SAP data + CRM history)
 // GET ?code=..&more=invoices|payments&limit=200
 // POST {action:'profile', code, ...}
+// Reminder recipients: SAP numbers / emails plus any extra ones, cleaned and de-duplicated (numbers by their last 10 digits).
+const tenDigit = p => { const d = String(p || '').replace(/\D/g, '').replace(/^(91|0)(?=[6-9]\d{9}$)/, ''); return /^[6-9]\d{9}$/.test(d) ? d : ''; };
+const uniqPhones = list => [...new Set(list.flatMap(x => String(x || '').split(/[,;\/\n]+/)).map(tenDigit).filter(Boolean))].slice(0, 20);
+const uniqEmails = list => [...new Set(list.flatMap(x => String(x || '').split(/[,;\s]+/)).map(e => e.trim().toLowerCase()).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))].slice(0, 10);
+const sapPhones = inv => uniqPhones(inv.flatMap(r => [r.mobile, r.phone]));
+const sapEmails = inv => uniqEmails(inv.map(r => r.email));
+
 export default route(async (req, res) => {
   const sql = getSql();
   if (req.method === 'POST') {
@@ -64,6 +71,17 @@ export default route(async (req, res) => {
       const ar = await receivables();
       const logo = appUrl() + '/img/bsc-logo.png';
       const known = new Set((await sql`SELECT card_code FROM crm_customers WHERE card_code = ANY(${codes}::text[])`).map(r => r.card_code));
+      // per-customer numbers / emails chosen in the dialog; "extra" ones can be remembered for next time
+      const targets = b.targets && typeof b.targets === 'object' ? b.targets : {};
+      for (const [code, t] of Object.entries(targets)) {
+        if (!codes.includes(code) || !t || !t.save) continue;
+        const ph = Array.isArray(t.extraPhones) ? uniqPhones(t.extraPhones) : null, em = Array.isArray(t.extraEmails) ? uniqEmails(t.extraEmails) : null;
+        if (ph) await sql`INSERT INTO crm_ar_contacts (card_code, phones, updated_by) VALUES (${code}, ${ph}, ${me.email})
+          ON CONFLICT (card_code) DO UPDATE SET phones = EXCLUDED.phones, updated_by = EXCLUDED.updated_by, updated_at = now()`;
+        if (em) await sql`INSERT INTO crm_ar_contacts (card_code, emails, updated_by) VALUES (${code}, ${em}, ${me.email})
+          ON CONFLICT (card_code) DO UPDATE SET emails = EXCLUDED.emails, updated_by = EXCLUDED.updated_by, updated_at = now()`;
+      }
+      const saved = Object.fromEntries((await sql`SELECT card_code, phones, emails FROM crm_ar_contacts WHERE card_code = ANY(${codes}::text[])`).map(r => [r.card_code, r]));
       const one = async code => {
         const inv = ar.rows.filter(r => r.card_code === code);
         if (!inv.length) return { code, ok: false, message: 'No open bills any more' };
@@ -71,9 +89,18 @@ export default route(async (req, res) => {
         const due = inv.filter(r => r.days > 0 && r.amount > 0).sort((x, y) => y.days - x.days);
         const g = { company: inv[0].name, amount: due.reduce((a, r) => a + r.amount, 0), bills: due, maxDays: due.length ? due[0].days : 0 };
         if (g.amount <= 0) return { code, company: g.company, ok: false, message: 'Nothing overdue — no reminder sent' };
-        const phone = inv.map(r => r.mobile).find(p => String(p || '').replace(/\D/g, '').length >= 10) || inv.map(r => r.phone).find(p => /^(\+?91|0)?[6-9]\d{9}$/.test(String(p || '').replace(/[\s-]/g, ''))) || '';
-        const email = inv.map(r => r.email).find(e => /@/.test(e || '')) || '';
-        const [wa, em] = await Promise.all([b.whatsapp === false ? null : sendReminderWhatsApp(phone, g), b.email === false ? null : sendReminderEmail(email, g, logo)]);
+        const t = targets[code] || {};
+        const phones = Array.isArray(t.phones) ? uniqPhones(t.phones) : uniqPhones([...sapPhones(inv), ...(saved[code]?.phones || [])]);
+        const emails = Array.isArray(t.emails) ? uniqEmails(t.emails) : uniqEmails([...sapEmails(inv), ...(saved[code]?.emails || [])]);
+        const phone = phones.join(', '), email = emails.join(', ');
+        const waOne = async () => {
+          if (!phones.length) return { ok: false, message: 'No mobile number' };
+          const rs = [];
+          for (const p of phones) rs.push({ p, r: await sendReminderWhatsApp(p, g) });
+          const okN = rs.filter(x => x.r.ok).length;
+          return { ok: okN > 0, sent: okN, total: rs.length, message: rs.map(x => `${x.p}: ${x.r.ok ? 'sent' : x.r.message}`).join(' · ') };
+        };
+        const [wa, em] = await Promise.all([b.whatsapp === false ? null : waOne(), b.email === false ? null : sendReminderEmail(email, g, logo)]);
         await sql`INSERT INTO crm_ar_reminders (card_code, company, amount, overdue, bills, phone, email, wa_ok, email_ok, detail, sent_by)
           VALUES (${code}, ${g.company}, ${g.amount}, ${g.amount}, ${g.bills.length}, ${phone || null}, ${email || null}, ${wa ? wa.ok : null}, ${em ? em.ok : null},
                   ${JSON.stringify({ wa: wa?.message, email: em?.message })}::jsonb, ${me.email})`;
@@ -100,9 +127,14 @@ export default route(async (req, res) => {
         (SELECT MAX(created_at) FROM crm_activities a WHERE a.card_code = c.card_code) AS last_activity,
         (SELECT COUNT(*)::int FROM crm_activities a WHERE a.card_code = c.card_code AND NOT a.done AND a.follow_up_at IS NOT NULL) AS open_followups
       FROM crm_customers c LEFT JOIN crm_profiles p ON p.card_code = c.card_code WHERE c.card_code = ANY($1::text[])`, [codes]) : [];
-    const rem = codes.length ? await sql`SELECT DISTINCT ON (card_code) card_code, sent_at, sent_by, wa_ok, email_ok, amount::float AS amount FROM crm_ar_reminders
-      WHERE card_code = ANY(${codes}::text[]) ORDER BY card_code, sent_at DESC` : [];
-    return send(res, 200, { rows: ar.rows, fetched: ar.fetched, customers: Object.fromEntries(known.map(k => [k.card_code, k])), reminders: Object.fromEntries(rem.map(r => [r.card_code, r])) });
+    // last WhatsApp and last email reminder per customer, kept apart so each column shows its own status
+    const remWa = codes.length ? await sql`SELECT DISTINCT ON (card_code) card_code, sent_at, sent_by, wa_ok AS ok, phone AS sent_to, detail->>'wa' AS message FROM crm_ar_reminders
+      WHERE card_code = ANY(${codes}::text[]) AND wa_ok IS NOT NULL ORDER BY card_code, sent_at DESC` : [];
+    const remEm = codes.length ? await sql`SELECT DISTINCT ON (card_code) card_code, sent_at, sent_by, email_ok AS ok, email AS sent_to, detail->>'email' AS message FROM crm_ar_reminders
+      WHERE card_code = ANY(${codes}::text[]) AND email_ok IS NOT NULL ORDER BY card_code, sent_at DESC` : [];
+    const contacts = codes.length ? await sql`SELECT card_code, phones, emails FROM crm_ar_contacts WHERE card_code = ANY(${codes}::text[])` : [];
+    const by = rows => Object.fromEntries(rows.map(r => [r.card_code, r]));
+    return send(res, 200, { rows: ar.rows, fetched: ar.fetched, customers: Object.fromEntries(known.map(k => [k.card_code, k])), remWa: by(remWa), remEm: by(remEm), contacts: by(contacts) });
   }
 
   const code = q.get('code');

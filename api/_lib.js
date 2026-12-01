@@ -454,6 +454,9 @@ export function ensureSchema() {
       phone TEXT, email TEXT, wa_ok BOOLEAN, email_ok BOOLEAN, detail JSONB, sent_by TEXT, sent_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`;
     await sql`CREATE INDEX IF NOT EXISTS crm_ar_rem_card ON crm_ar_reminders(card_code, sent_at DESC)`;
+    // Extra WhatsApp numbers / emails for payment reminders, remembered per customer (on top of the SAP ones)
+    await sql`CREATE TABLE IF NOT EXISTS crm_ar_contacts (card_code TEXT PRIMARY KEY, phones TEXT[] NOT NULL DEFAULT '{}', emails TEXT[] NOT NULL DEFAULT '{}',
+      updated_by TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`CREATE TABLE IF NOT EXISTS crm_mail_state (key TEXT PRIMARY KEY, value TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`INSERT INTO crm_config (id, data) VALUES (1, ${JSON.stringify(DEFAULT_CFG)}::jsonb) ON CONFLICT (id) DO NOTHING`;
     // secret part of the inbound-lead webhook address (/hook/wati?t=...), made once

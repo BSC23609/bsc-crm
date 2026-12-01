@@ -203,7 +203,7 @@ export async function sendReminderWhatsApp(phone, g) {
 }
 export async function sendReminderEmail(to, g, logoUrl) {
   if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* settings)' };
-  const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 3);
+  const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   if (!list.length) return { ok: false, message: 'No valid email address' };
   const rows = g.bills.map(b => `<tr><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(b.bill_no)}</td><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(dmy(b.bill_date))}</td>
     <td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(dmy(b.due_date))}</td><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;text-align:right;${b.days > 0 ? 'color:#B42318;font-weight:bold' : ''}">${b.days > 0 ? b.days : '-'}</td>
