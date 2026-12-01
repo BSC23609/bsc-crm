@@ -461,10 +461,11 @@ function arChCell(g, ch, d) {
   const wa = ch === 'wa', rm = ((wa ? d.remWa : d.remEm) || {})[g.code];
   const extra = (d.contacts && d.contacts[g.code] && d.contacts[g.code][wa ? 'phones' : 'emails'] || []).length;
   const has = wa ? g.inv.some(r => arTen(r.mobile) || arTen(r.phone)) : g.inv.some(r => /@/.test(r.email || ''));
-  const btn = canEdit() ? `<button class="btn sm ${has || extra ? '' : 'sec'}" data-arsend="${esc(g.code)}|${ch}" ${!g.over ? 'disabled title="Nothing overdue"' : ''} title="${has || extra ? '' : wa ? 'No mobile in SAP — add numbers in the dialog' : 'No email in SAP — add emails in the dialog'}">${wa ? '💬' : '✉️'} Send</button>` : '';
-  const tag = extra ? ` <span class="chip" title="Extra ${wa ? 'numbers' : 'emails'} saved">+${extra}</span>` : '';
-  const last = rm ? `<div class="small" style="color:${rm.ok ? 'var(--muted)' : 'var(--bad)'}" data-tip="${esc(`${fdt(rm.sent_at)} by ${rm.sent_by || ''}<br>To: ${rm.sent_to || ''}<br>${rm.message || ''}`)}">${rm.ok ? 'Sent' : '⚠️ Failed'} ${fdate(rm.sent_at)}</div>` : '';
-  return btn + tag + last;
+  const btn = canEdit() ? `<button class="btn sm ${has || extra ? '' : 'sec'}" data-arsend="${esc(g.code)}|${ch}" ${!g.over ? 'disabled title="Nothing overdue"' : ''} title="${has || extra ? '' : wa ? 'No mobile in SAP — add numbers in the dialog' : 'No email in SAP — add emails in the dialog'}">${wa ? '💬 Send message' : '✉️ Send mail'}</button>` : '';
+  const tag = extra ? `<span class="chip" title="Extra ${wa ? 'numbers' : 'emails'} saved">+${extra} saved</span>` : '';
+  const last = rm ? `<span style="color:${rm.ok ? 'var(--muted)' : 'var(--bad)'}" data-tip="${esc(`${fdt(rm.sent_at)} by ${rm.sent_by || ''}<br>To: ${rm.sent_to || ''}<br>${rm.message || ''}`)}">${rm.ok ? 'Sent' : '⚠️ Failed'} ${fdate(rm.sent_at)}</span>` : '';
+  const below = [last, tag].filter(Boolean).join(' ');
+  return btn + (below ? `<div class="small" style="margin-top:3px">${below}</div>` : '');
 }
 // One company, one channel: tick the SAP / saved numbers (or emails) and add more, comma separated.
 const arTen = p => { const d = String(p || '').replace(/\D/g, '').replace(/^(91|0)(?=[6-9]\d{9}$)/, ''); return /^[6-9]\d{9}$/.test(d) ? d : ''; };
