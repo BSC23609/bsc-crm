@@ -1317,6 +1317,17 @@ function quoteTotals(q) {
     qty: lines.filter(l => /^(mt|ton|tons|tonne)$/i.test(l.uom || '')).reduce((a, l) => a + (Number(l.qty) || 0), 0) };
 }
 
+// Print a PDF without leaving the app: load it in a hidden frame and open the print dialog; if the browser blocks that, open it in a new tab.
+function printPdf(path, fallback) {
+  const old = document.getElementById('pdfPrint'); if (old) old.remove();
+  const f = document.createElement('iframe');
+  f.id = 'pdfPrint'; f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  let done = false;
+  const open = () => { if (!done) { done = true; window.open(fallback || path, '_blank', 'noopener'); } };
+  f.onload = () => setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); done = true; } catch { open(); } }, 400);
+  setTimeout(() => { if (!done && !f.contentWindow) open(); }, 8000);
+  f.src = path; document.body.appendChild(f);
+}
 function quoteEditor(q0) {
   const q = JSON.parse(JSON.stringify(q0)); q.lines = (q.lines || []).length ? q.lines : [{ uom: 'MT' }];
   // other charges: the saved ones, else the standard labels (old quotations had one freight figure)
@@ -1398,6 +1409,7 @@ function quoteEditor(q0) {
       ${q.id && canEdit() && ['sent', 'expired'].includes(st) ? '<button class="btn sec" id="qRej">Rejected…</button><button class="btn sec" id="qAcc">✓ Accepted (order received)</button>' : ''}
       <span class="sp"></span>
       ${q.id ? `<a class="btn sec" href="${esc(q.link)}" target="_blank" rel="noopener">Open PDF</a>` : ''}
+      <button class="btn sec" id="qPrint">🖨 Print</button>
       <button class="btn sec" onclick="closeModal()">Close</button>
       ${ed ? '<button class="btn sec" id="qSave">Save draft</button><button class="btn" id="qSend">Save & send…</button>' : ''}
     </div>`, 'wide');
@@ -1460,6 +1472,18 @@ function quoteEditor(q0) {
     const r = await api('/api/crm', body);
     q.id = r.id; q.ref = r.ref; if (r.enquiry_id) q.enquiry_id = r.enquiry_id; q.create_enquiry = false; q.mail_party_id = null;
     return r;
+  };
+  // Print: save first (so the print matches the screen), then print the quotation PDF from a hidden frame
+  $('#qPrint').onclick = async () => {
+    const btn = $('#qPrint'); btn.disabled = true; btn.textContent = 'Preparing…'; $('#qErr').textContent = '';
+    try {
+      if (ed) { const r = await save(); toast(`${r.ref} saved`); }
+      if (!q.id) throw new Error('Save the quotation first');
+      const g = await api('/api/crm', { action: 'quote_get', id: q.id });
+      const path = '/q/' + g.quote.token + '?print=' + Date.now();
+      printPdf(path, g.quote.link);
+    } catch (e) { $('#qErr').textContent = e.message; }
+    btn.disabled = false; btn.textContent = '🖨 Print';
   };
   if ($('#qSave')) $('#qSave').onclick = async () => { try { const r = await save(); toast(`${r.ref} saved`); closeModal(); route(); } catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qSend')) $('#qSend').onclick = async () => { try { await save(); sendQuoteModal(q.id); } catch (e) { $('#qErr').textContent = e.message; } };
