@@ -58,7 +58,14 @@ export default route(async (req, res) => {
     const cfg = await loadConfig();
     if (req.method !== 'POST') return send(res, 200, { ok: true, hook, note: 'Google Ads webhook address is correct.' });
     let body; try { body = await readBody(req); } catch { return send(res, 400, { error: 'bad data' }); }
-    if (!cfg.gadsKey || body.google_key !== cfg.gadsKey) return send(res, 401, { error: 'bad key' });
+    if (!cfg.gadsKey || body.google_key !== cfg.gadsKey) {
+      // keep a note so Admin → Website & Google Ads shows that Google did send something, and why it was refused
+      const why = !cfg.gadsKey ? 'refused: no Google Ads key made in the CRM yet' : !body.google_key ? 'refused: Google Ads sent no key — paste the key in the lead form webhook settings'
+        : 'refused: wrong key — the key in Google Ads does not match Admin → Website & Google Ads';
+      await getSql()`INSERT INTO crm_lead_events (channel, ext_id, text, result, ip, payload) VALUES ('gads-refused', ${'r' + Date.now() + Math.random()},
+        ${body.is_test ? 'Google Ads test data' : 'Google Ads lead'}, ${why}, ${clientIp(req)}, ${JSON.stringify({ form_id: body.form_id, campaign_id: body.campaign_id, is_test: body.is_test })}::jsonb)`.catch(() => null);
+      return send(res, 401, { error: 'bad key' });
+    }
     const r = await handleGads(body);
     return send(res, 200, { ok: true, result: r.result });
   }
