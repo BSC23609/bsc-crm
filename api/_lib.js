@@ -410,6 +410,9 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS enquiry_id INT`;
     await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS quote_id INT`;
     await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS regret JSONB`;
+    // mail enquiries recorded with source "Other" (came through a B2B portal such as BildMart): source Email, "Via <portal>" in the detail
+    await sql`UPDATE crm_enquiries e SET source = 'Email', source_detail = left('Via ' || p.via_portal || ' · ' || COALESCE(e.source_detail, ''), 160)
+      FROM crm_mail_party p WHERE p.enquiry_id = e.id AND e.source = 'Other' AND e.created_by IN ('MAIL', 'import') AND COALESCE(e.source_detail, '') LIKE 'Mail:%'`;
     await sql`CREATE INDEX IF NOT EXISTS crm_party_domain ON crm_mail_party(domain)`;
     // Enquiries: actual purchase requests (separate from leads, which are the marketing database of prospects)
     await sql`CREATE TABLE IF NOT EXISTS crm_enquiries (

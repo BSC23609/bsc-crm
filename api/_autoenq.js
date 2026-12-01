@@ -10,6 +10,11 @@ import { sendEnquiryAssigned } from './_notify.js';
 const UNITS = ['MT', 'Kg', 'Nos', 'Sheets', 'Coils', 'Mtr'];
 const d10 = col => `right(regexp_replace(coalesce(${col}, ''), '\\D', '', 'g'), 10)`;
 
+// a mail, possibly forwarded by a B2B portal (IndiaMART, BildMart, TradeIndia…): IndiaMART has its own source, the rest are Email "via <portal>"
+export function mailSource(via, subject) {
+  const v = String(via || '').trim();
+  return { source: /indiamart/i.test(v) ? 'IndiaMART' : 'Email', source_detail: clean([v && !/indiamart/i.test(v) ? 'Via ' + v : '', 'Mail: ' + (subject || '')].filter(Boolean).join(' · '), 160) };
+}
 // lead / form source text -> the Enquiries source list
 export function enqSource(src = '', channel = '') {
   const s = `${src} ${channel}`.toLowerCase();

@@ -7,7 +7,7 @@ import { emailReady, whatsappReady, appUrl, sendKycWhatsApp, sendKycEmail, sendR
 import { runMailSync, mailStatus, sapCheck } from './_mail.js';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
-import { autoEnquiry, toItems, enqSource } from './_autoenq.js';
+import { autoEnquiry, toItems, enqSource, mailSource } from './_autoenq.js';
 import { searchItems, matchItems, itemByCode, priceOf } from './_items.js';
 import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote } from './_quotes.js';
 
@@ -675,7 +675,7 @@ export default route(async (req, res) => {
     for (const m of mails) {
       if (Date.now() - t0 > 90000) { out.more = true; break; }
       const x = m.extracted || {};
-      const r = await autoEnquiry(sql, cfg, { party_id: m.party_id, source: enqSource(m.via_portal || 'mail'), source_detail: clean(`Mail: ${m.subject || ''}`, 160),
+      const r = await autoEnquiry(sql, cfg, { party_id: m.party_id, ...mailSource(m.via_portal, m.subject),
         company: m.company, contact: m.contact, designation: m.designation, phone: m.mobile || m.phone, email: m.email, gstin: m.gstin, address: m.address, city: m.city,
         state: m.state, pincode: m.pincode, card_code: m.card_code, items: toItems(x.products || m.products), at: m.received_at, by: 'import',
         remarks: [x.summary || m.last_summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n') }).catch(() => null);
