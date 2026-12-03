@@ -158,8 +158,10 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
     txt('Commercial Terms & Conditions', L, y + 6, { b: 1, s: 8.4, w: W, a: 'center' });
     y += 22;
     const bk = C.bank || {};
-    const rows = [['Tax', CT.tax], ['Make', X.make || CT.make], ['Payment Terms', q.payment || C.payment], ['Handling', X.handling || CT.handling],
-      ['Transport', X.transport || q.delivery || ''], ['Inspection', CT.inspection],
+    // v2 quotations print exactly what is in the editor (pre-filled, a cleared field is left out); older ones fall back to the standard text
+    const lit = (v, d) => X.v ? v : (v || d);
+    const rows = [['Tax', CT.tax], ['Make', lit(X.make, CT.make)], ['Payment Terms', lit(q.payment, C.payment)], ['Handling', lit(X.handling, CT.handling)],
+      ['Transport', lit(X.transport, q.delivery || '')], ['Inspection', CT.inspection],
       ['Bank', bk.account ? `Bank : ${bk.name || ''}, A/C No : ${bk.account}, IFSC : ${bk.ifsc || ''}, Branch : ${bk.branch || ''}` : ''],
       ['Price Validity', CT.priceValidity], ['Weightment', CT.weightment], ['Others', [CT.others, q.notes, q.terms].filter(Boolean).join('\n')]];
     for (const [k, v] of rows) {
