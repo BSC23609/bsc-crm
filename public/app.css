@@ -78,7 +78,8 @@ tr.click{cursor:pointer}tr.click:hover td{background:#f6f9fd}
 .fg{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:0 14px}
 .modal-bg{position:fixed;inset:0;background:rgba(10,25,55,.45);z-index:50;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:40px 14px}
 .modal{background:#fff;border-radius:14px;padding:20px 22px;width:100%;max-width:640px;box-shadow:0 20px 60px rgba(0,0,0,.25)}
-.modal.wide{max-width:980px}
+.modal.wide{max-width:980px}.modal.xwide{max-width:1200px}
+.qlines{width:100%}.qlines td{vertical-align:top}
 .modal h2{margin:0 0 14px;font-size:17px;color:var(--navy);display:flex;gap:10px;align-items:center}
 .modal .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
 .modal .acts .sp{flex:1}

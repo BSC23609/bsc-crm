@@ -1340,8 +1340,44 @@ function printPdf(path, fallback) {
   setTimeout(() => { if (!done && !f.contentWindow) open(); }, 8000);
   f.src = path; document.body.appendChild(f);
 }
+// Weight per piece (MT) worked out from the size, like SAP's MT conversion: plates / sheets t×w×l, angles, flats, rounds,
+// UC/UB (last figure = kg/m), ISMB / ISMC (IS 808 kg/m) and any "xx kg/m" with a length. Asked size first, else the SAP item's.
+const IS808 = { ISMB: { 100: 11.5, 125: 13, 150: 14.9, 175: 19.3, 200: 25.4, 225: 31.2, 250: 37.3, 300: 46, 350: 52.4, 400: 61.6, 450: 72.4, 500: 86.9, 550: 103.7, 600: 122.6 },
+  ISMC: { 75: 6.8, 100: 9.2, 125: 12.7, 150: 16.4, 175: 19.1, 200: 22.1, 225: 25.9, 250: 30.4, 300: 35.8, 350: 42.1, 400: 49.4 } };
+function pieceWeight(...texts) {
+  const parse = raw => {
+    const t = String(raw || '').toUpperCase().replace(/[×*]/g, 'X').replace(/\s+/g, ' ');
+    if (!t.trim()) return null;
+    const lenM = () => { let m = t.match(/(\d+(?:\.\d+)?)\s*(?:M|MTR|MTRS|METRE|METER|METRES|METERS)\b(?!\s*\/)/); if (m && +m[1] >= 1 && +m[1] <= 24) return +m[1];
+      m = t.match(/X\s*(\d{4,5})\s*(?:MM|L)?\b/g); if (m) { const v = +m[m.length - 1].replace(/\D/g, ''); if (v >= 1000 && v <= 24000) return v / 1000; } return null; };
+    // plate / sheet / chequered: thickness x width x length (mm)
+    let m = t.match(/(\d+(?:\.\d+)?)\s*(?:MM)?\s*X\s*(\d{3,4})\s*(?:MM)?\s*X\s*(\d{3,5})/);
+    if (m && /PLATE|SHEET|CHEQ|CHQ|HR|CR|GP|PM|HRPO|SLAB/.test(t) && +m[1] <= 200 && +m[2] >= 500) {
+      const [th, w, l] = [+m[1], +m[2], +m[3]]; return { mt: th * w * l * 7.85e-9, how: `${th}×${w}×${l} mm` }; }
+    let kgm = null, what = '';
+    if ((m = t.match(/(\d+(?:\.\d+)?)\s*KG\s*\/\s*M/))) { kgm = +m[1]; what = `${kgm} kg/m`; }
+    else if ((m = t.match(/\b(UC|UB|HE|NPB|WPB)\s*(\d{2,4})\s*X\s*(\d{2,4})\s*X\s*(\d{1,3}(?:\.\d+)?)/))) { kgm = +m[4]; what = `${m[1]} ${kgm} kg/m`; }
+    else if ((m = t.match(/\b(ISMB|ISMC|MB|MC|ISJB|NPB)\s*-?\s*(\d{2,3})\b/))) { const tab = IS808[/C/.test(m[1]) ? 'ISMC' : 'ISMB']; kgm = tab[+m[2]] || null; what = kgm ? `${m[1]} ${m[2]} = ${kgm} kg/m` : ''; }
+    else if (/RSJ|JOIST|BEAM/.test(t) && (m = t.match(/(\d{3})\s*X\s*\d{2,3}/)) && IS808.ISMB[+m[1]]) { kgm = IS808.ISMB[+m[1]]; what = `ISMB ${m[1]} = ${kgm} kg/m`; }
+    else if (/ISA|ANGLE/.test(t) && (m = t.match(/(\d{2,3})\s*X\s*(\d{2,3})(?:\s*X\s*(\d{1,2}(?:\.\d+)?))?/))) {
+      const [a, b, th] = m[3] ? [+m[1], +m[2], +m[3]] : [+m[1], +m[1], +m[2]]; if (th < a) { kgm = (a + b - th) * th * 7.85e-3; what = `angle ${a}×${b}×${th} = ${kgm.toFixed(2)} kg/m`; } }
+    else if (/FLAT/.test(t) && (m = t.match(/(\d{2,3})\s*X\s*(\d{1,2}(?:\.\d+)?)/))) { kgm = +m[1] * +m[2] * 7.85e-3; what = `flat ${m[1]}×${m[2]} = ${kgm.toFixed(2)} kg/m`; }
+    else if (/ROUND|\bRB\b|\bRD\b/.test(t) && (m = t.match(/(\d{1,3})\s*(?:MM|DIA|Ø)/))) { kgm = +m[1] * +m[1] * 0.00617; what = `round ${m[1]} = ${kgm.toFixed(2)} kg/m`; }
+    if (!kgm) return null;
+    const L = lenM();
+    return L ? { mt: kgm * L / 1000, how: `${what} × ${L} m` } : { kgm, how: what };
+  };
+  let partial = null;
+  for (const x of texts) { const r = parse(x); if (r?.mt) return r; if (r && !partial) partial = r; }
+  // kg/m from one text, length from another (asked "6 m", item "ISA 90X90X10")
+  if (partial) for (const x of texts) { const L = parse(`ANGLE 1X1X0 ${x}`); const m = String(x || '').toUpperCase().match(/(\d+(?:\.\d+)?)\s*(?:M|MTR|METRE|METER)\b(?!\s*\/)/); if (m && +m[1] >= 1 && +m[1] <= 24) return { mt: partial.kgm * +m[1] / 1000, how: `${partial.how} × ${+m[1]} m` }; }
+  return partial;
+}
+const isMtUnit = u => /^(mt|mts|ton|tons|tonne|tonnes|t)$/i.test(String(u || '').trim());
 function quoteEditor(q0) {
   const q = JSON.parse(JSON.stringify(q0)); q.lines = (q.lines || []).length ? q.lines : [{ uom: 'MT' }];
+  // pieces known but no weight yet (from an enquiry / mail / OCR): fill MT from the size
+  q.lines.forEach(l => { const w = pieceWeight(l.src, l.description); if (w?.mt && Number(l.nos) > 0 && !(Number(l.qty) > 0) && isMtUnit(l.uom || 'MT')) l.qty = Math.round(w.mt * Number(l.nos) * 1000) / 1000; });
   // other charges: the saved ones, else the standard labels (old quotations had one freight figure)
   if (!Array.isArray(q.charges) || !q.charges.length) {
     q.charges = (QDEF.chargeLabels || []).map(label => ({ label, amount: '' }));
@@ -1355,18 +1391,18 @@ function quoteEditor(q0) {
       m.free != null ? `free stock ${num(m.free).toLocaleString('en-IN')} ${m.uom || ''}` : ''].filter(Boolean).join(' · '); };
   const lineRow = (l, i) => `<tr data-li="${i}">
       <td class="small muted">${i + 1}</td>
-      <td style="min-width:300px;position:relative"><input data-f="description" value="${esc(l.description || '')}" placeholder="${ed ? 'Type to search SAP items (e.g. HR plate 10 E350)' : ''}" autocomplete="off" style="width:100%">
+      <td style="min-width:240px;position:relative"><input data-f="description" value="${esc(l.description || '')}" placeholder="${ed ? 'Type to search SAP items (e.g. HR plate 10 E350)' : ''}" autocomplete="off" style="width:100%">
         <div class="small muted">${l.item_code ? `SAP ${esc(l.item_code)}` : (l.description ? '<span class="err">not linked to a SAP item</span>' : '')}${l.src && l.src !== l.description ? ` · asked: “${esc(l.src)}”` : ''}</div>
         ${ed && !l.item_code && (l.matches || []).length ? `<div class="small">Did you mean: ${(l.matches || []).slice(0, 3).map((m, k) => `<a href="#" data-pick="${k}">${esc(m.name)}</a>`).join(' · ')}</div>` : ''}
         <div class="small" style="color:#01578C">${esc(hint(l))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
       <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces (approx.)"></td>
       <td><input data-f="hsn" value="${esc(l.hsn || '')}" style="width:74px"></td>
-      <td><input data-f="qty" type="number" step="0.001" min="0" value="${esc(l.qty ?? '')}" style="width:80px;text-align:right"></td>
+      <td><input data-f="qty" type="number" step="0.001" min="0" value="${esc(l.qty ?? '')}" style="width:80px;text-align:right"><div class="small muted" data-wt style="max-width:120px;line-height:1.25"></div></td>
       <td><input data-f="uom" value="${esc(l.uom || 'MT')}" style="width:54px"></td>
       <td><input data-f="rate" type="number" step="0.01" min="0" value="${esc(l.rate || '')}" style="width:100px;text-align:right"></td>
       <td><input data-f="disc" type="number" step="0.01" min="0" max="100" value="${esc(l.disc || '')}" style="width:54px;text-align:right"></td>
-      <td class="r b" data-amt>${inr2(0)}</td>
+      <td class="r b nowrap" data-amt style="min-width:110px">${inr2(0)}</td>
       <td>${ed ? `<button class="btn sm sec" data-del="${i}" title="Remove line">✕</button>` : ''}</td></tr>`;
   const st = q.status || 'draft';
   modal(`<h2>${q.id ? esc(q.ref) : 'New quotation'} <span class="chip ${QT_C[st]}">${QT_L[st]}</span>${q.enquiry_ref ? ` <span class="small muted">for ${esc(q.enquiry_ref)}</span>` : ''}</h2>
@@ -1385,7 +1421,7 @@ function quoteEditor(q0) {
       <div class="f"><label>Quotation date</label><input id="qD" type="date" value="${esc(d10(q.quote_date) || today())}"></div>
       <div class="f"><label>Valid until</label><input id="qV" type="date" value="${esc(d10(q.valid_until) || '')}"></div>
     </div>
-    <div class="tw" style="overflow:visible"><table class="irow"><tr><th>#</th><th>Item (SAP item master)</th><th class="r">Nos</th><th>HSN</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
+    <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th class="r">Nos</th><th>HSN</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
       <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div>
     ${ed ? '<button class="btn sm sec" id="qAdd">+ Add line</button>' : ''}
     <div style="display:grid;grid-template-columns:1fr 330px;gap:16px;margin-top:10px">
@@ -1424,7 +1460,7 @@ function quoteEditor(q0) {
       <button class="btn sec" id="qPrint">🖨 Print</button>
       <button class="btn sec" onclick="closeModal()">Close</button>
       ${ed ? '<button class="btn sec" id="qSave">Save draft</button><button class="btn" id="qSend">Save & send…</button>' : ''}
-    </div>`, 'wide');
+    </div>`, 'wide xwide');
   if (!ed) $$('.modal input,.modal select,.modal textarea').forEach(x => x.disabled = true);
 
   const readTop = () => ({ company: $('#qC').value, contact: $('#qP').value, phone: $('#qM').value, email: $('#qE').value, gstin: $('#qG').value.toUpperCase(), address: $('#qA').value,
@@ -1447,12 +1483,26 @@ function quoteEditor(q0) {
   // read = false when the lines were just changed in code (picked item, removed line): re-reading the screen would undo it
   const redraw = (read = true) => { if (read) readLines(); $('#qL').innerHTML = q.lines.map(lineRow).join(''); bindLines(); recalc(); };
   const setItem = (i, it) => { const l = q.lines[i]; Object.assign(l, { item_code: it.item_code, description: it.name, hsn: it.hsn || l.hsn || '', uom: it.uom || l.uom || 'MT', _hint: it });
-    if (!Number(l.rate) && it.price) l.rate = Math.round(it.price * 100) / 100; };
+    if (!Number(l.rate) && it.price) l.rate = Math.round(it.price * 100) / 100;
+    const w = pieceWeight(l.src, l.description); if (w?.mt && Number(l.nos) > 0 && isMtUnit(l.uom)) l.qty = Math.round(w.mt * Number(l.nos) * 1000) / 1000; };
+  // Nos ⇄ MT, like SAP: pieces fill the weight, a typed weight (with no pieces) fills the pieces
+  const lineWt = tr => { const l = q.lines[+tr.dataset.li]; return pieceWeight(l.src, tr.querySelector('[data-f="description"]').value); };
+  function showWt(tr) {
+    const w = lineWt(tr), el = tr.querySelector('[data-wt]'); if (!el) return;
+    el.textContent = !w ? '' : w.mt ? `${(w.mt).toFixed(3)} MT/pc · ${w.how}` : `${w.how} — add length (e.g. 6 m) to convert`;
+  }
+  function convert(tr, f) {
+    const w = lineWt(tr), uom = tr.querySelector('[data-f="uom"]').value; if (!w?.mt || !isMtUnit(uom)) return;
+    const n = tr.querySelector('[data-f="nos"]'), qy = tr.querySelector('[data-f="qty"]');
+    if (f === 'nos' && Number(n.value) > 0) qy.value = Math.round(w.mt * Number(n.value) * 1000) / 1000;
+    if (f === 'qty' && Number(qy.value) > 0 && !(Number(n.value) > 0)) n.value = Math.max(1, Math.round(Number(qy.value) / w.mt));
+  }
   let tmr = null;
   function bindLines() {
     $$('#qL tr').forEach(tr => {
       const i = +tr.dataset.li, inp = tr.querySelector('[data-f="description"]'), dd = tr.querySelector('.qdd');
-      tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) recalc(); });
+      tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) { if (x.dataset.f === 'nos' || x.dataset.f === 'qty') convert(tr, x.dataset.f); recalc(); } });
+      showWt(tr);
       tr.querySelectorAll('[data-pick]').forEach(a => a.onclick = e => { e.preventDefault(); readLines(); setItem(i, q.lines[i].matches[+a.dataset.pick]); redraw(false); });
       const del = tr.querySelector('[data-del]'); if (del) del.onclick = () => { readLines(); q.lines.splice(i, 1); if (!q.lines.length) q.lines.push({ uom: 'MT' }); redraw(false); };
       if (!ed) return;
