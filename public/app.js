@@ -1401,7 +1401,9 @@ function pieceWeight(...texts) {
   if (partial) for (const x of texts) { const L = parse(`ANGLE 1X1X0 ${x}`); const m = String(x || '').toUpperCase().match(/(\d+(?:\.\d+)?)\s*(?:M|MTR|METRE|METER)\b(?!\s*\/)/); if (m && +m[1] >= 1 && +m[1] <= 24) return { mt: partial.kgm * +m[1] / 1000, how: `${partial.how} × ${+m[1]} m` }; }
   return partial;
 }
-const q3 = v => (v === '' || v == null || isNaN(Number(v))) ? (v ?? '') : Number(v).toFixed(3);
+// quantity typed with a comma as the decimal point (7,700 = 7.7): first comma → dot, any later dot/comma dropped
+const qtyText = v => { const s = String(v ?? '').replace(/\s/g, '').replace(',', '.'); const i = s.indexOf('.'); return i < 0 ? s : s.slice(0, i + 1) + s.slice(i + 1).replace(/[.,]/g, ''); };
+const q3 = v => { if (v === '' || v == null) return v ?? ''; const n = Number(qtyText(v)); return isNaN(n) ? v : n.toFixed(3); };
 const isMtUnit = u => /^(mt|mts|ton|tons|tonne|tonnes|tonnage|t)$/i.test(String(u || '').trim());
 const showUnit = u => isMtUnit(u || 'MT') ? 'Tonnage' : u;   // MT / MTS shown as Tonnage, like SAP
 // other-charge row: label | per MT or lump sum | value | worked-out amount
@@ -1511,10 +1513,12 @@ function quoteEditor(q0) {
       return basis === 'mt' ? { label: tr.querySelector('[data-c="label"]').value.trim(), basis, rate: v } : { label: tr.querySelector('[data-c="label"]').value.trim(), basis, amount: v }; }),
     extra: { v: 2, transport: $('#qTr').value, make: $('#qMk').value, handling: $('#qHa').value, po_no: $('#qPo').value, lc_no: $('#qLc').value, handler: $('#qHd').value, remark: $('#qRm').value,
       ship: $('#qShS').checked ? { same: true } : { same: false, name: $('#qShN').value, address: $('#qShA').value, gstin: $('#qShG').value.toUpperCase(), state: $('#qShSt').value } } });
-  // quantity / rate typed as text: the dot is always the decimal point (1.700 = 1.7 MT, never 1700), commas are thousands separators
+  // Quantity: a comma or a dot is the decimal point — 7,700 and 7.700 both mean 7.7 MT (never 7700).
+  // Rate / Nos / Disc: commas are thousands separators (66,000 = 66000).
   const NUMF = ['qty', 'rate', 'nos', 'disc'];
   const readLines = () => $$('#qL tr').forEach(tr => { const l = q.lines[+tr.dataset.li]; tr.querySelectorAll('[data-f]').forEach(x => {
-    l[x.dataset.f] = NUMF.includes(x.dataset.f) && x.value.trim() !== '' ? String(Number(x.value.replace(/[,\s]/g, '')) || 0) : x.value; }); });
+    const f = x.dataset.f, v = x.value.trim();
+    l[f] = !NUMF.includes(f) || v === '' ? x.value : String(Number(f === 'qty' ? qtyText(v) : v.replace(/[,\s]/g, '')) || 0); }); });
   const recalc = () => {
     readLines(); Object.assign(q, readTop());
     const t = quoteTotals(q);
@@ -1547,7 +1551,7 @@ function quoteEditor(q0) {
     const w = lineWt(tr), uom = tr.querySelector('[data-f="uom"]').value; if (!w?.mt || !isMtUnit(uom)) return;
     const n = tr.querySelector('[data-f="nos"]'), qy = tr.querySelector('[data-f="qty"]');
     if (f === 'nos' && Number(n.value) > 0) qy.value = q3(w.mt * Number(n.value));
-    if (f === 'qty' && Number(qy.value) > 0 && !(Number(n.value) > 0)) n.value = Math.max(1, Math.round(Number(qy.value) / w.mt));
+    if (f === 'qty' && Number(qtyText(qy.value)) > 0 && !(Number(n.value) > 0)) n.value = Math.max(1, Math.round(Number(qtyText(qy.value)) / w.mt));
   }
   let tmr = null;
   function bindLines() {
