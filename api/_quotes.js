@@ -74,8 +74,11 @@ export async function draftFromEnquiry(sql, cfg, enquiryId) {
     const text = [it.product, it.grade, it.size].filter(Boolean).join(' ');
     const m = text ? await matchItems(text, 3) : [];
     const best = m[0] && m[0].score >= 3 ? m[0] : null;
-    lines.push({ item_code: best?.item_code || null, description: best ? best.name : text, hsn: best?.hsn || null, uom: best?.uom || it.unit || cfg.quote.rateUnit,
-      qty: Number(it.qty) || 0, rate: best ? priceOf(best) || 0 : 0, disc: 0, src: text, matches: m, note: it.notes || null });
+    // enquiry in Kg but the SAP item is sold per tonne: convert, so 1700 Kg becomes 1.700 MT (not 1700 MT)
+    const uom = best?.uom || it.unit || cfg.quote.rateUnit;
+    const kgToMt = /^kgs?$/i.test(String(it.unit || '').trim()) && MT_UNIT.test(String(uom || '').trim());
+    lines.push({ item_code: best?.item_code || null, description: best ? best.name : text, hsn: best?.hsn || null, uom,
+      qty: kgToMt ? Math.round((Number(it.qty) || 0)) / 1000 : Number(it.qty) || 0, rate: best ? priceOf(best) || 0 : 0, disc: 0, src: text, matches: m, note: it.notes || null });
   }
   const today = istToday();
   return { enquiry_id: e.id, enquiry_ref: e.ref, lead_id: e.lead_id, card_code: e.card_code, company: e.company, contact: e.contact, phone: e.phone, email: e.email,

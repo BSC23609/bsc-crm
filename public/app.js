@@ -1523,8 +1523,11 @@ function quoteEditor(q0) {
     $('#qTot').innerHTML = row('Sub total', inr2(t.subtotal)) + t.charges.map(c => row(esc(c.label), inr2(c.amount))).join('')
       + (t.intra ? row(`CGST ${t.pct / 2}%`, inr2(t.cgst)) + row(`SGST ${t.pct / 2}%`, inr2(t.sgst)) : row(`IGST ${t.pct}%`, inr2(t.igst)))
       + (t.round ? row('Round off', inr2(t.round)) : '') + row('Net amount', inr2(t.total), true)
-      + `<div class="small muted" style="margin-top:6px">${t.intra ? 'Tamil Nadu customer → CGST + SGST' : 'Other state → IGST'}${t.qty ? ` · ${num(t.qty).toLocaleString('en-IN')} MT` : ''}</div>`;
+      + `<div class="small muted" style="margin-top:6px">${t.intra ? 'Tamil Nadu customer → CGST + SGST' : 'Other state → IGST'}${t.qty ? ` · ${num(t.qty).toLocaleString('en-IN')} MT` : ''}</div>`
+      + bigQty().map(b => `<div class="small" style="color:var(--bad,#b42318);margin-top:4px">⚠ Line ${b.n}: ${num(b.qty).toLocaleString('en-IN')} MT — check the quantity (Kg typed as MT?)</div>`).join('');
   };
+  // a tonnage line over 200 MT is almost always a typo or Kg entered as tonnes (1700 for 1.7 MT / 17 MT)
+  const bigQty = () => q.lines.map((l, i) => ({ n: i + 1, qty: num(l.qty), mt: isMtUnit(l.uom || 'MT') })).filter(x => x.mt && x.qty > 200);
   // read = false when the lines were just changed in code (picked item, removed line): re-reading the screen would undo it
   const redraw = (read = true) => { if (read) readLines(); $('#qL').innerHTML = q.lines.map(lineRow).join(''); bindLines(); recalc(); };
   const setItem = (i, it) => { const l = q.lines[i]; Object.assign(l, { item_code: it.item_code, description: it.name, hsn: it.hsn || l.hsn || '', uom: showUnit(it.uom || l.uom), _hint: it });
@@ -1576,6 +1579,8 @@ function quoteEditor(q0) {
 
   const save = async () => {
     readLines(); Object.assign(q, readTop()); $('#qErr').textContent = '';
+    const big = bigQty();
+    if (big.length && !confirm(`Please check the quantity:\n${big.map(b => `Line ${b.n}: ${num(b.qty).toLocaleString('en-IN')} MT`).join('\n')}\n\nThat is very large for one quotation — was it entered in Kg? Click OK to save as it is, Cancel to correct it.`)) return;
     const body = { action: 'quote_save', id: q.id || null, enquiry_id: q.enquiry_id || null, lead_id: q.lead_id || null, card_code: q.card_code || null,
       create_enquiry: !!q.create_enquiry, source_doc: q.source_doc || null, mail_party_id: q.mail_party_id || null, ...readTop(),
       lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note })) };
