@@ -530,6 +530,31 @@ export default route(async (req, res) => {
     return send(res, 200, { draft: { ...d, ...computeQuote(cfg, d), lines: x.lines.map(l => ({ ...l, ...computeQuote(cfg, { lines: [l] }).lines[0], matches: l.matches })) },
       sap: { status: chk.status, code: chk.code || chk.suggest || null, name: chk.name || null } });
   }
+  if (b.action === 'enq_ocr') {   // read a customer's PDF / photo (RFQ, BOM, PO, handwritten note, WhatsApp screenshot) into a new enquiry
+    const f = b.file || {};
+    if (!f.data || !/^(application\/pdf|image\/(jpeg|png|webp))$/.test(f.type || '')) return send(res, 400, { error: 'Upload a PDF, JPG, PNG or WEBP file' });
+    if (f.data.length > 4.2e6) return send(res, 400, { error: 'File is too large — keep it under about 3 MB (a phone photo or a PDF of a few pages)' });
+    let x; try { x = await ocrDocument({ data: f.data, type: f.type, name: f.name }); } catch (e) { return send(res, 400, { error: e.message }); }
+    const cu = x.customer || {};
+    const chk = await sapCheck(sql, { company: cu.company || '', phone: cu.phone, email: cu.email, gstin: cu.gstin, city: cu.city });
+    let sapC = null;
+    if (chk.status === 'existing' && chk.code) [sapC] = await sql`SELECT card_code, name, gstin, city, state, phone, email FROM crm_customers WHERE card_code = ${chk.code}`;
+    const UNIT = u => { u = String(u || '').toLowerCase(); return /^(mt|ton|tons|tonne|tonnes|t)$/.test(u) ? 'MT' : /^kgs?$/.test(u) ? 'Kg' : /^(nos?|pcs?|pieces?|numbers?|plates?)$/.test(u) ? 'Nos'
+      : /^sheets?$/.test(u) ? 'Sheets' : /^coils?$/.test(u) ? 'Coils' : /^(m|mtr|mtrs|meters?|metres?)$/.test(u) ? 'Mtr' : 'MT'; };
+    const items = (x.raw || []).slice(0, 40).map(l => {
+      const dims = [l.thickness_mm && l.thickness_mm + 'mm', l.width_mm, l.length_mm].filter(Boolean).join(' x ');
+      const byWeight = l.weight_mt && !/^(mt|ton|tons|tonne|tonnes|t)$/i.test(l.uom || '') && UNIT(l.uom) !== 'MT';
+      return { product: clean(l.product && !/^other$/i.test(l.product) ? l.product : l.description, 120), grade: clean(l.grade, 40),
+        size: clean(l.section_size || dims || '', 80), qty: byWeight ? l.weight_mt : (l.qty || l.weight_mt || 0), unit: byWeight ? 'MT' : (l.qty ? UNIT(l.uom) : 'MT'),
+        note: clean([l.description, l.notes].filter(Boolean).join(' · '), 300) };
+    }).filter(i => i.product);
+    const pre = { company: sapC?.name || cu.company || '', contact: cu.contact || '', phone: phoneDigits(cu.phone) || sapC?.phone || '', email: cu.email || sapC?.email || '',
+      gstin: String(cu.gstin || sapC?.gstin || '').toUpperCase(), address: cu.address || '', city: cu.city || sapC?.city || '', state: cu.state || sapC?.state || '',
+      pincode: cu.pincode || '', items: items.length ? items : [{ unit: 'MT' }], delivery_at: x.delivery || '',
+      source_detail: clean([x.doc_type, x.doc_ref && 'ref ' + x.doc_ref, f.name].filter(Boolean).join(' · '), 160),
+      remarks: [x.doc_ref && `Customer ref: ${x.doc_ref}`, x.payment && `Payment: ${x.payment}`, x.remarks, ...items.filter(i => i.note).map(i => `${i.product}: ${i.note}`)].filter(Boolean).join('\n').slice(0, 2500) };
+    return send(res, 200, { pre, sap: { status: chk.status, code: chk.code || chk.suggest || null, name: chk.name || null }, lines: items.length });
+  }
   if (b.action === 'quote_save') {
     const cfg = await loadConfig();
     try {

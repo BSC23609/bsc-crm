@@ -1143,7 +1143,7 @@ async function viewEnquiries() {
       <select id="es">${opts([['open', 'Open (received / quote shared)'], ['all', 'All stages'], ...d.statuses.map(x => [x, ENQ_L[x]])], EF.status, null)}</select>
       <select id="eo">${opts([[S.me.key, 'My enquiries'], ...S.meta.staff.filter(x => x.email !== S.me.key).map(x => [x.email, x.name || x.email])], EF.owner, 'All owners')}</select>
       <select id="esr">${opts(d.sources, EF.source, 'All sources')}</select>
-      <span class="sp"></span>${isAdmin() ? '<button class="btn sec" id="eImp" title="Record past enquiries from mail, website, Google Ads and WhatsApp">⤓ Import past enquiries</button>' : ''}${canEdit() ? '<button class="btn" id="eNew">+ New enquiry</button>' : ''}<button class="btn sec" id="eX">Export Excel</button></div>
+      <span class="sp"></span>${isAdmin() ? '<button class="btn sec" id="eImp" title="Record past enquiries from mail, website, Google Ads and WhatsApp">⤓ Import past enquiries</button>' : ''}${canEdit() ? '<button class="btn sec" id="eOcr" title="Read a PDF or photo of the customer\'s requirement (RFQ, BOM, PO, handwritten note, WhatsApp screenshot)">📄 From PDF / photo</button><input type="file" id="eOcrF" accept="application/pdf,image/*" hidden><button class="btn" id="eNew">+ New enquiry</button>' : ''}<button class="btn sec" id="eX">Export Excel</button></div>
     <div class="tw" id="eT"></div>`;
   let shown = [];
   const draw = () => {
@@ -1169,6 +1169,7 @@ async function viewEnquiries() {
   $('#eo').onchange = e => { EF.owner = e.target.value; draw(); };
   $('#esr').onchange = e => { EF.source = e.target.value; draw(); };
   if ($('#eNew')) $('#eNew').onclick = () => enquiryModal(null, d);
+  if ($('#eOcr')) { $('#eOcr').onclick = () => $('#eOcrF').click(); $('#eOcrF').onchange = () => { const f = $('#eOcrF').files[0]; $('#eOcrF').value = ''; if (f) enquiryFromFile(f, d); }; }
   if ($('#eImp')) $('#eImp').onclick = async () => {
     const days = prompt('Record enquiries (and their leads) that came in by mail, website, Google Ads and WhatsApp in the last how many days?\n(Ones already on this screen are not repeated.)', '30');
     if (!days) return;
@@ -1532,6 +1533,16 @@ async function sendQuoteModal(id) {
   };
 }
 
+// New enquiry from a customer's PDF / photo: Claude reads it, the form opens filled in for checking
+async function enquiryFromFile(f, d) {
+  if (f.size > 3.2e6) return toast('File is over 3 MB — send a smaller PDF or photo', 5000);
+  modal(`<h2>Reading ${esc(f.name)}…</h2><p class="muted">Claude is reading the customer details and every product line. This takes up to a minute for a long PDF.</p><div class="empty">⏳</div>`);
+  const data = await new Promise((ok, no) => { const rd = new FileReader(); rd.onload = () => ok(String(rd.result).split(',')[1]); rd.onerror = no; rd.readAsDataURL(f); });
+  try {
+    const r = await api('/api/crm', { action: 'enq_ocr', file: { name: f.name, type: f.type || (/\.pdf$/i.test(f.name) ? 'application/pdf' : 'image/jpeg'), data } });
+    await enquiryModal(null, d, { ...r.pre, _ocr: { name: f.name, lines: r.lines } });
+  } catch (e) { modal(`<h2>Could not read the document</h2><p class="err">${esc(e.message)}</p><div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`); }
+}
 async function enquiryModal(id, d, pre = {}) {
 
   const M = S.meta, ed = canEdit();
@@ -1542,6 +1553,8 @@ async function enquiryModal(id, d, pre = {}) {
     <td><select class="iU">${opts(UNITS, x.unit || 'MT', null)}</select></td><td>${ed ? '<button class="btn sm sec iX" title="Remove">✕</button>' : ''}</td></tr>`;
   modal(`<h2>${id ? `${esc(e.ref)} — ${esc(e.company)}` : 'New enquiry'} ${id ? `<span class="chip ${ENQ_C[e.status]}">${ENQ_L[e.status]}</span>` : ''}</h2>
     ${id ? `<p class="small muted" style="margin-top:-8px">Received ${fdate(e.enq_date)} · created by ${esc(staffName(e.created_by))} ${fdt(e.created_at)}</p>` : ''}
+    ${!id && pre._ocr ? `<div class="banner" style="margin:0 0 8px">📄 Filled from <b>${esc(pre._ocr.name)}</b> — ${pre._ocr.lines} product line${pre._ocr.lines === 1 ? '' : 's'} read. Check every field and quantity before creating.</div>` : ''}
+    ${!id && !pre._ocr && canEdit() ? `<div class="toolbar" style="margin:-4px 0 6px"><button class="btn sm sec" id="eOcrIn">📄 Fill from PDF / photo</button><input type="file" id="eOcrInF" accept="application/pdf,image/*" hidden><span class="small muted">RFQ, BOM, PO, handwritten note or WhatsApp screenshot</span></div>` : ''}
     <h3>Customer</h3>
     <div class="fg"><div class="f"><label>Company *</label><input id="eC" value="${esc(e.company || '')}"></div>
       <div class="f"><label>Contact person</label><input id="eP" value="${esc(e.contact || '')}"></div>
@@ -1605,6 +1618,7 @@ async function enquiryModal(id, d, pre = {}) {
       if ($('#eSap') && $('#eSap').dataset.k === mk) $('#eSap').innerHTML = sapBox(r); } catch { /* ignore */ } }, 500); };
   ['#eC', '#eG', '#eM', '#eE', '#eCi', '#ePi'].forEach(s => $(s).addEventListener('change', check));
   if (!id && (pre.company || pre.phone)) check();
+  if ($('#eOcrIn')) { $('#eOcrIn').onclick = () => $('#eOcrInF').click(); $('#eOcrInF').onchange = () => { const f = $('#eOcrInF').files[0]; if (f) enquiryFromFile(f, d); }; }
   if ($('#eLog')) $('#eLog').onclick = () => activityModal({ enquiry_id: id, card_code: e.card_code, type: 'call', owner_email: e.owner_email }, () => enquiryModal(id, d));
   bindTimeline($('#eActs') || document.createElement('div'), () => enquiryModal(id, d), g.activities);
   if ($('#eQt')) $('#eQt').onclick = () => quoteFromEnquiry(id);

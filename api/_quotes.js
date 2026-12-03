@@ -276,5 +276,5 @@ export async function ocrDocument({ data, type, name }) {
       src: clean(l.description, 300), matches: m,
       note: [l.weight_mt || isWeight ? '' : (l.qty ? `${l.qty} ${l.uom || ''} — enter weight in MT` : ''), l.notes].filter(Boolean).join('; ') || null });
   }
-  return { doc_type: x.doc_type || null, doc_ref: x.doc_ref || null, customer: x.customer || {}, lines, delivery: x.delivery || null, payment: x.payment_terms || null, remarks: x.remarks || null };
+  return { doc_type: x.doc_type || null, doc_ref: x.doc_ref || null, customer: x.customer || {}, lines, raw: x.lines || [], delivery: x.delivery || null, payment: x.payment_terms || null, remarks: x.remarks || null };
 }
