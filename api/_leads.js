@@ -12,9 +12,12 @@
 // Only chats sorted to BSC become leads, owned by the salespeople of their BSC category.
 import { getSql, clean, cleanMulti, loadConfig, audit, phoneDigits, emailOk } from './_lib.js';
 import { sapCheck } from './_mail.js';
-import { sendLeadAssigned } from './_notify.js';
+import { sendLeadAssigned, watiMedia } from './_notify.js';
+import { put } from '@vercel/blob';
+import { blobReady, blobAccess } from './_blob.js';
+import { ocrDocument } from './_quotes.js';
 import { claudeMessages } from './_ai.js';
-import { autoEnquiry, toItems, enqSource, previousOwner } from './_autoenq.js';
+import { autoEnquiry, toItems, enqSource, previousOwner, channelOwner } from './_autoenq.js';
 
 const env = (...ks) => { for (const k of ks) { const v = String(process.env[k] ?? '').trim().replace(/^['"]|['"]$/g, ''); if (v) return v; } return ''; };
 const istToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -133,7 +136,9 @@ async function logMessage(sql, { leadId = null, card = null, owner = null, text 
 
 // x: { channel, name, company, phone, email, city, text, source, source_detail, category, owner? }
 export async function createInboundLead(sql, cfg, x) {
-  const owner = x.owner !== undefined ? x.owner : ((await previousOwner(sql, { phone: x.phone, email: x.email, company: x.company }).catch(() => null)) || await pickOwner(sql, cfg, x.category));
+  // online leads (website, Google Ads, WhatsApp) → the online-leads owner first; else same customer → previous owner, else by category
+  const owner = x.owner !== undefined ? x.owner : ((await channelOwner(sql, cfg, 'online').catch(() => null))
+    || (await previousOwner(sql, { phone: x.phone, email: x.email, company: x.company }).catch(() => null)) || await pickOwner(sql, cfg, x.category));
   const chk = await sapCheck(sql, { company: x.company || '', phone: x.phone, email: x.email, city: x.city });
   const company = clean(x.company || x.name || (x.phone ? 'WhatsApp ' + x.phone : 'Unknown'), 200);
   const notes = [x.text ? `${x.textLabel || 'Messages so far'}:\n${cleanMulti(x.text, 1500)}` : '', x.company ? '' : 'Company name not given yet — update it after the first call.'].filter(Boolean).join('\n');
@@ -181,6 +186,35 @@ export async function contactToLead(sql, cfg, c, { owner } = {}) {
   return r;
 }
 
+/* ---------------- pictures / documents customers send on WhatsApp ---------------- */
+// Saved to file storage (shown under Attachments on the customer's lead, matched by mobile) and, for a photo or PDF,
+// read by Claude like an uploaded RFQ: the steel items become enquiry lines.
+const MEDIA = ['image', 'document', 'video', 'audio', 'voice', 'sticker'];
+async function saveWaMedia(sql, p, p10) {
+  const m = await watiMedia(p.data || p.mediaUrl || p.fileName);
+  const out = { name: m.name, type: m.type, items: [], summary: '', fileId: null };
+  if (m.buf.length > 15 * 1024 * 1024) { out.note = 'over 15 MB, not saved'; return out; }
+  if (blobReady()) {
+    const safe = (m.name.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+/, '') || 'file').slice(-100);
+    const b = await put(`wa/${p10}/${safe}`, m.buf, { access: blobAccess(), contentType: m.type, addRandomSuffix: true });
+    const [f] = await sql`INSERT INTO crm_files (kind, ref, doc_type, name, size, content_type, url, pathname, uploaded_by)
+      VALUES ('wa', ${p10}, ${clean(p.type, 20) || 'file'}, ${clean(m.name, 160)}, ${m.buf.length}, ${m.type}, ${b.url}, ${b.pathname}, 'WATI') RETURNING id`;
+    out.fileId = f.id;
+  } else out.note = 'file storage not connected — not saved';
+  const readable = /^image\/(jpeg|png|webp)$/.test(m.type) || /pdf/.test(m.type);
+  if (readable && m.buf.length < 4.5e6 && (process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY)) {
+    try {
+      const x = await ocrDocument({ data: m.buf.toString('base64'), type: m.type, name: m.name });
+      out.items = (x.raw || []).map(r => {
+        const dims = [r.thickness_mm, r.width_mm, r.length_mm].filter(v => v).join(' x ');
+        return { item: r.product || r.description, grade: r.grade, size: r.section_size || dims, qty: r.weight_mt || r.qty, unit: r.weight_mt ? 'MT' : r.uom };
+      }).filter(i => i.item);
+      out.summary = out.items.slice(0, 6).map(i => [i.item, i.grade, i.size, i.qty ? `${i.qty} ${i.unit || ''}`.trim() : ''].filter(Boolean).join(' ')).join('; ') + (out.items.length > 6 ? ` +${out.items.length - 6} more` : '');
+    } catch (e) { out.ocr = /No items/.test(e.message) ? 'no steel items seen' : e.message; }
+  }
+  return out;
+}
+
 /* ---------------- webhook ---------------- */
 export async function handleWati(payload, { test = false } = {}) {
   const sql = getSql();
@@ -191,7 +225,7 @@ export async function handleWati(payload, { test = false } = {}) {
   const phone = waPhone(p.waId);
   if (!phone) return { result: 'ignored (no number)', logged: false };
   const name = clean(p.senderName, 120);
-  const text = ev === 'message' ? cleanMulti(p.text || p.listReply?.title || p.buttonReply?.text || p.interactiveButtonReply?.title || (p.type && p.type !== 'text' ? `[${p.type}]` : ''), 2000) : '';
+  let text = ev === 'message' ? cleanMulti(p.text || p.listReply?.title || p.buttonReply?.text || p.interactiveButtonReply?.title || (p.type && p.type !== 'text' ? `[${p.type}]` : ''), 2000) : '';
   const operator = clean(p.operatorEmail || p.operatorName, 160).toLowerCase() || null;
   const ad = clean(p.sourceId || p.sourceUrl, 300) || null;
   const ext = String(p.whatsappMessageId || p.id || `${p.waId}-${p.timestamp || p.created || Date.now()}`) + (ev === 'message' ? '' : ':new');
@@ -210,12 +244,36 @@ export async function handleWati(payload, { test = false } = {}) {
     const [st] = await sql.query(`SELECT name FROM crm_users WHERE ${d10('mobile')} = $1 LIMIT 1`, [p10]);
     if (st) return done(`ignored: staff number (${st.name})`);
   }
+  // a picture / PDF the customer sent: save it and read the steel items in it
+  let media = null;
+  const [prior] = await sql`SELECT status, lead_id FROM crm_wa_contacts WHERE phone = ${phone}`;
+  const otherCo = prior && !prior.lead_id && ['metfraa', 'crayon', 'not_lead'].includes(prior.status);   // Metfraa / Crayon chats: their pictures are not ours to keep
+  if (ev === 'message' && !otherCo && MEDIA.includes(String(p.type || '').toLowerCase()) && (p.data || p.mediaUrl)) {
+    media = await saveWaMedia(sql, p, p10).catch(e => ({ error: e.message, items: [] }));
+    const cap = cleanMulti(p.text, 1000);
+    text = [cap, `[${p.type}${media.summary ? ': ' + media.summary : media.error ? ' — not saved: ' + media.error : media.note ? ' — ' + media.note : ' saved'}]`].filter(Boolean).join('\n');
+    await sql`UPDATE crm_lead_events SET text = ${text} WHERE id = ${evId}`;
+  }
+  const mediaTxt = media ? (media.error ? `; ${p.type} not saved (${media.error})` : `; ${p.type} ${media.note || 'saved'}${media.items.length ? `, ${media.items.length} item(s) read` : media.ocr ? ` (${media.ocr})` : ''}`) : '';
+  const mediaEnquiry = async (leadId, owner, company) => {
+    if (!media?.items?.length) return '';
+    const e = await autoEnquiry(sql, cfg, { lead_id: leadId, owner, source: 'WhatsApp', company, phone, by: 'WATI', items: toItems(media.items),
+      remarks: `From a WhatsApp ${p.type}: ${media.summary}` }).catch(() => null);
+    return e ? `; enquiry ${e.ref} ${e.created ? 'opened' : 'updated'} with the items` : '';
+  };
+
   // already a BSC lead -> message goes to its timeline
   const [lead] = await sql.query(`SELECT id, owner_email, company FROM crm_leads WHERE ${d10('phone')} = $1 ORDER BY id DESC LIMIT 1`, [p10]);
   if (lead) {
     await sql`UPDATE crm_leads SET last_inbound_at = now() WHERE id = ${lead.id}`;
-    const logged = await logMessage(sql, { leadId: lead.id, owner: lead.owner_email, text });
-    return done(`existing lead #${lead.id} (${lead.company})${logged ? ': message added to its timeline' : ''}`, lead.id);
+    let logged;
+    if (media) {   // every picture gets its own timeline entry (normal messages are grouped per 2 hours)
+      await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, done, owner_email, created_by)
+        VALUES (${lead.id}, 'whatsapp', ${`WhatsApp ${p.type} received — see Attachments`}, ${text}, true, ${lead.owner_email}, 'WATI')`;
+      logged = true;
+    } else logged = await logMessage(sql, { leadId: lead.id, owner: lead.owner_email, text });
+    const en = await mediaEnquiry(lead.id, lead.owner_email, lead.company);
+    return done(`existing lead #${lead.id} (${lead.company})${logged ? ': message added to its timeline' : ''}${mediaTxt}${en}`, lead.id);
   }
 
   // remember the chat for this number
@@ -259,7 +317,8 @@ export async function handleWati(payload, { test = false } = {}) {
   if (r.duplicate && !r.id) return done('duplicate lead (same number arrived twice at once)');
   const who = r.owner ? `assigned to ${r.ownerName}` : 'unassigned';
   const note = r.notified ? (r.notified.ok ? ', owner told on WhatsApp' : `, owner not told: ${r.notified.message}`) : '';
-  return done(`new lead #${r.id} — ${label} (${s.how}${s.note ? ': ' + s.note : ''}), ${who}${note}${chk.status === 'possible' ? `; may be SAP customer ${chk.suggest}` : ''}`, r.id);
+  const en = r.id ? await mediaEnquiry(r.id, r.owner, c.name) : '';
+  return done(`new lead #${r.id} — ${label} (${s.how}${s.note ? ': ' + s.note : ''}), ${who}${note}${chk.status === 'possible' ? `; may be SAP customer ${chk.suggest}` : ''}${mediaTxt}${en}`, r.id);
 }
 
 /* ---------------- website forms and Google Ads lead forms ---------------- */

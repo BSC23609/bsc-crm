@@ -48,6 +48,28 @@ function watiBase() {
   for (const t of ['/api/v1/sendTemplateMessage', '/api/v1', '/api/v2']) if (b.endsWith(t)) b = b.slice(0, -t.length);
   return b;
 }
+// A picture / document a customer sent on WhatsApp: WATI's webhook gives a link (…/showFile?fileName=data/images/x.jpg) that
+// needs our WATI token; fetch it through the API (getMedia), else the link itself.
+export async function watiMedia(ref) {
+  const token = env('WATI_TOKEN');
+  if (!watiBase() || !token) throw new Error('WATI is not set up (WATI_BASE_URL / WATI_TOKEN)');
+  const auth = /^bearer /i.test(token) ? token : `Bearer ${token}`;
+  let fileName = null, isUrl = false;
+  try { const u = new URL(ref); isUrl = true; fileName = u.searchParams.get('fileName'); } catch { fileName = String(ref || ''); }
+  const tries = [...(fileName ? [`${watiBase()}/api/v1/getMedia?fileName=${encodeURIComponent(fileName)}`] : []), ...(isUrl ? [ref] : [])];
+  let why = 'no media link';
+  for (const url of tries) {
+    try {
+      const r = await fetch(url, { headers: { Authorization: auth, 'User-Agent': 'Mozilla/5.0 (compatible; BSC-CRM/1.0)' }, signal: AbortSignal.timeout(30000) });
+      const type = (r.headers.get('content-type') || '').split(';')[0].trim();
+      if (!r.ok || /json|html/.test(type)) { why = `WATI HTTP ${r.status}`; continue; }
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (!buf.length) { why = 'empty file'; continue; }
+      return { buf, type: type || 'application/octet-stream', name: (fileName || '').split('/').pop() || 'whatsapp-file' };
+    } catch (e) { why = e.message; }
+  }
+  throw new Error('Could not download the file from WATI: ' + why);
+}
 export function waNumber(raw) {
   // SAP fields often hold several numbers ("98401 81909, 9840067170, 044-42107549"): use the first Indian mobile.
   const parts = String(raw || '').split(/[,;/|]|\s{2,}|\bor\b|&/i).map(p => p.replace(/\D/g, '')).filter(Boolean);

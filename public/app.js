@@ -300,13 +300,13 @@ function sapWarn(s) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, leads: viewLeads, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin };
+const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin };
 function route() {
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
   S.hq = new URLSearchParams(qs || '');
   const parts = path.split('/');
   const fn = ROUTES[parts[0]] || viewDash;
-  const navKey = { '': 'dash', c: 'customers' }[parts[0]] ?? parts[0];
+  const navKey = { '': 'dash', c: 'customers', leadteam: 'leads' }[parts[0]] ?? parts[0];
   $$('#nav a').forEach(a => a.classList.toggle('on', a.dataset.r === (navKey || 'dash')));
   closeModal(); window.scrollTo(0, 0);
   fn(...parts.slice(1).map(decodeURIComponent)).catch(e => { $('#main').innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; });
@@ -1761,7 +1761,7 @@ async function viewLeads() {
     <div class="toolbar"><input type="search" id="lq" placeholder="Search leads"><select id="lfs">${opts([['', 'All sources'], ...d.sources.map(x => [x, x])], LF.src, null)}</select>
       <select id="lfo">${opts([['', 'All owners'], ['-', 'Unassigned'], ['me', 'My leads'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], LF.own, null)}</select>
       <select id="lfc">${opts([['', 'All categories'], ...d.categories.map(c => [c.key, c.label]), ['-', 'No category']], LF.cat, null)}</select>
-      <span class="small muted" id="lcnt"></span><span class="sp"></span><button class="btn ${d.toSort ? 'warn' : 'sec'}" id="lSort">To sort${d.toSort ? ` (${d.toSort})` : ''}</button>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
+      <span class="small muted" id="lcnt"></span><span class="sp"></span><a class="btn sec" href="#/leadteam">📊 Team dashboard</a><button class="btn ${d.toSort ? 'warn' : 'sec'}" id="lSort">To sort${d.toSort ? ` (${d.toSort})` : ''}</button>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
     ${d.toSort ? `<div class="banner warn small" style="margin-bottom:10px">${d.toSort} WhatsApp chat${d.toSort === 1 ? '' : 's'} could not be sorted automatically (Bharat Steel, Metfraa or Crayon?). <a href="#" id="lSort2">Sort now</a></div>` : ''}
     <div class="kanban" id="kb"></div>`;
   const draw = () => {
@@ -1836,11 +1836,13 @@ async function leadModal(l, d) {
     <div class="f"><label>Owner</label><select id="low">${opts(M.staff.map(s => [s.email, s.name || s.email]), l.owner_email || (l.id ? '' : S.me.key), l.id && !l.owner_email ? '— unassigned (saving assigns it to you) —' : null)}</select></div><div class="f"><label>SAP code (once created)</label><input id="lcc" value="${esc(l.card_code || '')}" placeholder="e.g. C10234"></div></div>
     <div id="lSap" data-k="L${l.id || 'new'}-${Date.now()}" style="margin:0 0 10px">${l.id && l.sap_status ? sapBox({ status: l.sap_status, code: l.sap_status === 'existing' ? l.suggest_code : null, suggest: l.suggest_code, basis: l.match_basis }) : '<div class="small muted">SAP check runs when you fill company, GSTIN, phone or pincode.</div>'}</div>
     <div class="f"><label>Notes</label><textarea id="ln">${esc(l.notes || '')}</textarea></div>
+    ${l.id ? `<h2 style="font-size:14px;margin-top:6px">Attachments ${canEdit() ? '<label class="btn sm sec" style="cursor:pointer">📎 Add files<input type="file" id="lFile" multiple hidden></label>' : ''}</h2><div id="lFiles" class="small muted">Loading…</div>` : ''}
     ${l.id ? `<h2 style="font-size:14px;margin-top:6px">Activity ${canEdit() ? '<button class="btn sm sec" id="lAct">+ Log</button>' : ''}</h2>${acts.length ? timeline(acts, true) : '<div class="muted small">No activity yet.</div>'}` : ''}
     <div class="err" id="lErr"></div>
     <div class="acts">${l.id && isAdmin() ? '<button class="btn danger" id="lDel">Delete</button>' : ''}${l.id && canEdit() && !l.kyc_id ? '<button class="btn sec" id="lKyc">Send ledger form</button>' : ''}${l.id && canEdit() ? '<button class="btn sec" id="lEnq">+ Create enquiry</button>' : ''}<span class="sp"></span>
       <button class="btn sec" onclick="closeModal()">Close</button>${ro ? '' : '<button class="btn" id="lGo">Save</button>'}</div>`, 'wide');
   bindTimeline($('#modalRoot'), viewLeads, acts);
+  if (l.id) leadFiles(l.id);
   if ($('#lAct')) $('#lAct').onclick = () => activityModal({ lead_id: l.id, type: 'call' }, () => { viewLeads(); });
   if ($('#lKyc')) $('#lKyc').onclick = () => inviteKyc({ company: l.company, phone: l.phone, email: l.email, contact_person: l.contact, lead_id: l.id });
   if ($('#lEnq')) $('#lEnq').onclick = async () => { const ed = await api('/api/crm', { action: 'enq_list' });
@@ -1860,6 +1862,84 @@ async function leadModal(l, d) {
       closeModal(); toast('Lead saved'); viewLeads();
     } catch (e) { $('#lErr').textContent = e.message; }
   };
+}
+
+// Files on a lead: added by the sales team, or images / documents the customer sent on WhatsApp (saved from WATI)
+let blobMod = null;
+async function leadFiles(id) {
+  const box = $('#lFiles'); if (!box) return;
+  const d = await api('/api/crm', { action: 'lead_files', id });
+  const size = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  const isImg = f => /^image\//.test(f.content_type || '');
+  box.className = '';
+  box.innerHTML = (d.rows.length ? `<div style="display:flex;flex-wrap:wrap;gap:8px">${d.rows.map(f => `<div class="card" style="margin:0;padding:6px 8px;width:220px">
+      ${isImg(f) ? `<a href="/api/files?id=${f.id}" target="_blank" rel="noopener"><img src="/api/files?id=${f.id}" alt="" loading="lazy" style="width:100%;height:110px;object-fit:cover;border-radius:4px;background:#f2f4f7"></a>` : ''}
+      <div class="small" style="word-break:break-all"><a href="/api/files?id=${f.id}" target="_blank" rel="noopener">${esc(f.name)}</a></div>
+      <div class="small muted">${f.kind === 'wa' ? '💬 sent on WhatsApp' : esc(f.by_name || f.uploaded_by || '')} · ${fdt(f.created_at)}${f.size ? ' · ' + size(f.size) : ''}
+        ${f.uploaded_by === S.me.key || isAdmin() ? ` · <a href="#" data-fdel="${f.id}">delete</a>` : ''}</div></div>`).join('')}</div>`
+    : '<div class="small muted">No files yet.</div>')
+    + (d.storage.ready ? '' : '<div class="small" style="color:var(--bad,#b42318);margin-top:4px">File storage is not connected in Vercel yet (Storage → Blob), so files cannot be added.</div>');
+  $$('[data-fdel]', box).forEach(a => a.onclick = async e => { e.preventDefault(); if (!confirm('Delete this file?')) return;
+    await api('/api/crm', { action: 'lead_file_delete', file_id: +a.dataset.fdel }); leadFiles(id); });
+  const inp = $('#lFile');
+  if (inp) inp.onchange = async () => {
+    const files = [...inp.files]; inp.value = '';
+    if (!files.length) return;
+    if (!d.storage.ready) return toast('File storage is not connected yet');
+    for (const file of files) {
+      if (file.size > 15 * 1024 * 1024) { toast(file.name + ' is over 15 MB'); continue; }
+      box.insertAdjacentHTML('afterbegin', `<div class="small muted" data-up>Uploading ${esc(file.name)}…</div>`);
+      try {
+        if (!blobMod) blobMod = await import('/blob-client.js');
+        const up = d.storage.mode === 'presigned' ? blobMod.uploadPresigned : blobMod.upload;
+        const safe = (file.name.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+/, '') || 'file').slice(-100);
+        const blob = await up(`lead/${id}/staff/${safe}`, file, { access: d.storage.access, handleUploadUrl: '/api/upload', contentType: file.type || undefined });
+        await api('/api/crm', { action: 'lead_file_add', id, name: file.name, size: file.size, type: file.type, url: blob.url, pathname: blob.pathname });
+      } catch (e) { toast('Upload failed: ' + (e.message || e)); }
+    }
+    leadFiles(id);
+  };
+}
+
+// Person-wise leads dashboard: who called, who updated, who handed leads to others
+let LT = null;
+async function viewLeadTeam() {
+  loading();
+  const t = today(), m1 = t.slice(0, 8) + '01';
+  LT = LT || { from: m1, to: t };
+  const d = await api('/api/crm', { action: 'lead_team', from: LT.from, to: LT.to });
+  const rows = d.rows.filter(r => r.open || r.received || r.calls || r.updated || r.assigned_out || r.assigned_in || r.won || r.lost);
+  const tot = k => rows.reduce((a, r) => a + (r[k] || 0), 0);
+  const n = v => v ? `<b>${v}</b>` : '<span class="muted">0</span>';
+  const presets = [['Today', t, t], ['Last 7 days', new Date(Date.now() - 6 * 864e5 + 330 * 6e4).toISOString().slice(0, 10), t], ['This month', m1, t]];
+  $('#main').innerHTML = `<h1 class="pg">Leads — team dashboard</h1><p class="pgsub">Per salesperson for the chosen dates: how many leads they called, updated, and handed on to someone else. <a href="#/leads">← Back to leads</a></p>
+    <div class="toolbar"><input type="date" id="ltF" value="${d.from}"> to <input type="date" id="ltT" value="${d.to}">${presets.map(([l, f, to], i) => `<button class="btn sm sec" data-pr="${i}">${l}</button>`).join('')}</div>
+    <div class="kpis">
+      <div class="kpi"><div class="l">Calls logged</div><div class="v">${tot('calls')}</div><div class="s">on ${tot('called_leads')} leads</div></div>
+      <div class="kpi"><div class="l">Leads updated</div><div class="v">${tot('updated')}</div><div class="s">saved or activity logged</div></div>
+      <div class="kpi"><div class="l">Handed to others</div><div class="v">${tot('assigned_out')}</div><div class="s">owner changed to another person</div></div>
+      <div class="kpi"><div class="l">New leads received</div><div class="v">${tot('received')}</div><div class="s">${tot('untouched')} still "New" (not contacted)</div></div></div>
+    <div class="card"><div class="tw"><table><tr><th>Salesperson</th><th class="n" title="Open leads they own now">Open leads</th><th class="n" title="Leads that came to them in these dates">Received</th>
+      <th class="n" title="Calls logged on leads, plus call-back follow-ups marked done">Calls</th><th class="n" title="Different leads called">Leads called</th>
+      <th class="n" title="Different leads saved or with an activity logged">Updated</th><th class="n" title="Leads they gave to another salesperson">Assigned to others</th>
+      <th class="n" title="Leads others gave to them">Got from others</th><th class="n">Quoted</th><th class="n">Won</th><th class="n">Lost</th>
+      <th class="n" title="Open leads they own still in stage New">Not contacted</th><th class="n" title="Open leads with the next action date passed">Overdue</th></tr>
+      ${rows.length ? rows.map(r => `<tr><td><b>${esc(r.name || r.k)}</b>${r.designation ? `<div class="small muted">${esc(r.designation)}</div>` : ''}</td>
+        <td class="n">${n(r.open)}</td><td class="n">${n(r.received)}</td><td class="n">${n(r.calls)}</td><td class="n">${n(r.called_leads)}</td><td class="n">${n(r.updated)}</td>
+        <td class="n">${r.assigned_out ? `<a href="#" data-ho="${esc(r.k)}"><b>${r.assigned_out}</b></a>` : n(0)}</td><td class="n">${n(r.assigned_in)}</td><td class="n">${n(r.quoted)}</td><td class="n">${n(r.won)}</td><td class="n">${n(r.lost)}</td>
+        <td class="n">${r.untouched ? `<span class="chip warn">${r.untouched}</span>` : n(0)}</td><td class="n">${r.overdue ? `<span class="chip bad">${r.overdue}</span>` : n(0)}</td></tr>`).join('') : '<tr><td colspan="13" class="muted">No lead work in these dates.</td></tr>'}
+    </table></div>
+    <p class="small muted" style="margin:8px 0 0">Assigned to others, Got from others, Quoted, Won and Lost are counted from ${d.log_since ? fdate(d.log_since) : 'today'} (when this tracking started); calls and updates include earlier history.</p></div>
+    <div class="card"><h2>Handed over <span class="small muted">(${d.handoffs.length})</span></h2><div id="ltHo">${hoTable(d.handoffs)}</div></div>`;
+  function hoTable(list) {
+    return list.length ? `<div class="tw"><table class="small"><tr><th>When</th><th>Lead</th><th>By</th><th>From</th><th>To</th></tr>${list.map(h => `<tr><td class="nowrap">${fdt(h.at)}</td>
+      <td><a href="#/leads?id=${h.lead_id}">${esc(h.company || '#' + h.lead_id)}</a></td><td>${esc(staffName(h.who))}</td><td>${h.from_owner ? esc(staffName(h.from_owner)) : '<span class="muted">unassigned</span>'}</td><td><b>${esc(staffName(h.to_owner))}</b></td></tr>`).join('')}</table></div>` : '<div class="small muted">None in these dates.</div>';
+  }
+  const go = () => { LT = { from: $('#ltF').value || m1, to: $('#ltT').value || t }; viewLeadTeam(); };
+  $('#ltF').onchange = go; $('#ltT').onchange = go;
+  $$('[data-pr]').forEach(b => b.onclick = () => { const p = presets[+b.dataset.pr]; LT = { from: p[1], to: p[2] }; viewLeadTeam(); });
+  $$('[data-ho]').forEach(a => a.onclick = e => { e.preventDefault(); const k = a.dataset.ho; $('#ltHo').innerHTML = hoTable(d.handoffs.filter(h => h.who === k)) + '<div class="small"><a href="#" id="ltAll">show everyone</a></div>';
+    $('#ltAll').onclick = ev => { ev.preventDefault(); $('#ltHo').innerHTML = hoTable(d.handoffs); }; $('#ltHo').scrollIntoView({ behavior: 'smooth' }); });
 }
 
 /* ================================================================= LEDGER (KYC) FORMS */
@@ -2353,6 +2433,13 @@ async function adminWati() {
     <div class="f"><label>Ignore first messages containing (comma separated)</label><input id="wIg" value="${esc((w.ignoreWords || []).join(', '))}" placeholder="resume, vacancy, career"><div class="small muted">e.g. job seekers. Whole words, so "job" would also block "job work" — avoid it.</div></div>
   </div>
 
+  <div class="card" style="max-width:980px"><h2>First owner of new leads</h2>
+    <p class="small muted">New leads go to this person first, whoever the customer bought from before and whatever the category. They call, update the lead and hand it to the right salesperson (change the Owner on the lead). Choose "off" to use the category rules below instead.</p>
+    <div class="fg">${[['online', 'Online leads — website form, Google Ads form, WhatsApp (WATI)', 'Vijayalakshmi'], ['mail', 'Mail leads — enquiries mailed to info@bharatsteels.in', 'Varsha']].map(([k, l, nm]) => {
+      const cur = w[k + 'Owner'] === '' ? '' : (w[k + 'Owner'] || d.chOwners[k] || '');
+      return `<div class="f"><label>${l}</label><select id="wCh_${k}"><option value="" ${cur === '' ? 'selected' : ''}>— off (category rules) —</option>${d.staff.map(x => `<option value="${esc(x.k)}" ${x.k === cur ? 'selected' : ''}>${esc(x.name || x.k)}</option>`).join('')}</select>
+        ${w[k + 'Owner'] === undefined && !d.chOwners[k] ? `<div class="small" style="color:var(--bad,#b42318)">${nm} is not in Admin → Users yet — add her (or pick someone) and save.</div>` : ''}</div>`; }).join('')}</div></div>
+
   <div class="card" style="max-width:980px"><h2>Sorting: Bharat Steel, Metfraa or Crayon?</h2>
     <p class="small muted">The one WhatsApp number serves all three companies, so each new chat is sorted before it can become a lead. The CRM checks, in this order:
       <b>1</b> who the chat is assigned to in WATI, <b>2</b> the ad it came from, <b>3</b> the keywords below, <b>4</b> Claude reading the messages${d.aiReady ? '' : ' <span class="chip warn">ANTHROPIC_API_KEY not set</span>'}.
@@ -2413,7 +2500,7 @@ async function adminWati() {
         notifyOwner: $('#wNo').checked, useAi: $('#wAi').checked, autoAssign: $('#wAa').checked, ignoreWords: words($('#wIg').value),
         categories: w.categories.map(c => ({ key: c.key, owners: boxes('cat-' + c.key), words: words($(`[data-ww="${c.key}"]`).value) })), generalOwners: boxes('cat-general'),
         others: Object.fromEntries(Object.keys(w.others).map(k => [k, { words: words($(`[data-wx="${k}"]`).value) }])),
-        operators: pick('data-wop'), ads: pick('data-wad') } });
+        operators: pick('data-wop'), ads: pick('data-wad'), onlineOwner: $('#wCh_online').value, mailOwner: $('#wCh_mail').value } });
       toast('WATI settings saved'); viewAdmin();
     } catch (e) { $('#wErr').textContent = e.message; }
   };

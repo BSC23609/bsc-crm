@@ -410,6 +410,11 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS enquiry_id INT`;
     await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS quote_id INT`;
     await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS regret JSONB`;
+    // who did what on a lead (saved, stage changed, handed to someone else, file added) — for the person-wise leads dashboard
+    await sql`CREATE TABLE IF NOT EXISTS crm_lead_log (id SERIAL PRIMARY KEY, lead_id INT NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL,
+      from_owner TEXT, to_owner TEXT, from_stage TEXT, to_stage TEXT, note TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    await sql`CREATE INDEX IF NOT EXISTS crm_lead_log_who ON crm_lead_log(who, at)`;
+    await sql`CREATE INDEX IF NOT EXISTS crm_lead_log_lead ON crm_lead_log(lead_id)`;
     // feedback form: who filled it, form language, and the comment in English (voice / Tamil / Hindi … translated)
     for (const c of ['contact_name', 'company_name', 'comment_en', 'comment_lang', 'form_lang']) await sql.query(`ALTER TABLE crm_feedback ADD COLUMN IF NOT EXISTS ${c} TEXT`);
     // lead source "Vijayalakshmi" added once to a saved source list (Dec 2026); an admin can still remove it afterwards

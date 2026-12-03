@@ -9,6 +9,8 @@ import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
 import { autoEnquiry, toItems, enqSource, mailSource, ensureLead } from './_autoenq.js';
 import { searchItems, matchItems, itemByCode, priceOf } from './_items.js';
+import { del as blobDel } from '@vercel/blob';
+import { blobReady, blobMode, blobAccess } from './_blob.js';
 import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote } from './_quotes.js';
 
 const TYPES = ['call', 'visit', 'whatsapp', 'email', 'meeting', 'complaint', 'note'];
@@ -379,6 +381,7 @@ export default route(async (req, res) => {
     const chk = await sapCheck(sql, { company, gstin: v.gstin, phone: v.phone, email: v.email, city: v.city, pincode: v.pincode });
     if (v.card) { const [c] = await sql`SELECT 1 FROM crm_customers WHERE card_code = ${v.card}`; if (!c) return send(res, 400, { error: 'Unknown SAP customer code' }); }
     let id = Number(b.id) || null;
+    const [old] = id ? await sql`SELECT owner_email, stage FROM crm_leads WHERE id = ${id}` : [];
     if (id) {
       await sql`UPDATE crm_leads SET company = ${company}, contact = ${v.contact}, phone = ${v.phone}, email = ${v.email}, city = ${v.city}, segment = ${v.segment},
                 product = ${v.product}, est_mt = ${v.est}, source = ${v.source}, stage = ${stage}, lost_reason = ${v.lost}, owner_email = ${v.owner},
@@ -392,7 +395,82 @@ export default route(async (req, res) => {
     await sql`UPDATE crm_leads SET gstin = ${v.gstin}, address = ${v.address}, state = ${v.state}, pincode = ${v.pincode}, designation = ${v.designation},
       sap_status = ${chk.status}, match_basis = ${chk.basis || null}, suggest_code = ${chk.code || chk.suggest || null} WHERE id = ${id}`;
     await audit(me.email, 'lead_save', { id, stage });
+    // person-wise dashboard: saved / stage moved / handed to someone else
+    const who = me.email || me.key;
+    if (!old) await sql`INSERT INTO crm_lead_log (lead_id, who, action, to_owner, to_stage) VALUES (${id}, ${who}, 'create', ${v.owner}, ${stage})`;
+    else {
+      await sql`INSERT INTO crm_lead_log (lead_id, who, action, from_owner, to_owner, from_stage, to_stage)
+        VALUES (${id}, ${who}, 'update', ${old.owner_email}, ${v.owner}, ${old.stage}, ${stage})`;
+      if ((old.owner_email || '') !== v.owner && v.owner !== who)
+        await sql`INSERT INTO crm_lead_log (lead_id, who, action, from_owner, to_owner, from_stage, to_stage) VALUES (${id}, ${who}, 'assign', ${old.owner_email}, ${v.owner}, ${old.stage}, ${stage})`;
+    }
     return send(res, 200, { ok: true, id, sap: chk });
+  }
+
+  /* ---------------- Files on a lead (sales team uploads + images the customer sent on WhatsApp) ---------------- */
+  if (b.action === 'lead_files') {
+    const [l] = await sql`SELECT id, phone FROM crm_leads WHERE id = ${Number(b.id)}`;
+    if (!l) return send(res, 404, { error: 'Lead not found' });
+    const p10 = String(l.phone || '').replace(/\D/g, '').slice(-10);
+    const rows = await sql`SELECT f.id, f.kind, f.doc_type, f.name, f.size, f.content_type, f.uploaded_by, f.created_at, u.name AS by_name
+      FROM crm_files f LEFT JOIN crm_users u ON COALESCE(u.email, 'emp:' || lower(u.emp_code), 'uid:' || u.id) = f.uploaded_by
+      WHERE (f.kind = 'lead' AND f.ref = ${String(l.id)}) OR (${p10} <> '' AND f.kind = 'wa' AND f.ref = ${p10}) ORDER BY f.created_at DESC LIMIT 200`;
+    return send(res, 200, { rows, storage: { ready: blobReady(), mode: blobMode(), access: blobAccess() } });
+  }
+  if (b.action === 'lead_file_add') {
+    if (!canEdit(me)) throw fail(403, 'View-only users cannot add files');
+    const id = Number(b.id);
+    const [l] = await sql`SELECT id FROM crm_leads WHERE id = ${id}`;
+    if (!l) return send(res, 404, { error: 'Lead not found' });
+    let host = ''; try { host = new URL(b.url).hostname; } catch { /* bad */ }
+    if (!host.endsWith('.blob.vercel-storage.com') || !String(b.pathname || '').startsWith(`lead/${id}/staff/`)) return send(res, 400, { error: 'Bad file location' });
+    const [r] = await sql`INSERT INTO crm_files (kind, ref, doc_type, name, size, content_type, url, pathname, uploaded_by)
+      VALUES ('lead', ${String(id)}, 'file', ${clean(b.name, 160) || 'file'}, ${Math.max(0, Number(b.size) || 0)}, ${clean(b.type, 80) || null}, ${b.url}, ${b.pathname}, ${me.email || me.key}) RETURNING id`;
+    await sql`INSERT INTO crm_lead_log (lead_id, who, action, note) VALUES (${id}, ${me.email || me.key}, 'file', ${clean(b.name, 160)})`;
+    await sql`UPDATE crm_leads SET updated_at = now() WHERE id = ${id}`;
+    return send(res, 200, { ok: true, id: r.id });
+  }
+  if (b.action === 'lead_file_delete') {
+    const [f] = await sql`SELECT id, url, pathname, uploaded_by, kind FROM crm_files WHERE id = ${Number(b.file_id)} AND kind IN ('lead', 'wa')`;
+    if (!f) return send(res, 200, { ok: true });
+    if (f.uploaded_by !== (me.email || me.key) && !isAdmin(me)) throw fail(403, 'Only the person who added it (or an admin) can delete it');
+    if (f.pathname) { try { await blobDel(f.url); } catch (e) { console.warn('blob delete failed:', e.message); } }
+    await sql`DELETE FROM crm_files WHERE id = ${f.id}`;
+    return send(res, 200, { ok: true });
+  }
+
+  /* ---------------- Person-wise leads dashboard ---------------- */
+  if (b.action === 'lead_team') {
+    const from = dateOrNull(b.from) || new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 8) + '01';
+    const to = dateOrNull(b.to) || new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10);
+    const F = `${from}T00:00:00+05:30`, T = `${to}T23:59:59+05:30`;
+    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, designation FROM crm_users WHERE active AND role <> 'viewer' ORDER BY name`;
+    const keys = staff.map(s => s.k);
+    const q = async (text, args) => Object.fromEntries((await sql.query(text, args)).map(r => [r.k, r]));
+    const own = await q(`SELECT owner_email AS k, COUNT(*) FILTER (WHERE stage NOT IN ('won','lost'))::int AS open, COUNT(*) FILTER (WHERE stage = 'new')::int AS untouched,
+        COUNT(*) FILTER (WHERE created_at BETWEEN $1 AND $2)::int AS received,
+        COUNT(*) FILTER (WHERE stage NOT IN ('won','lost') AND next_action_at < (now() AT TIME ZONE 'Asia/Kolkata')::date)::int AS overdue
+      FROM crm_leads WHERE owner_email IS NOT NULL GROUP BY owner_email`, [F, T]);
+    // calls: logged by the person on a lead, or a lead call-back follow-up of theirs marked done in the period
+    const calls = await q(`SELECT k, COUNT(*)::int AS calls, COUNT(DISTINCT lead_id)::int AS called_leads FROM (
+        SELECT created_by AS k, lead_id FROM crm_activities WHERE lead_id IS NOT NULL AND type = 'call' AND created_at BETWEEN $1 AND $2 AND created_by = ANY($3)
+        UNION ALL SELECT owner_email, lead_id FROM crm_activities WHERE lead_id IS NOT NULL AND type = 'call' AND done AND updated_at BETWEEN $1 AND $2
+          AND owner_email = ANY($3) AND created_by <> owner_email) t GROUP BY k`, [F, T, keys]);
+    const acts = await q(`SELECT created_by AS k, COUNT(*)::int AS acts FROM crm_activities WHERE lead_id IS NOT NULL AND created_at BETWEEN $1 AND $2 AND created_by = ANY($3) GROUP BY created_by`, [F, T, keys]);
+    // updated: lead saved (audit history) or activity logged on it
+    const upd = await q(`SELECT k, COUNT(DISTINCT lead_id)::int AS updated FROM (
+        SELECT who AS k, (detail->>'id')::int AS lead_id FROM crm_audit WHERE action = 'lead_save' AND at BETWEEN $1 AND $2 AND who = ANY($3)
+        UNION ALL SELECT created_by, lead_id FROM crm_activities WHERE lead_id IS NOT NULL AND created_at BETWEEN $1 AND $2 AND created_by = ANY($3)) t GROUP BY k`, [F, T, keys]);
+    const asg = await q(`SELECT who AS k, COUNT(*)::int AS assigned_out, COUNT(DISTINCT lead_id)::int AS assigned_leads FROM crm_lead_log WHERE action = 'assign' AND at BETWEEN $1 AND $2 GROUP BY who`, [F, T]);
+    const got = await q(`SELECT to_owner AS k, COUNT(*)::int AS assigned_in FROM crm_lead_log WHERE action = 'assign' AND at BETWEEN $1 AND $2 GROUP BY to_owner`, [F, T]);
+    const stg = await q(`SELECT who AS k, COUNT(*) FILTER (WHERE to_stage = 'won')::int AS won, COUNT(*) FILTER (WHERE to_stage = 'lost')::int AS lost,
+        COUNT(*) FILTER (WHERE to_stage = 'quoted')::int AS quoted FROM crm_lead_log WHERE action = 'update' AND from_stage IS DISTINCT FROM to_stage AND at BETWEEN $1 AND $2 GROUP BY who`, [F, T]);
+    const rows = staff.map(s => ({ k: s.k, name: s.name, designation: s.designation, ...(own[s.k] || {}), ...(calls[s.k] || {}), ...(acts[s.k] || {}), ...(upd[s.k] || {}),
+      ...(asg[s.k] || {}), ...(got[s.k] || {}), ...(stg[s.k] || {}) }));
+    const handoffs = await sql`SELECT g.at, g.who, g.from_owner, g.to_owner, g.lead_id, l.company FROM crm_lead_log g LEFT JOIN crm_leads l ON l.id = g.lead_id
+      WHERE g.action = 'assign' AND g.at BETWEEN ${F} AND ${T} ORDER BY g.at DESC LIMIT 300`;
+    const [{ since }] = await sql`SELECT MIN(at) AS since FROM crm_lead_log`;
+    return send(res, 200, { from, to, rows, handoffs, log_since: since });
   }
 
 

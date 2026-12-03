@@ -32,6 +32,20 @@ export async function previousOwner(sql, x) {
   return rows.map(r => r.owner_email).find(o => live.has(o)) || null;
 }
 
+// First owner by channel (Dec 2026): every online lead (website form, Google Ads form, WhatsApp / WATI) goes to Vijayalakshmi,
+// every mail to info@ to Varsha. Admin → WATI → "First owner of new leads" can change or switch this off ('' = off,
+// then the old rules apply: same customer → previous owner, else by category). Not set yet → found by name.
+const CH_DEFAULT = { online: 'vijayalakshmi', mail: 'varsha' };
+export async function channelOwner(sql, cfg, kind) {
+  const set = cfg?.wati?.[kind + 'Owner'];
+  if (set === '') return null;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role <> 'viewer'`;
+  if (set) return staff.some(u => u.k === set) ? set : null;
+  const want = CH_DEFAULT[kind];
+  const hit = staff.filter(u => String(u.name || '').toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/).includes(want));
+  return hit.length === 1 ? hit[0].k : null;
+}
+
 // lead / form source text -> the Enquiries source list
 export function enqSource(src = '', channel = '') {
   const s = `${src} ${channel}`.toLowerCase();
@@ -130,6 +144,7 @@ export async function autoEnquiry(sql, cfg, x) {
 
   // owner: given (lead owner) -> by BSC category of the requirement (Admin → WATI categories, round robin) -> general owners
   let owner = x.owner || null;
+  if (!owner && x.kind) owner = await channelOwner(sql, cfg, x.kind).catch(() => null);   // info@ mail → Varsha
   if (!owner) owner = await previousOwner(sql, { phone, email, card_code: x.card_code, company }).catch(() => null);
   if (!owner) {
     const k = keywordSort([x.category ? '' : items.map(i => [i.product, i.grade, i.size].join(' ')).join(' '), remarks || ''].join(' '), cfg);

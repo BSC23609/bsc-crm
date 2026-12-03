@@ -299,7 +299,7 @@ async function handle(sql, M, m, stats) {
   // an enquiry mail goes straight onto the Enquiries screen (added to the customer's open enquiry if there is one)
   if (category === 'customer_enquiry') {
     try {
-      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, ...mailSource(sh.via_portal, base.subject),
+      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', ...mailSource(sh.via_portal, base.subject),
         company: sh.company, contact: sh.contact, designation: sh.designation, phone: sh.mobile || sh.phone, email: sh.email, gstin: sh.gstin, address: sh.address, city: sh.city,
         state: sh.state, pincode: sh.pincode, card_code: card, items: toItems(sh.products), remarks: [x.summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n'),
         at: base.at, by: 'MAIL', notify: Date.now() - new Date(base.at).getTime() < 2 * 864e5 });

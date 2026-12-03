@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { route, send, readBody, getSql, needUser, hashPassword, audit, loadConfig, DEFAULT_CFG, emailOk, clean, commonPassword, phoneDigits } from './_lib.js';
 import { TEMPLATES, tplName, tplReset, watiPing, whatsappReady, appUrl } from './_notify.js';
 import { handleWati, handleWeb, handleGads } from './_leads.js';
+import { channelOwner } from './_autoenq.js';
 
 const ROLES = ['admin', 'sales', 'viewer'];
 
@@ -117,7 +118,8 @@ export default route(async (req, res) => {
     const ads = (await sql`SELECT ad AS k, COUNT(*)::int AS n, MAX(received_at) AS last FROM crm_lead_events WHERE ad IS NOT NULL GROUP BY ad ORDER BY last DESC LIMIT 50`);
     for (const k of Object.keys(cfg.wati.operators)) if (!operators.some(o => o.k === k)) operators.push({ k, n: 0 });
     for (const k of Object.keys(cfg.wati.ads)) if (!ads.some(o => o.k === k)) ads.push({ k, n: 0 });
-    return send(res, 200, { wati: cfg.wati, templates, staff, events, stats: st, sorted, operators, ads, ready: whatsappReady(), baseSet: !!process.env.WATI_BASE_URL, tokenSet: !!process.env.WATI_TOKEN,
+    const chOwners = { online: await channelOwner(sql, cfg, 'online'), mail: await channelOwner(sql, cfg, 'mail') };
+    return send(res, 200, { wati: cfg.wati, chOwners, templates, staff, events, stats: st, sorted, operators, ads, ready: whatsappReady(), baseSet: !!process.env.WATI_BASE_URL, tokenSet: !!process.env.WATI_TOKEN,
       aiReady: !!(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY), hookUrl: `${appUrl()}/hook/wati?t=${cfg.hookToken}` });
   }
   if (b.action === 'wati_save') {
@@ -135,6 +137,7 @@ export default route(async (req, res) => {
       autoAssign: w.autoAssign !== false, useAi: w.useAi !== false, categories: cats, generalOwners: people(w.generalOwners), others,
       operators: mapOf(w.operators), ads: mapOf(w.ads), ignoreWords: words(w.ignoreWords).slice(0, 40)
     };
+    for (const k of ['onlineOwner', 'mailOwner']) if (w[k] !== undefined) wati[k] = w[k] === '' ? '' : (staffKeys.includes(clean(w[k], 120)) ? clean(w[k], 120) : cur.wati[k]);
     delete wati.assign; delete wati.owners; wati.ownersManual = true; wati.generalSetup = { ...(cur.wati.generalSetup || {}), done: true };
     const watiTemplates = {};
     for (const k of Object.keys(TEMPLATES)) { const v = clean((b.templates || {})[k], 80); if (v && !/^[a-z0-9_]+$/.test(v)) return send(res, 400, { error: `Template name "${v}" can only have lower-case letters, numbers and _` }); if (v) watiTemplates[k] = v; }
