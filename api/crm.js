@@ -54,7 +54,7 @@ async function quoteLead(sql, me, quoteId) {
   if (!q || q.lead_id) return q?.lead_id || null;
   let leadId = q.enq_lead || null;
   if (!leadId) {
-    const items = (q.lines || []).map(l => ({ product: l.description, qty: Number(l.qty) || 0, unit: /^(mt|mts|ton|tons)$/i.test(l.uom || '') ? 'MT' : (l.uom || 'MT') }));
+    const items = (q.lines || []).map(l => ({ product: l.description, qty: Number(l.qty) || 0, unit: /^(mt|mts|ton|tons|tonnage)$/i.test(l.uom || '') ? 'MT' : (l.uom || 'MT') }));
     const l = await ensureLead(sql, { phone: q.phone, email: q.email, contact: q.contact, gstin: q.gstin, address: q.address, city: q.city, state: q.state, pincode: q.pincode,
       source: 'Other', source_detail: `Quotation ${q.ref}`, remarks: `Quotation ${q.ref} made in the CRM`, by: me.email || me.key || 'quote' },
       { ref: q.ref, company: q.company, items, owner: q.owner_email, card: q.card_code, sap_status: q.card_code ? 'existing' : null });

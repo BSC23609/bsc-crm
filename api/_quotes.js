@@ -20,7 +20,7 @@ export function gstMode(cfg, { state, gstin }) {
   return String(state).trim().toLowerCase() === String(cfg.quote.homeState || '').toLowerCase() ? 'intra' : 'inter';
 }
 
-const MT_UNIT = /^(mt|mts|ton|tons|tonne|tonnes)$/i;
+const MT_UNIT = /^(mt|mts|ton|tons|tonne|tonnes|tonnage)$/i;
 // lines: [{item_code, description, hsn, uom, qty, rate, disc}] -> amounts, subtotal, GST, round-off, total
 export function computeQuote(cfg, q) {
   const lines = (Array.isArray(q.lines) ? q.lines : []).map(l => {

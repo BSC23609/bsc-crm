@@ -103,7 +103,7 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
 
     // item grid
     const cols = [['S.No', 30, 'center'], ['Product Description', 0, 'left'], ['Nos', 46, 'right'], ['HSN Code', 58, 'center'], ['Quantity', 60, 'center'],
-      ['UOM', 36, 'center'], ['Rate', 60, 'right'], ['Amount', 76, 'right']];
+      ['UOM', 52, 'center'], ['Rate', 60, 'right'], ['Amount', 76, 'right']];
     cols[1][1] = W - cols.reduce((a, c) => a + c[1], 0);
     const xs = []; { let x = L; for (const c of cols) { xs.push(x); x += c[1]; } }
     const gridHead = () => {
@@ -124,7 +124,7 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
       }
       const c = (k, v) => txt(v, xs[k] + 4, y + 5, { s: 7.4, w: cols[k][1] - 8, a: cols[k][2] });
       c(0, String(i + 1)); txt(desc, xs[1] + 4, y + 4, { s: 7.4, w: cols[1][1] - 8 });
-      c(2, l.nos ? String(l.nos) : ''); c(3, l.hsn || ''); c(4, qty3(l.qty)); c(5, (l.uom || '').toUpperCase()); c(6, amt(l.rate)); c(7, amt(l.amount));
+      c(2, l.nos ? String(l.nos) : ''); c(3, l.hsn || ''); c(4, qty3(l.qty)); c(5, /^(mt|mts|ton|tons|tonne|tonnes|tonnage|t)$/i.test(String(l.uom || '').trim()) ? 'TONNAGE' : (l.uom || '').toUpperCase()); c(6, amt(l.rate)); c(7, amt(l.amount));
       y += h;
     });
     y += 2; line(L, y, R, y);
