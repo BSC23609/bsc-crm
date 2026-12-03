@@ -1471,6 +1471,7 @@ function quoteEditor(q0) {
         <div class="f"><label>Payment terms</label><input id="qPy" value="${esc(q.payment || '')}" placeholder="Advance 100%"></div>
         <div class="f"><label>Transport (terms)</label><input id="qTr" value="${esc(q.extra.transport || q.delivery || '')}" placeholder="e.g. TRANSPORT INCLUDED & UNLOADING YOUR SCOPE"></div>
         <div class="f"><label>Make</label><input id="qMk" value="${esc(q.extra.make || '')}" placeholder="${esc(QDEF.make || 'SAIL/VSP')}"></div>
+        <div class="f"><label>Handling <span class="muted small">(blank = standard text)</span></label><input id="qHa" value="${esc(q.extra.handling || '')}" placeholder="${esc(QDEF.handling || 'weightment charges extra at actual')}"></div>
         <div class="f"><label>Customer PO No</label><input id="qPo" value="${esc(q.extra.po_no || '')}"></div>
         <div class="f"><label>LC No</label><input id="qLc" value="${esc(q.extra.lc_no || '')}"></div>
         <div class="f"><label>Handled by <span class="muted small">(name and mobile printed on the PDF)</span></label><select id="qHd">${(() => { const cur = q.extra.handler || q.owner_email || S.me.key;
@@ -1508,7 +1509,7 @@ function quoteEditor(q0) {
     delivery: $('#qDl').value, payment: $('#qPy').value, gst_pct: $('#qGp').value, notes: $('#qN').value, terms: $('#qT').value,
     charges: $$('#qCh tr').map(tr => { const basis = tr.querySelector('[data-c="basis"]').value, v = tr.querySelector('[data-c="val"]').value;
       return basis === 'mt' ? { label: tr.querySelector('[data-c="label"]').value.trim(), basis, rate: v } : { label: tr.querySelector('[data-c="label"]').value.trim(), basis, amount: v }; }),
-    extra: { transport: $('#qTr').value, make: $('#qMk').value, po_no: $('#qPo').value, lc_no: $('#qLc').value, handler: $('#qHd').value, remark: $('#qRm').value,
+    extra: { transport: $('#qTr').value, make: $('#qMk').value, handling: $('#qHa').value, po_no: $('#qPo').value, lc_no: $('#qLc').value, handler: $('#qHd').value, remark: $('#qRm').value,
       ship: $('#qShS').checked ? { same: true } : { same: false, name: $('#qShN').value, address: $('#qShA').value, gstin: $('#qShG').value.toUpperCase(), state: $('#qShSt').value } } });
   const readLines = () => $$('#qL tr').forEach(tr => { const l = q.lines[+tr.dataset.li]; tr.querySelectorAll('[data-f]').forEach(x => { l[x.dataset.f] = x.value; }); });
   const recalc = () => {

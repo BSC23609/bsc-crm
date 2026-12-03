@@ -74,7 +74,7 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
     // ================= page 1 =================
     let y = letterhead();
     line(L, y + 4, R, y + 4);
-    txt(q.status === 'draft' ? 'QUOTATION (DRAFT)' : 'QUOTATION', L, y + 9, { b: 1, s: 10, w: W, a: 'center' });
+    txt('QUOTATION', L, y + 9, { b: 1, s: 10, w: W, a: 'center' });
     line(L, y + 23, R, y + 23);
     y += 23;
     if (C.tagline) { txt(C.tagline, L, y + 5, { b: 1, s: 7.4, w: W, a: 'center' }); y += 17; line(L, y, R, y); }
@@ -158,7 +158,7 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
     txt('Commercial Terms & Conditions', L, y + 6, { b: 1, s: 8.4, w: W, a: 'center' });
     y += 22;
     const bk = C.bank || {};
-    const rows = [['Tax', CT.tax], ['Make', X.make || CT.make], ['Payment Terms', q.payment || C.payment], ['Handling', CT.handling],
+    const rows = [['Tax', CT.tax], ['Make', X.make || CT.make], ['Payment Terms', q.payment || C.payment], ['Handling', X.handling || CT.handling],
       ['Transport', X.transport || q.delivery || ''], ['Inspection', CT.inspection],
       ['Bank', bk.account ? `Bank : ${bk.name || ''}, A/C No : ${bk.account}, IFSC : ${bk.ifsc || ''}, Branch : ${bk.branch || ''}` : ''],
       ['Price Validity', CT.priceValidity], ['Weightment', CT.weightment], ['Others', [CT.others, q.notes, q.terms].filter(Boolean).join('\n')]];

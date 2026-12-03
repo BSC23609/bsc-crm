@@ -119,7 +119,7 @@ export async function saveQuote(sql, cfg, me, b) {
   const extra = {
     ship: sh.same === false ? { same: false, name: clean(sh.name, 200), address: cleanMulti(sh.address, 400), gstin: clean(sh.gstin, 15).toUpperCase(), state: clean(sh.state, 60) } : { same: true },
     po_no: clean(x.po_no, 60), lc_no: clean(x.lc_no, 60), handler: clean(x.handler, 160), remark: cleanMulti(x.remark, 300),
-    make: clean(x.make, 120), transport: clean(x.transport, 200)
+    make: clean(x.make, 120), transport: clean(x.transport, 200), handling: clean(x.handling, 200)
   };
   v.valid_until = /^\d{4}-\d{2}-\d{2}$/.test(b.valid_until || '') ? b.valid_until : addDays(v.quote_date, cfg.quote.validityDays);
   if (!v.terms && !b.id) v.terms = '';   // a new quotation always carries the standard terms

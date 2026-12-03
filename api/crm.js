@@ -280,7 +280,7 @@ export default route(async (req, res) => {
     const cfg = await loadConfig();
     return send(res, 200, { rows, manual, statuses: QUOTE_STATUS, items: it, rejectReasons: cfg.rejectReasons,
       defaults: { terms: '', delivery: cfg.quote.delivery || '', payment: cfg.quote.payment || '', gst_pct: cfg.quote.gstPct, validityDays: cfg.quote.validityDays,
-        chargeLabels: cfg.quote.chargeLabels, roundOff: !!cfg.quote.roundOff, make: cfg.quote.cterms?.make || '' } });
+        chargeLabels: cfg.quote.chargeLabels, roundOff: !!cfg.quote.roundOff, make: cfg.quote.cterms?.make || '', handling: cfg.quote.cterms?.handling || '' } });
   }
   if (b.action === 'quote_get') {
     const q = await loadQuote(sql, { id: Number(b.id) });
