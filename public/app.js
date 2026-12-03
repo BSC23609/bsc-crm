@@ -1344,13 +1344,15 @@ let QDEF = { chargeLabels: ['Cutting charges', 'Loading charges', 'Transport cha
 function quoteTotals(q) {
   const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
   const lines = q.lines.map(l => ({ ...l, amount: r2((Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - Math.min(100, Number(l.disc) || 0) / 100)) }));
-  const charges = (q.charges || []).filter(c => c.label && Number(c.amount) > 0).map(c => ({ label: c.label, amount: r2(c.amount) }));
+  const mtq = q.lines.filter(l => /^(mt|mts|ton|tons|tonne|tonnes)$/i.test(String(l.uom || '').trim())).reduce((a, l) => a + (Number(l.qty) || 0), 0);
+  const charges = (q.charges || []).map(c => c.basis === 'mt' ? { label: c.label, basis: 'mt', rate: Number(c.rate) || 0, amount: r2((Number(c.rate) || 0) * mtq) } : { label: c.label, basis: 'lump', amount: r2(c.amount) })
+    .filter(c => c.label && c.amount > 0);
   const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0)), freight = r2(charges.reduce((a, c) => a + c.amount, 0)), pct = q.gst_pct === '' || q.gst_pct == null ? 18 : Number(q.gst_pct);
   const g = String(q.gstin || '').trim();
   const intra = /^\d{2}/.test(g) ? g.slice(0, 2) === '33' : !q.state || /^tamil\s*nadu$/i.test(String(q.state).trim());
   const gst = r2((subtotal + freight) * pct / 100), cg = intra ? r2(gst / 2) : 0, exact = r2(subtotal + freight + (intra ? cg + r2(gst - cg) : gst)), total = QDEF.roundOff ? Math.round(exact) : exact;
   return { lines, charges, subtotal, freight, pct, intra, gst, cgst: intra ? r2(gst / 2) : 0, sgst: intra ? r2(gst - r2(gst / 2)) : 0, igst: intra ? 0 : gst, round: r2(total - exact), total,
-    qty: lines.filter(l => /^(mt|ton|tons|tonne)$/i.test(l.uom || '')).reduce((a, l) => a + (Number(l.qty) || 0), 0) };
+    qty: mtq };
 }
 
 // Print a PDF without leaving the app: load it in a hidden frame and open the print dialog; if the browser blocks that, open it in a new tab.
@@ -1399,13 +1401,18 @@ function pieceWeight(...texts) {
 }
 const q3 = v => (v === '' || v == null || isNaN(Number(v))) ? (v ?? '') : Number(v).toFixed(3);
 const isMtUnit = u => /^(mt|mts|ton|tons|tonne|tonnes|t)$/i.test(String(u || '').trim());
+// other-charge row: label | per MT or lump sum | value | worked-out amount
+const chRow = (c, k) => { const mt = c.basis === 'mt'; return `<tr data-ch="${k}"><td><input data-c="label" value="${esc(c.label || '')}" style="width:200px" placeholder="e.g. Unloading charges"></td>
+  <td><select data-c="basis" style="width:110px"><option value="mt" ${mt ? 'selected' : ''}>per MT</option><option value="lump" ${mt ? '' : 'selected'}>lump sum</option></select></td>
+  <td><input data-c="val" type="number" min="0" step="0.01" value="${esc((mt ? c.rate : c.amount) ?? '')}" style="width:110px;text-align:right" placeholder="${mt ? '₹ per MT' : '₹ total'}"></td>
+  <td class="small nowrap" data-camt style="min-width:190px"></td></tr>`; };
 function quoteEditor(q0) {
   const q = JSON.parse(JSON.stringify(q0)); q.lines = (q.lines || []).length ? q.lines : [{ uom: 'MT' }];
   // pieces known but no weight yet (from an enquiry / mail / OCR): fill MT from the size
   q.lines.forEach(l => { const w = pieceWeight(l.src, l.description); if (w?.mt && Number(l.nos) > 0 && !(Number(l.qty) > 0) && isMtUnit(l.uom || 'MT')) l.qty = Math.round(w.mt * Number(l.nos) * 1000) / 1000; });
   // other charges: the saved ones, else the standard labels (old quotations had one freight figure)
   if (!Array.isArray(q.charges) || !q.charges.length) {
-    q.charges = (QDEF.chargeLabels || []).map(label => ({ label, amount: '' }));
+    q.charges = (QDEF.chargeLabels || []).map(label => ({ label, basis: 'mt', rate: '' }));
     if (Number(q.freight) > 0) { const t = q.charges.find(c => /transport/i.test(c.label)); if (t) t.amount = q.freight; else q.charges.push({ label: 'Transport charges', amount: q.freight }); }
   }
   q.extra = q.extra || {}; q.extra.ship = q.extra.ship || { same: true };
@@ -1451,9 +1458,8 @@ function quoteEditor(q0) {
     ${ed ? '<button class="btn sm sec" id="qAdd">+ Add line</button>' : ''}
     <div style="display:grid;grid-template-columns:1fr 330px;gap:16px;margin-top:10px">
       <div class="fg" style="grid-template-columns:1fr 1fr;align-content:start">
-        <div class="f" style="grid-column:1/-1"><label>Other charges (₹, GST applies)</label>
-          <table class="irow small" id="qCh">${q.charges.map((c, k) => `<tr data-ch="${k}"><td><input data-c="label" value="${esc(c.label || '')}" style="width:220px"></td>
-            <td><input data-c="amount" type="number" min="0" step="0.01" value="${esc(c.amount ?? '')}" style="width:120px;text-align:right" placeholder="0.00"></td></tr>`).join('')}</table>
+        <div class="f" style="grid-column:1/-1"><label>Other charges — per MT (× total tonnage) or lump sum; GST applies</label>
+          <table class="irow small" id="qCh">${q.charges.map((c, k) => chRow(c, k)).join('')}</table>
           ${ed ? '<button class="btn sm sec" id="qChAdd">+ Add charge</button>' : ''}</div>
         <div class="f"><label>GST %</label><input id="qGp" type="number" min="0" max="28" step="0.01" value="${esc(q.gst_pct ?? 18)}"></div>
         <div class="f"><label>Payment terms</label><input id="qPy" value="${esc(q.payment || '')}" placeholder="Advance 100%"></div>
@@ -1491,7 +1497,8 @@ function quoteEditor(q0) {
   const readTop = () => ({ company: $('#qC').value, contact: $('#qP').value, phone: $('#qM').value, email: $('#qE').value, gstin: $('#qG').value.toUpperCase(), address: $('#qA').value,
     city: $('#qCi').value, state: $('#qSt').value, pincode: $('#qPi').value, owner_email: $('#qO').value, quote_date: $('#qD').value, valid_until: $('#qV').value,
     delivery: $('#qDl').value, payment: $('#qPy').value, gst_pct: $('#qGp').value, notes: $('#qN').value, terms: $('#qT').value,
-    charges: $$('#qCh tr').map(tr => ({ label: tr.querySelector('[data-c="label"]').value.trim(), amount: tr.querySelector('[data-c="amount"]').value })),
+    charges: $$('#qCh tr').map(tr => { const basis = tr.querySelector('[data-c="basis"]').value, v = tr.querySelector('[data-c="val"]').value;
+      return basis === 'mt' ? { label: tr.querySelector('[data-c="label"]').value.trim(), basis, rate: v } : { label: tr.querySelector('[data-c="label"]').value.trim(), basis, amount: v }; }),
     extra: { transport: $('#qTr').value, make: $('#qMk').value, po_no: $('#qPo').value, lc_no: $('#qLc').value, remark: $('#qRm').value,
       ship: $('#qShS').checked ? { same: true } : { same: false, name: $('#qShN').value, address: $('#qShA').value, gstin: $('#qShG').value.toUpperCase(), state: $('#qShSt').value } } });
   const readLines = () => $$('#qL tr').forEach(tr => { const l = q.lines[+tr.dataset.li]; tr.querySelectorAll('[data-f]').forEach(x => { l[x.dataset.f] = x.value; }); });
@@ -1499,6 +1506,9 @@ function quoteEditor(q0) {
     readLines(); Object.assign(q, readTop());
     const t = quoteTotals(q);
     $$('#qL tr').forEach(tr => { const a = t.lines[+tr.dataset.li]; tr.querySelector('[data-amt]').textContent = inr2(a?.amount); });
+    $$('#qCh tr').forEach(tr => { const basis = tr.querySelector('[data-c="basis"]').value, v = Number(tr.querySelector('[data-c="val"]').value) || 0, o = tr.querySelector('[data-camt]');
+      tr.querySelector('[data-c="val"]').placeholder = basis === 'mt' ? '₹ per MT' : '₹ total';
+      o.innerHTML = basis === 'mt' ? (v ? `${inr2(v)} × ${num(t.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 })} MT = <b>${inr2(v * t.qty)}</b>` : `<span class="muted">× ${num(t.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 })} MT</span>`) : (v ? `<b>${inr2(v)}</b>` : ''); });
     const row = (k, v, b) => `<div style="display:flex;justify-content:space-between;padding:3px 0;${b ? 'font-weight:700;font-size:15px;border-top:2px solid #0A2B66;margin-top:4px;padding-top:6px' : ''}"><span class="${b ? '' : 'muted'}">${k}</span><span>${v}</span></div>`;
     $('#qTot').innerHTML = row('Sub total', inr2(t.subtotal)) + t.charges.map(c => row(esc(c.label), inr2(c.amount))).join('')
       + (t.intra ? row(`CGST ${t.pct / 2}%`, inr2(t.cgst)) + row(`SGST ${t.pct / 2}%`, inr2(t.sgst)) : row(`IGST ${t.pct}%`, inr2(t.igst)))
@@ -1548,8 +1558,8 @@ function quoteEditor(q0) {
   }
   bindLines(); recalc();
   ['#qGp', '#qG', '#qSt'].forEach(s => $(s).oninput = recalc);
-  const bindCh = () => $$('#qCh input').forEach(x => x.oninput = recalc); bindCh();
-  if ($('#qChAdd')) $('#qChAdd').onclick = () => { $('#qCh').insertAdjacentHTML('beforeend', `<tr data-ch="${$$('#qCh tr').length}"><td><input data-c="label" style="width:220px" placeholder="e.g. Unloading charges"></td><td><input data-c="amount" type="number" min="0" step="0.01" style="width:120px;text-align:right"></td></tr>`); bindCh(); };
+  const bindCh = () => $$('#qCh input, #qCh select').forEach(x => { x.oninput = recalc; x.onchange = recalc; }); bindCh();
+  if ($('#qChAdd')) $('#qChAdd').onclick = () => { $('#qCh').insertAdjacentHTML('beforeend', chRow({ label: '', basis: 'mt', rate: '' }, $$('#qCh tr').length)); bindCh(); };
   $('#qShS').onchange = () => { $('#qShB').style.display = $('#qShS').checked ? 'none' : ''; };
   if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'MT' }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
   $$('[data-rev]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.rev); });
@@ -1600,8 +1610,14 @@ async function sendQuoteModal(id) {
       <div class="f"><label><input type="checkbox" id="sqW" ${q.phone ? 'checked' : ''}> WhatsApp</label><input id="sqPh" value="${esc(q.phone || '')}" placeholder="10-digit mobile"></div></div>
     <p class="small"><a href="${esc(q.link)}" target="_blank" rel="noopener">Preview the PDF</a> before sending.</p>
     <div id="sqR"></div><div class="err" id="sqErr"></div>
-    <div class="acts"><button class="btn sec" id="sqC">Close</button><button class="btn" id="sqGo">Send</button></div>`);
+    <div class="acts"><button class="btn sec" id="sqMan" title="Opens WhatsApp on this computer / phone with the message and PDF link — no WATI template needed">💬 Open in WhatsApp (send yourself)</button><span class="sp"></span><button class="btn sec" id="sqC">Close</button><button class="btn" id="sqGo">Send</button></div>`);
   $('#sqC').onclick = () => { closeModal(); route(); };
+  $('#sqMan').onclick = async () => {
+    const ph = $('#sqPh').value.trim(); if (!ph) { $('#sqErr').textContent = 'Enter the mobile number'; return; }
+    const msg = `Dear ${(q.contact || 'Sir / Madam').split(' ')[0]},\n\nPlease find our quotation ${q.ref} for ${inr2(q.total)} (incl. GST), valid till ${fdate(q.valid_until)}.\n\nView / download the PDF: ${q.link}\n\nRegards,\n${S.me.name || ''}\nBharat Steel (Chennai) Pvt. Ltd.`;
+    window.open(waLink(ph, msg), '_blank', 'noopener');
+    if (q.status === 'draft') { try { await api('/api/crm', { action: 'quote_status', id: q.id, status: 'sent' }); $('#sqR').innerHTML = '<div class="banner ok small">Opened WhatsApp — quotation marked <b>Sent</b>.</div>'; } catch {} }
+  };
   $('#sqGo').onclick = async () => {
     $('#sqErr').textContent = ''; $('#sqGo').disabled = true;
     try {

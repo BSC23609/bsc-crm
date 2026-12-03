@@ -20,6 +20,7 @@ export function gstMode(cfg, { state, gstin }) {
   return String(state).trim().toLowerCase() === String(cfg.quote.homeState || '').toLowerCase() ? 'intra' : 'inter';
 }
 
+const MT_UNIT = /^(mt|mts|ton|tons|tonne|tonnes)$/i;
 // lines: [{item_code, description, hsn, uom, qty, rate, disc}] -> amounts, subtotal, GST, round-off, total
 export function computeQuote(cfg, q) {
   const lines = (Array.isArray(q.lines) ? q.lines : []).map(l => {
@@ -31,7 +32,12 @@ export function computeQuote(cfg, q) {
   }).filter(l => l.description || l.item_code);
   const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0));
   // other charges (cutting / loading / transport…), all taxable. Old quotations only had one freight figure.
-  let charges = (Array.isArray(q.charges) ? q.charges : []).map(c => ({ label: clean(c.label, 60), amount: r2(Math.max(0, Number(c.amount) || 0)) })).filter(c => c.label && c.amount);
+  // a charge is per MT (rate × total MT of the quotation) or a lump sum; saved before Dec 2026 = lump sum
+  const mtQty = r2(lines.filter(l => MT_UNIT.test(l.uom || '')).reduce((a, l) => a + l.qty, 0) * 1000) / 1000;
+  let charges = (Array.isArray(q.charges) ? q.charges : []).map(c => {
+    const basis = c.basis === 'mt' ? 'mt' : 'lump', rate = r2(Math.max(0, Number(c.rate) || 0));
+    return basis === 'mt' ? { label: clean(c.label, 60), basis, rate, qty: mtQty, amount: r2(rate * mtQty) } : { label: clean(c.label, 60), basis, amount: r2(Math.max(0, Number(c.amount) || 0)) };
+  }).filter(c => c.label && c.amount);
   if (!Array.isArray(q.charges) && Number(q.freight) > 0) charges = [{ label: q.freight_note ? `Transport charges (${clean(q.freight_note, 60)})` : 'Transport charges', amount: r2(Number(q.freight)) }];
   const freight = r2(charges.reduce((a, c) => a + c.amount, 0));
   const gst_pct = Number.isFinite(Number(q.gst_pct)) && q.gst_pct !== '' && q.gst_pct != null ? Number(q.gst_pct) : cfg.quote.gstPct;
@@ -39,7 +45,7 @@ export function computeQuote(cfg, q) {
   const cgst = mode === 'intra' ? r2(gst / 2) : 0, sgst = mode === 'intra' ? r2(gst - cgst) : 0, igst = mode === 'inter' ? gst : 0;
   const exact = r2(taxable + cgst + sgst + igst), total = cfg.quote.roundOff ? Math.round(exact) : exact;
   return { lines, charges, subtotal, freight, gst_pct, gst_mode: mode, cgst, sgst, igst, round_off: r2(total - exact), total,
-    total_qty: r2(lines.filter(l => /^(mt|ton|tons|tonne)$/i.test(l.uom || '')).reduce((a, l) => a + l.qty, 0) * 1000) / 1000 };
+    total_qty: mtQty };
 }
 
 async function nextRef(sql) {

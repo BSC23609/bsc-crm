@@ -138,7 +138,7 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
     const mid = xs[4], sumTop = y;
     const charges = Array.isArray(q.charges) && q.charges.length ? q.charges : (Number(q.freight) ? [{ label: `Transport charges${q.freight_note ? ' (' + q.freight_note + ')' : ''}`, amount: q.freight }] : []);
     let ry = y + 8;
-    for (const ch of charges) { txt(String(ch.label).toUpperCase(), mid + 6, ry, { s: 7.6, w: R - mid - 90 }); txt(amt(ch.amount), R - 90, ry, { s: 7.6, w: 84, a: 'right' }); ry += 13; }
+    for (const ch of charges) { txt(String(ch.label).toUpperCase() + (ch.basis === 'mt' && ch.rate ? ` @ ${Number(ch.rate).toLocaleString('en-IN')}/MT × ${Number(ch.qty || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 })}` : ''), mid + 6, ry, { s: 7.6, w: R - mid - 90 }); txt(amt(ch.amount), R - 90, ry, { s: 7.6, w: 84, a: 'right' }); ry += 13; }
     ry = Math.max(ry + 18, y + 70);
     const half = (Number(q.gst_pct) / 2).toFixed(2);
     const gst = q.gst_mode === 'inter' ? [[`IGST @ ${Number(q.gst_pct).toFixed(2)}%`, q.igst]] : [[`CGST @ ${half}%`, q.cgst], [`SGST @ ${half}%`, q.sgst]];
