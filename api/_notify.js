@@ -196,7 +196,7 @@ function smtp() {
 }
 // Microsoft Graph sendMail from the info@ mailbox (needs the Mail.Send application permission on the Microsoft 365 app)
 let _gtok = null;
-async function graphSend(m) {
+async function graphToken() {
   if (!_gtok || _gtok.exp < Date.now() + 60000) {
     const r = await fetch(`https://login.microsoftonline.com/${env('MS_TENANT_ID')}/oauth2/v2.0/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: env('MS_CLIENT_ID'), client_secret: env('MS_CLIENT_SECRET'), scope: 'https://graph.microsoft.com/.default', grant_type: 'client_credentials' }) });
@@ -204,6 +204,31 @@ async function graphSend(m) {
     if (!r.ok) throw new Error('Microsoft sign-in failed: ' + String(d.error_description || d.error || r.status).split('\r')[0]);
     _gtok = { v: d.access_token, exp: Date.now() + (d.expires_in || 3000) * 1000 };
   }
+  return _gtok.v;
+}
+const gList = v => (Array.isArray(v) ? v : String(v || '').split(/[;,]+/)).map(x => typeof x === 'string' ? x.trim() : x?.address).filter(Boolean).map(address => ({ emailAddress: { address } }));
+const gFail = async (r, what) => {
+  const d = await r.json().catch(() => ({}));
+  const why = d.error?.message || r.status;
+  return new Error(r.status === 403 ? `Microsoft 365 refused (${why}) — give the CRM app the Mail.Send permission in Azure` : `Microsoft 365 ${what} failed: ${why}`);
+};
+// Reply inside the customer's own mail thread (same conversation in Outlook and in their inbox, original quoted below)
+async function graphReply(graphId, m) {
+  const tok = await graphToken();
+  const box = encodeURIComponent(env('MAIL_MAILBOX') || env('SMTP_FROM', 'info@bharatsteels.in'));
+  const H = { Authorization: 'Bearer ' + tok, 'content-type': 'application/json' };
+  let r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(graphId)}/createReply`, { method: 'POST', headers: H, body: '{}', signal: AbortSignal.timeout(30000) });
+  if (!r.ok) throw await gFail(r, 'reply');
+  const draft = await r.json();
+  const quoted = draft.body?.contentType === 'html' ? draft.body.content : `<pre>${esc(draft.body?.content || '')}</pre>`;
+  r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(draft.id)}`, { method: 'PATCH', headers: H, signal: AbortSignal.timeout(30000),
+    body: JSON.stringify({ toRecipients: gList(m.to), ccRecipients: gList(m.cc), ...(m.subject ? { subject: m.subject } : {}), body: { contentType: 'HTML', content: m.html + '<br>' + quoted } }) });
+  if (!r.ok) throw await gFail(r, 'reply');
+  r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(draft.id)}/send`, { method: 'POST', headers: H, signal: AbortSignal.timeout(30000) });
+  if (!(r.status === 202 || r.ok)) throw await gFail(r, 'send');
+}
+async function graphSend(m) {
+  await graphToken();
   const list = v => (Array.isArray(v) ? v : String(v || '').split(/[;,]+/)).map(x => typeof x === 'string' ? x.trim() : x?.address).filter(Boolean).map(address => ({ emailAddress: { address } }));
   const box = env('MAIL_MAILBOX') || (typeof m.from === 'object' ? m.from.address : m.from) || env('SMTP_FROM', 'info@bharatsteels.in');
   const message = { subject: m.subject || '', body: m.html ? { contentType: 'HTML', content: m.html } : { contentType: 'Text', content: m.text || '' },
@@ -213,9 +238,7 @@ async function graphSend(m) {
   const r = await fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(box)}/sendMail`, { method: 'POST',
     headers: { Authorization: 'Bearer ' + _gtok.v, 'content-type': 'application/json' }, body: JSON.stringify({ message, saveToSentItems: true }), signal: AbortSignal.timeout(30000) });
   if (r.status === 202 || r.ok) return;
-  const d = await r.json().catch(() => ({}));
-  const why = d.error?.message || r.status;
-  throw new Error(r.status === 403 ? `Microsoft 365 refused (${why}) — give the CRM app the Mail.Send permission in Azure` : `Microsoft 365 send failed: ${why}`);
+  throw await gFail(r, 'send');
 }
 // every customer mail goes through here: SMTP when it works, else Graph
 function mailer() {
@@ -230,7 +253,8 @@ function mailer() {
   } };
 }
 // Regret / any plain staff-written mail to a customer, from the info@ mailbox
-export async function sendPlainEmail({ to, cc, subject, text, replyTo }) {
+// thread: { id (internetMessageId), graph_id } of the customer's mail — the regret then goes as a reply in that same mail thread
+export async function sendPlainEmail({ to, cc, subject, text, replyTo, thread }) {
   if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   if (!list.length) return { ok: false, message: 'No valid email address' };
@@ -238,8 +262,15 @@ export async function sendPlainEmail({ to, cc, subject, text, replyTo }) {
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#1E1D1D">${esc(text).replace(/\n/g, '<br>')}</div>`;
   try {
     const from = env('SMTP_FROM', 'info@bharatsteels.in');
-    await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: replyTo || from, to: list, ...(ccl.length ? { cc: ccl } : {}), subject, text, html });
-    return { ok: true, message: 'Email sent to ' + list.join(', ') };
+    let gErr = null;
+    if (thread?.graph_id && graphReady()) {
+      try { await graphReply(thread.graph_id, { to: list, cc: ccl, subject, html }); return { ok: true, threaded: true, message: 'Replied in the same mail thread to ' + list.join(', ') }; }
+      catch (e) { gErr = e; }
+    }
+    // SMTP (or Graph sendMail) with In-Reply-To / References, so the customer's mail app still files it in the same thread
+    const hdr = thread?.id ? { inReplyTo: thread.id, references: thread.id } : {};
+    await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: replyTo || from, to: list, ...(ccl.length ? { cc: ccl } : {}), subject, text, html, ...hdr });
+    return { ok: true, threaded: !!thread?.id, message: (thread?.id ? 'Sent as a reply to the customer\'s mail, to ' : 'Email sent to ') + list.join(', ') + (gErr ? ` (Outlook thread reply failed: ${String(gErr.message).slice(0, 120)})` : '') };
   } catch (e) { _tx = null; return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 300) }; }
 }
 // g: { company, amount, overdue, bills:[{bill_no,bill_date,due_date,days,amount}] }

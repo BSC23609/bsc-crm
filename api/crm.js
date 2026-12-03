@@ -515,7 +515,11 @@ export default route(async (req, res) => {
     let mail = null;
     if (b.send_email !== false) {
       if (!text) return send(res, 400, { error: 'Write the message' });
-      mail = await sendPlainEmail({ to: b.to, cc: b.cc, subject: clean(b.subject, 200) || 'Your enquiry – Bharat Steel (Chennai) Pvt. Ltd.', text });
+      // reply inside the customer's own mail (the one picked, else their latest), not as a separate new mail
+      let [th] = b.reply_to ? await sql`SELECT id, graph_id, subject FROM crm_mail WHERE id = ${String(b.reply_to)} AND party_id = ${p.id}` : [];
+      if (!th) [th] = await sql`SELECT id, graph_id, subject FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
+      const subj = clean(b.subject, 200) || (th?.subject ? (/^re:/i.test(th.subject) ? th.subject : 'Re: ' + th.subject) : 'Your enquiry – Bharat Steel (Chennai) Pvt. Ltd.');
+      mail = await sendPlainEmail({ to: b.to, cc: b.cc, subject: subj, text, thread: th || null });
       if (!mail.ok) return send(res, 400, { error: mail.message });
     }
     // enquiry pipeline: mark the linked enquiry rejected, or open one already rejected so the regret is counted

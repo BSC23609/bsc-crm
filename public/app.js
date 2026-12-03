@@ -787,6 +787,7 @@ Bharat Steel (Chennai) Pvt. Ltd.
     <div id="gMail"><div class="fg"><div class="f"><label>To</label><input id="gTo" value="${esc((p.emails && p.emails.length ? p.emails : [p.email]).filter(Boolean).join(', '))}"></div>
       <div class="f"><label>Cc <span class="muted small">(optional)</span></label><input id="gCc" placeholder="${esc(S.me.email || '')}"></div></div>
       <div class="f"><label>Subject</label><input id="gS" value="${esc(subj)}"></div>
+      ${mails[0] ? `<p class="small muted" style="margin:-4px 0 8px">↩ Goes as a reply in the customer's mail thread (${esc(fdt(mails[0].received_at))}), with their mail quoted below.</p>` : ''}
       <div class="f"><label>Message</label><textarea id="gT" rows="13">${esc(msg(''))}</textarea></div></div>
     <p class="small muted">The enquiry is recorded as <b>Rejected</b> with this reason in Enquiries.</p>
     <div class="err" id="gErr"></div>
@@ -805,7 +806,7 @@ Bharat Steel (Chennai) Pvt. Ltd.
     if ($('#gM').checked && /\[reason\]/.test(t)) return $('#gErr').textContent = 'Write the reason in the message (replace [reason])';
     $('#gGo').disabled = true; $('#gGo').textContent = 'Sending…'; $('#gErr').textContent = '';
     try {
-      const x = await api('/api/crm', { action: 'mail_regret', id, reason: r, note: $('#gN').value, send_email: $('#gM').checked, to: $('#gTo').value, cc: $('#gCc').value, subject: $('#gS').value, message: t });
+      const x = await api('/api/crm', { action: 'mail_regret', id, reason: r, note: $('#gN').value, send_email: $('#gM').checked, to: $('#gTo').value, cc: $('#gCc').value, subject: $('#gS').value, message: t, reply_to: mails[0] ? mails[0].id : null });
       toast(x.message); closeModal(); done && done();
     } catch (e) { $('#gErr').textContent = e.message; $('#gGo').disabled = false; $('#gGo').textContent = $('#gM').checked ? 'Send regret' : 'Record regret'; }
   };
