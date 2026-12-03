@@ -1434,11 +1434,11 @@ function quoteEditor(q0) {
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
       <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces (approx.)"></td>
       <td class="r" style="min-width:96px"><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><b data-wtv class="nowrap"></b><div class="small muted" data-wt style="max-width:130px;line-height:1.25"></div></td>
-      <td><input data-f="qty" type="number" step="0.001" min="0" value="${esc(q3(l.qty))}" style="width:86px;text-align:right" title="Quantity (3 decimals)"></td>
+      <td><input data-f="qty" type="text" inputmode="decimal" value="${esc(q3(l.qty))}" style="width:86px;text-align:right" title="Quantity in tonnes, 3 decimals — 1.700 = 1.7 MT"></td>
       <td><select data-f="uom" style="width:96px">${(() => { const u = showUnit(l.uom), o = ['Tonnage', 'Kg'];
         if (!o.some(x => x.toLowerCase() === String(u).toLowerCase())) o.push(u);   // keep an older unit (Nos, Mtr…) visible on old quotes
         return o.map(x => `<option ${x.toLowerCase() === String(u).toLowerCase() ? 'selected' : ''}>${esc(x)}</option>`).join(''); })()}</select></td>
-      <td><input data-f="rate" type="number" step="0.01" min="0" value="${esc(l.rate || '')}" style="width:100px;text-align:right"></td>
+      <td><input data-f="rate" type="text" inputmode="decimal" value="${esc(l.rate || '')}" style="width:100px;text-align:right"></td>
       <td><input data-f="disc" type="number" step="0.01" min="0" max="100" value="${esc(l.disc || '')}" style="width:54px;text-align:right"></td>
       <td class="r b nowrap" data-amt style="min-width:110px">${inr2(0)}</td>
       <td>${ed ? `<button class="btn sm sec" data-del="${i}" title="Remove line">✕</button>` : ''}</td></tr>`;
@@ -1511,7 +1511,10 @@ function quoteEditor(q0) {
       return basis === 'mt' ? { label: tr.querySelector('[data-c="label"]').value.trim(), basis, rate: v } : { label: tr.querySelector('[data-c="label"]').value.trim(), basis, amount: v }; }),
     extra: { v: 2, transport: $('#qTr').value, make: $('#qMk').value, handling: $('#qHa').value, po_no: $('#qPo').value, lc_no: $('#qLc').value, handler: $('#qHd').value, remark: $('#qRm').value,
       ship: $('#qShS').checked ? { same: true } : { same: false, name: $('#qShN').value, address: $('#qShA').value, gstin: $('#qShG').value.toUpperCase(), state: $('#qShSt').value } } });
-  const readLines = () => $$('#qL tr').forEach(tr => { const l = q.lines[+tr.dataset.li]; tr.querySelectorAll('[data-f]').forEach(x => { l[x.dataset.f] = x.value; }); });
+  // quantity / rate typed as text: the dot is always the decimal point (1.700 = 1.7 MT, never 1700), commas are thousands separators
+  const NUMF = ['qty', 'rate', 'nos', 'disc'];
+  const readLines = () => $$('#qL tr').forEach(tr => { const l = q.lines[+tr.dataset.li]; tr.querySelectorAll('[data-f]').forEach(x => {
+    l[x.dataset.f] = NUMF.includes(x.dataset.f) && x.value.trim() !== '' ? String(Number(x.value.replace(/[,\s]/g, '')) || 0) : x.value; }); });
   const recalc = () => {
     readLines(); Object.assign(q, readTop());
     const t = quoteTotals(q);
