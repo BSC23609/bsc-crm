@@ -1373,6 +1373,7 @@ function pieceWeight(...texts) {
   if (partial) for (const x of texts) { const L = parse(`ANGLE 1X1X0 ${x}`); const m = String(x || '').toUpperCase().match(/(\d+(?:\.\d+)?)\s*(?:M|MTR|METRE|METER)\b(?!\s*\/)/); if (m && +m[1] >= 1 && +m[1] <= 24) return { mt: partial.kgm * +m[1] / 1000, how: `${partial.how} × ${+m[1]} m` }; }
   return partial;
 }
+const q3 = v => (v === '' || v == null || isNaN(Number(v))) ? (v ?? '') : Number(v).toFixed(3);
 const isMtUnit = u => /^(mt|mts|ton|tons|tonne|tonnes|t)$/i.test(String(u || '').trim());
 function quoteEditor(q0) {
   const q = JSON.parse(JSON.stringify(q0)); q.lines = (q.lines || []).length ? q.lines : [{ uom: 'MT' }];
@@ -1397,8 +1398,8 @@ function quoteEditor(q0) {
         <div class="small" style="color:#01578C">${esc(hint(l))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
       <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces (approx.)"></td>
-      <td><input data-f="hsn" value="${esc(l.hsn || '')}" style="width:74px"></td>
-      <td><input data-f="qty" type="number" step="0.001" min="0" value="${esc(l.qty ?? '')}" style="width:80px;text-align:right"><div class="small muted" data-wt style="max-width:120px;line-height:1.25"></div></td>
+      <td class="r" style="min-width:96px"><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><b data-wtv class="nowrap"></b><div class="small muted" data-wt style="max-width:130px;line-height:1.25"></div></td>
+      <td><input data-f="qty" type="number" step="0.001" min="0" value="${esc(q3(l.qty))}" style="width:86px;text-align:right" title="Quantity (3 decimals)"></td>
       <td><input data-f="uom" value="${esc(l.uom || 'MT')}" style="width:54px"></td>
       <td><input data-f="rate" type="number" step="0.01" min="0" value="${esc(l.rate || '')}" style="width:100px;text-align:right"></td>
       <td><input data-f="disc" type="number" step="0.01" min="0" max="100" value="${esc(l.disc || '')}" style="width:54px;text-align:right"></td>
@@ -1421,7 +1422,7 @@ function quoteEditor(q0) {
       <div class="f"><label>Quotation date</label><input id="qD" type="date" value="${esc(d10(q.quote_date) || today())}"></div>
       <div class="f"><label>Valid until</label><input id="qV" type="date" value="${esc(d10(q.valid_until) || '')}"></div>
     </div>
-    <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th class="r">Nos</th><th>HSN</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
+    <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th class="r">Nos</th><th class="r" title="Weight per piece, worked out from the size">Tonnage / pc</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
       <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div>
     ${ed ? '<button class="btn sm sec" id="qAdd">+ Add line</button>' : ''}
     <div style="display:grid;grid-template-columns:1fr 330px;gap:16px;margin-top:10px">
@@ -1488,13 +1489,14 @@ function quoteEditor(q0) {
   // Nos ⇄ MT, like SAP: pieces fill the weight, a typed weight (with no pieces) fills the pieces
   const lineWt = tr => { const l = q.lines[+tr.dataset.li]; return pieceWeight(l.src, tr.querySelector('[data-f="description"]').value); };
   function showWt(tr) {
-    const w = lineWt(tr), el = tr.querySelector('[data-wt]'); if (!el) return;
-    el.textContent = !w ? '' : w.mt ? `${(w.mt).toFixed(3)} MT/pc · ${w.how}` : `${w.how} — add length (e.g. 6 m) to convert`;
+    const w = lineWt(tr), el = tr.querySelector('[data-wt]'), v = tr.querySelector('[data-wtv]'); if (!el) return;
+    v.textContent = w?.mt ? `${w.mt.toFixed(3)} MT` : '';
+    el.textContent = !w ? '' : w.mt ? w.how : `${w.how} — add length (e.g. 6 m) to convert`;
   }
   function convert(tr, f) {
     const w = lineWt(tr), uom = tr.querySelector('[data-f="uom"]').value; if (!w?.mt || !isMtUnit(uom)) return;
     const n = tr.querySelector('[data-f="nos"]'), qy = tr.querySelector('[data-f="qty"]');
-    if (f === 'nos' && Number(n.value) > 0) qy.value = Math.round(w.mt * Number(n.value) * 1000) / 1000;
+    if (f === 'nos' && Number(n.value) > 0) qy.value = q3(w.mt * Number(n.value));
     if (f === 'qty' && Number(qy.value) > 0 && !(Number(n.value) > 0)) n.value = Math.max(1, Math.round(Number(qy.value) / w.mt));
   }
   let tmr = null;
@@ -1503,6 +1505,8 @@ function quoteEditor(q0) {
       const i = +tr.dataset.li, inp = tr.querySelector('[data-f="description"]'), dd = tr.querySelector('.qdd');
       tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) { if (x.dataset.f === 'nos' || x.dataset.f === 'qty') convert(tr, x.dataset.f); recalc(); } });
       showWt(tr);
+      const qi = tr.querySelector('[data-f="qty"]'); qi.onblur = () => { if (qi.value !== '') { qi.value = q3(qi.value); recalc(); } };
+      inp.addEventListener('input', () => showWt(tr));
       tr.querySelectorAll('[data-pick]').forEach(a => a.onclick = e => { e.preventDefault(); readLines(); setItem(i, q.lines[i].matches[+a.dataset.pick]); redraw(false); });
       const del = tr.querySelector('[data-del]'); if (del) del.onclick = () => { readLines(); q.lines.splice(i, 1); if (!q.lines.length) q.lines.push({ uom: 'MT' }); redraw(false); };
       if (!ed) return;
