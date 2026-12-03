@@ -1345,7 +1345,7 @@ let QDEF = { chargeLabels: ['Cutting charges', 'Loading charges', 'Transport cha
 function quoteTotals(q) {
   const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
   const lines = q.lines.map(l => ({ ...l, amount: r2((Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - Math.min(100, Number(l.disc) || 0) / 100)) }));
-  const mtq = q.lines.filter(l => isMtUnit(l.uom)).reduce((a, l) => a + (Number(l.qty) || 0), 0);
+  const mtq = q.lines.reduce((a, l) => a + (isMtUnit(l.uom) ? Number(l.qty) || 0 : /^kgs?$/i.test(String(l.uom || '').trim()) ? (Number(l.qty) || 0) / 1000 : 0), 0);   // Kg lines count in tonnes for per-MT charges
   const charges = (q.charges || []).map(c => c.basis === 'mt' ? { label: c.label, basis: 'mt', rate: Number(c.rate) || 0, amount: r2((Number(c.rate) || 0) * mtq) } : { label: c.label, basis: 'lump', amount: r2(c.amount) })
     .filter(c => c.label && c.amount > 0);
   const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0)), freight = r2(charges.reduce((a, c) => a + c.amount, 0)), pct = q.gst_pct === '' || q.gst_pct == null ? 18 : Number(q.gst_pct);
@@ -1435,7 +1435,9 @@ function quoteEditor(q0) {
       <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces (approx.)"></td>
       <td class="r" style="min-width:96px"><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><b data-wtv class="nowrap"></b><div class="small muted" data-wt style="max-width:130px;line-height:1.25"></div></td>
       <td><input data-f="qty" type="number" step="0.001" min="0" value="${esc(q3(l.qty))}" style="width:86px;text-align:right" title="Quantity (3 decimals)"></td>
-      <td><input data-f="uom" value="${esc(showUnit(l.uom))}" list="qUnits" style="width:84px"></td>
+      <td><select data-f="uom" style="width:96px">${(() => { const u = showUnit(l.uom), o = ['Tonnage', 'Kg'];
+        if (!o.some(x => x.toLowerCase() === String(u).toLowerCase())) o.push(u);   // keep an older unit (Nos, Mtr…) visible on old quotes
+        return o.map(x => `<option ${x.toLowerCase() === String(u).toLowerCase() ? 'selected' : ''}>${esc(x)}</option>`).join(''); })()}</select></td>
       <td><input data-f="rate" type="number" step="0.01" min="0" value="${esc(l.rate || '')}" style="width:100px;text-align:right"></td>
       <td><input data-f="disc" type="number" step="0.01" min="0" max="100" value="${esc(l.disc || '')}" style="width:54px;text-align:right"></td>
       <td class="r b nowrap" data-amt style="min-width:110px">${inr2(0)}</td>
@@ -1458,7 +1460,7 @@ function quoteEditor(q0) {
       <div class="f"><label>Valid until</label><input id="qV" type="date" value="${esc(d10(q.valid_until) || '')}"></div>
     </div>
     <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th class="r">Nos</th><th class="r" title="Weight per piece, worked out from the size">Tonnage / pc</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
-      <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div><datalist id="qUnits"><option>Tonnage</option><option>Nos</option><option>Kg</option><option>Mtr</option></datalist>
+      <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div>
     ${ed ? '<button class="btn sm sec" id="qAdd">+ Add line</button>' : ''}
     <div style="display:grid;grid-template-columns:1fr 330px;gap:16px;margin-top:10px">
       <div class="fg" style="grid-template-columns:1fr 1fr;align-content:start">
