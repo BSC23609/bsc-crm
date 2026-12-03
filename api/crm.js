@@ -7,7 +7,7 @@ import { emailReady, whatsappReady, appUrl, sendKycWhatsApp, sendKycEmail, sendR
 import { runMailSync, mailStatus, sapCheck } from './_mail.js';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
-import { autoEnquiry, toItems, enqSource, mailSource } from './_autoenq.js';
+import { autoEnquiry, toItems, enqSource, mailSource, ensureLead } from './_autoenq.js';
 import { searchItems, matchItems, itemByCode, priceOf } from './_items.js';
 import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote } from './_quotes.js';
 
@@ -680,6 +680,23 @@ export default route(async (req, res) => {
         state: m.state, pincode: m.pincode, card_code: m.card_code, items: toItems(x.products || m.products), at: m.received_at, by: 'import',
         remarks: [x.summary || m.last_summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n') }).catch(() => null);
       out.mails++; if (r) r.created ? out.added++ : out.updated++;
+    }
+    // enquiries recorded earlier without a lead (mail, existing customers): put them on the Leads screen too
+    if (!out.more) {
+      const noLead = await sql`SELECT e.*, p.id AS party_id FROM crm_enquiries e LEFT JOIN crm_mail_party p ON p.enquiry_id = e.id
+        WHERE e.lead_id IS NULL AND e.created_by IN ('MAIL', 'WEB', 'GADS', 'WHATSAPP', 'import', 'auto') AND e.created_at > now() - make_interval(days => ${days}) ORDER BY e.id LIMIT 800`;
+      out.leads_added = 0;
+      for (const e of noLead) {
+        if (Date.now() - t0 > 90000) { out.more = true; break; }
+        const l = await ensureLead(sql, { phone: e.phone, email: e.email, contact: e.contact, designation: e.designation, gstin: e.gstin, address: e.address, city: e.city, state: e.state,
+          pincode: e.pincode, source: e.source, source_detail: e.source_detail, remarks: e.remarks, by: 'import' },
+          { ref: e.ref, company: e.company, items: e.items, owner: e.owner_email, card: e.card_code, sap_status: e.sap_status, basis: e.match_basis, suggest: e.suggest_code }).catch(() => null);
+        if (l?.id) {
+          await sql`UPDATE crm_enquiries SET lead_id = ${l.id} WHERE id = ${e.id}`;
+          if (e.party_id) await sql`UPDATE crm_mail_party SET lead_id = COALESCE(lead_id, ${l.id}) WHERE id = ${e.party_id}`;
+          if (l.created) out.leads_added++;
+        }
+      }
     }
     await audit(me.email, 'enq_import', { days, ...out });
     return send(res, 200, out);

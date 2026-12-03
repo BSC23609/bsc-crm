@@ -48,6 +48,33 @@ async function nextRef(sql, attempt) {
   return `ENQ-${yy}-${String(n).padStart(4, '0')}`;
 }
 
+// Every enquiry that comes in by itself also sits on the Leads screen: reuse the customer's open lead (same mobile or
+// email, not won / lost), otherwise open one. Returns the lead id.
+const CHANNEL = { 'WhatsApp': 'whatsapp', 'Google Ads': 'gads', 'Website – organic': 'web', 'Website – paid campaign': 'web', 'Email': 'mail', 'IndiaMART': 'mail' };
+export async function ensureLead(sql, x, enq) {
+  const phone = phoneDigits(x.phone || '') || null, email = clean(x.email, 160).toLowerCase() || null;
+  const p10 = (phone || '').replace(/\D/g, '').slice(-10);
+  if (p10 || email) {
+    const [l] = await sql.query(`SELECT id FROM crm_leads WHERE stage NOT IN ('won', 'lost')
+      AND (($1 <> '' AND ${d10('phone')} = $1) OR ($2 <> '' AND lower(email) = $2)) ORDER BY id DESC LIMIT 1`, [p10, email || '']);
+    if (l) {
+      await sql`UPDATE crm_leads SET last_inbound_at = now(), updated_at = now() WHERE id = ${l.id}`.catch(() => null);
+      return { id: l.id, created: false };
+    }
+  }
+  const prod = (enq.items || []).filter(i => !/to be confirmed/i.test(i.product)).slice(0, 3).map(i => [i.product, i.grade, i.size].filter(Boolean).join(' ')).join('; ');
+  const notes = [x.remarks, x.gstin && 'GSTIN ' + x.gstin, x.address, `Enquiry ${enq.ref} (${x.source}${x.source_detail ? ' · ' + x.source_detail : ''})`].filter(Boolean).join('\n');
+  const [{ id }] = await sql`INSERT INTO crm_leads (company, contact, designation, phone, email, gstin, address, city, state, pincode, product, est_mt, source, source_detail,
+      channel, category, stage, owner_email, next_action_at, notes, card_code, sap_status, match_basis, suggest_code, created_by, last_inbound_at)
+    VALUES (${enq.company}, ${clean(x.contact, 120) || null}, ${clean(x.designation, 100) || null}, ${phone}, ${email}, ${clean(x.gstin, 15).toUpperCase() || null},
+      ${clean(x.address, 400) || null}, ${clean(x.city, 80) || null}, ${clean(x.state, 60) || null}, ${(String(x.pincode || '').match(/[1-9][0-9]{5}/) || [null])[0]},
+      ${clean(prod, 120) || null}, ${totalMt(enq.items || []) || null}, ${x.source}, ${clean(x.source_detail, 300) || null}, ${CHANNEL[x.source] || 'other'}, ${x.category || null},
+      'new', ${enq.owner || null}, ${new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10)}, ${cleanMulti(notes, 3000) || null},
+      ${enq.card || null}, ${enq.sap_status || null}, ${enq.basis || null}, ${enq.suggest || null}, ${x.by || 'auto'}, now())
+    ON CONFLICT DO NOTHING RETURNING id`;
+  return id ? { id, created: true } : null;
+}
+
 /**
  * x: { source, source_detail, company, contact, designation, phone, email, gstin, address, city, state, pincode, card_code,
  *      items, remarks, owner, lead_id, party_id, at, by, category, notify }
@@ -80,6 +107,7 @@ export async function autoEnquiry(sql, cfg, x) {
     await sql`UPDATE crm_enquiries SET items = ${JSON.stringify(merged)}::jsonb, total_qty = ${totalMt(merged) || null}, remarks = ${note},
         phone = COALESCE(phone, ${phone}), email = COALESCE(email, ${email}), lead_id = COALESCE(lead_id, ${x.lead_id || null}), updated_at = now() WHERE id = ${open.id}`;
     if (x.party_id) await sql`UPDATE crm_mail_party SET enquiry_id = ${open.id} WHERE id = ${x.party_id}`;
+    if (x.lead_id) await sql`UPDATE crm_leads SET last_inbound_at = now() WHERE id = ${x.lead_id}`.catch(() => null);
     return { id: open.id, ref: open.ref, created: false };
   }
 
@@ -107,6 +135,16 @@ export async function autoEnquiry(sql, cfg, x) {
   }
   if (!id) return null;
   if (x.party_id) await sql`UPDATE crm_mail_party SET enquiry_id = ${id} WHERE id = ${x.party_id}`;
+  // and on the Leads screen
+  let leadId = x.lead_id || null;
+  if (!leadId) {
+    const l = await ensureLead(sql, x, { ref, company, items, owner, card, sap_status: card ? 'existing' : chk.status, basis: chk.basis, suggest: chk.code || chk.suggest }).catch(() => null);
+    if (l?.id) {
+      leadId = l.id;
+      await sql`UPDATE crm_enquiries SET lead_id = ${leadId} WHERE id = ${id}`;
+      if (x.party_id) await sql`UPDATE crm_mail_party SET lead_id = COALESCE(lead_id, ${leadId}) WHERE id = ${x.party_id}`;
+    }
+  }
   await audit(x.by || 'auto', 'enq_auto', { id, ref, source: x.source });
   // tell the owner (mail enquiries; form / WhatsApp leads already told the owner about the lead)
   if (x.notify && owner && cfg.wati.notifyOwner) {
@@ -116,5 +154,5 @@ export async function autoEnquiry(sql, cfg, x) {
       await sendEnquiryAssigned(u.mobile, { name: (u.name || '').split(' ')[0], ref, company, details, by: x.source }).catch(() => null);
     }
   }
-  return { id, ref, created: true, owner };
+  return { id, ref, created: true, owner, lead_id: leadId };
 }

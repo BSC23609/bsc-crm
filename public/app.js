@@ -1170,13 +1170,13 @@ async function viewEnquiries() {
   $('#esr').onchange = e => { EF.source = e.target.value; draw(); };
   if ($('#eNew')) $('#eNew').onclick = () => enquiryModal(null, d);
   if ($('#eImp')) $('#eImp').onclick = async () => {
-    const days = prompt('Record enquiries that came in by mail, website, Google Ads and WhatsApp in the last how many days?\n(Ones already on this screen are not repeated.)', '30');
+    const days = prompt('Record enquiries (and their leads) that came in by mail, website, Google Ads and WhatsApp in the last how many days?\n(Ones already on this screen are not repeated.)', '30');
     if (!days) return;
     const btn = $('#eImp'); btn.disabled = true; btn.textContent = 'Importing…';
     try {
-      let tot = { added: 0, updated: 0 }, r;
-      do { r = await api('/api/crm', { action: 'enq_import', days: Number(days) }); tot.added += r.added; tot.updated += r.updated; } while (r.more);
-      toast(`${tot.added} enquiries added${tot.updated ? `, ${tot.updated} added to open ones` : ''}`, 6000);
+      let tot = { added: 0, updated: 0, leads: 0 }, r;
+      do { r = await api('/api/crm', { action: 'enq_import', days: Number(days) }); tot.added += r.added; tot.updated += r.updated; tot.leads += r.leads_added || 0; } while (r.more);
+      toast(`${tot.added} enquiries added${tot.updated ? `, ${tot.updated} added to open ones` : ''}${tot.leads ? `, ${tot.leads} leads opened` : ''}`, 6000);
       viewEnquiries();
     } catch (e) { toast(e.message, 6000); btn.disabled = false; btn.textContent = '⤓ Import past enquiries'; }
   };
