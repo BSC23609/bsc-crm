@@ -15,6 +15,23 @@ export function mailSource(via, subject) {
   const v = String(via || '').trim();
   return { source: /indiamart/i.test(v) ? 'IndiaMART' : 'Email', source_detail: clean([v && !/indiamart/i.test(v) ? 'Via ' + v : '', 'Mail: ' + (subject || '')].filter(Boolean).join(' · '), 160) };
 }
+// Same customer comes back → same salesperson: the owner of their latest lead or enquiry (matched by mobile, email,
+// SAP code or exact company name), if that person is still an active user.
+export async function previousOwner(sql, x) {
+  const p10 = String(phoneDigits(x.phone || '') || '').replace(/\D/g, '').slice(-10), email = clean(x.email, 160).toLowerCase(), card = clean(x.card_code, 40);
+  const co = clean(x.company, 200).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!p10 && !email && !card && co.length < 6) return null;
+  const rows = await sql.query(`SELECT owner_email, at FROM (
+      SELECT owner_email, created_at AS at, phone, email, card_code, company FROM crm_enquiries
+      UNION ALL SELECT owner_email, created_at, phone, email, card_code, company FROM crm_leads) t
+    WHERE owner_email IS NOT NULL AND (($1 <> '' AND ${d10('phone')} = $1) OR ($2 <> '' AND lower(email) = $2) OR ($3 <> '' AND card_code = $3)
+      OR (length($4) >= 6 AND trim(regexp_replace(lower(company), '[^a-z0-9]+', ' ', 'g')) = $4))
+    ORDER BY at DESC LIMIT 5`, [p10, email, card, co]);
+  if (!rows.length) return null;
+  const live = new Set((await sql.query(`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active`)).map(r => r.k));
+  return rows.map(r => r.owner_email).find(o => live.has(o)) || null;
+}
+
 // lead / form source text -> the Enquiries source list
 export function enqSource(src = '', channel = '') {
   const s = `${src} ${channel}`.toLowerCase();
@@ -113,6 +130,7 @@ export async function autoEnquiry(sql, cfg, x) {
 
   // owner: given (lead owner) -> by BSC category of the requirement (Admin → WATI categories, round robin) -> general owners
   let owner = x.owner || null;
+  if (!owner) owner = await previousOwner(sql, { phone, email, card_code: x.card_code, company }).catch(() => null);
   if (!owner) {
     const k = keywordSort([x.category ? '' : items.map(i => [i.product, i.grade, i.size].join(' ')).join(' '), remarks || ''].join(' '), cfg);
     owner = await pickOwner(sql, cfg, x.category || (k.found && k.company === 'bsc' ? k.category : null));

@@ -14,7 +14,7 @@ import { getSql, clean, cleanMulti, loadConfig, audit, phoneDigits, emailOk } fr
 import { sapCheck } from './_mail.js';
 import { sendLeadAssigned } from './_notify.js';
 import { claudeMessages } from './_ai.js';
-import { autoEnquiry, toItems, enqSource } from './_autoenq.js';
+import { autoEnquiry, toItems, enqSource, previousOwner } from './_autoenq.js';
 
 const env = (...ks) => { for (const k of ks) { const v = String(process.env[k] ?? '').trim().replace(/^['"]|['"]$/g, ''); if (v) return v; } return ''; };
 const istToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -133,7 +133,7 @@ async function logMessage(sql, { leadId = null, card = null, owner = null, text 
 
 // x: { channel, name, company, phone, email, city, text, source, source_detail, category, owner? }
 export async function createInboundLead(sql, cfg, x) {
-  const owner = x.owner !== undefined ? x.owner : await pickOwner(sql, cfg, x.category);
+  const owner = x.owner !== undefined ? x.owner : ((await previousOwner(sql, { phone: x.phone, email: x.email, company: x.company }).catch(() => null)) || await pickOwner(sql, cfg, x.category));
   const chk = await sapCheck(sql, { company: x.company || '', phone: x.phone, email: x.email, city: x.city });
   const company = clean(x.company || x.name || (x.phone ? 'WhatsApp ' + x.phone : 'Unknown'), 200);
   const notes = [x.text ? `${x.textLabel || 'Messages so far'}:\n${cleanMulti(x.text, 1500)}` : '', x.company ? '' : 'Company name not given yet — update it after the first call.'].filter(Boolean).join('\n');

@@ -17,7 +17,7 @@ const STAGES = ['new', 'contacted', 'quoted', 'negotiation', 'won', 'lost'];
 const ENQ_STATUS = ['received', 'quoted', 'rejected', 'order_received', 'bp_created'];
 const ENQ_PICK = ['received', 'quoted', 'rejected', 'order_received'];
 const ENQ_OPEN = ['received', 'quoted'];
-const ENQ_SOURCES = ['Phone call', 'Walk-in', 'Email', 'WhatsApp', 'Website – organic', 'Website – paid campaign', 'Google Ads', 'IndiaMART', 'Reference', 'Existing customer', 'Sales visit', 'Other'];
+const ENQ_SOURCES = ['Phone call', 'Walk-in', 'Email', 'WhatsApp', 'Website – organic', 'Website – paid campaign', 'Google Ads', 'IndiaMART', 'Reference', 'Vijayalakshmi', 'Existing customer', 'Sales visit', 'Other'];
 // follow-up date (YYYY-MM-DD) + optional time (HH:MM, IST) -> timestamptz
 const followTs = (date, time) => (/^\d{4}-\d{2}-\d{2}$/.test(date || '') && /^\d{2}:\d{2}$/.test(time || '')) ? `${date}T${time}:00+05:30` : null;
 const dateOrNull = v => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null);

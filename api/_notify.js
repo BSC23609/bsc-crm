@@ -33,7 +33,9 @@ export async function tplName(key) {
 export function tplReset() { _tc = null; }
 
 const env = (k, d = '') => String(process.env[k] ?? d).trim().replace(/^['"]|['"]$/g, '').trim();
-export const emailReady = () => !!(env('SMTP_HOST') && env('SMTP_USER') && env('SMTP_PASS'));
+const smtpReady = () => !!(env('SMTP_HOST') && env('SMTP_USER') && env('SMTP_PASS'));
+const graphReady = () => !!(env('MS_TENANT_ID') && env('MS_CLIENT_ID') && env('MS_CLIENT_SECRET'));
+export const emailReady = () => smtpReady() || graphReady();
 export const whatsappReady = () => !!(watiBase() && env('WATI_TOKEN'));
 // Links sent to customers always use the official address, whichever address staff opened the CRM on.
 export const appUrl = () => {
@@ -87,17 +89,15 @@ export async function sendKycEmail({ to, name, company, url, logoUrl }) {
 </table></td></tr></table></body></html>`;
   const text = `${name ? 'Dear ' + name : 'Dear Sir / Madam'},\n\nTo open${company ? ' the customer ledger for ' + company : ' your customer ledger'} with Bharat Steel (Chennai) Pvt. Ltd., please fill in the Ledger Creation Data Sheet:\n${url}\n\nKeep your GST certificate and a cancelled cheque ready to upload.\n\nRegards,\nBharat Steel (Chennai) Pvt. Ltd.\n044 6791 7800 · info@bharatsteels.in`;
   try {
-    const port = Number(env('SMTP_PORT', '587'));
-    const t = nodemailer.createTransport({ host: env('SMTP_HOST'), port, secure: port === 465, requireTLS: port !== 465 && env('SMTP_REQUIRE_TLS', '1') !== '0',
-      auth: { user: env('SMTP_USER'), pass: env('SMTP_PASS') }, connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 20000 });
+    const t = mailer();
     const from = env('SMTP_FROM', 'info@bharatsteels.in');
     await t.sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: from, to,
       subject: `Ledger creation form – Bharat Steel (Chennai) Pvt. Ltd.${company ? ' | ' + company : ''}`, text, html,
       attachments: [{ filename: 'ledger-form-qr.png', content: qr, cid: 'kycqr', contentType: 'image/png' }] });
     return { ok: true, message: 'Email sent to ' + to };
   } catch (e) {
-    const hint = /535|auth/i.test(e.message) ? ' (check SMTP_USER / SMTP_PASS, and that SMTP AUTH is allowed for this mailbox in Microsoft 365)' : '';
-    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 160) + hint };
+    const hint = /535|auth/i.test(e.message) && !/Mail\.Send/.test(e.message) ? ' (check SMTP_USER / SMTP_PASS, and that SMTP AUTH is allowed for this mailbox in Microsoft 365)' : '';
+    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 300) + hint };
   }
 }
 
@@ -187,12 +187,47 @@ export async function watiTemplate(phone, template, params, tag = 'crm') {
 const inr = v => '₹' + Math.round(Number(v) || 0).toLocaleString('en-IN');
 const dmy = s => { const d = String(s || '').slice(0, 10).split('-'); return d.length === 3 ? `${d[2]}-${d[1]}-${d[0]}` : String(s || ''); };
 let _tx = null;
-function mailer() {
+function smtp() {
   if (_tx) return _tx;
   const port = Number(env('SMTP_PORT', '587'));
   _tx = nodemailer.createTransport({ host: env('SMTP_HOST'), port, secure: port === 465, requireTLS: port !== 465 && env('SMTP_REQUIRE_TLS', '1') !== '0', pool: true, maxConnections: 2,
     auth: { user: env('SMTP_USER'), pass: env('SMTP_PASS') }, connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 20000 });
   return _tx;
+}
+// Microsoft Graph sendMail from the info@ mailbox (needs the Mail.Send application permission on the Microsoft 365 app)
+let _gtok = null;
+async function graphSend(m) {
+  if (!_gtok || _gtok.exp < Date.now() + 60000) {
+    const r = await fetch(`https://login.microsoftonline.com/${env('MS_TENANT_ID')}/oauth2/v2.0/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: env('MS_CLIENT_ID'), client_secret: env('MS_CLIENT_SECRET'), scope: 'https://graph.microsoft.com/.default', grant_type: 'client_credentials' }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error('Microsoft sign-in failed: ' + String(d.error_description || d.error || r.status).split('\r')[0]);
+    _gtok = { v: d.access_token, exp: Date.now() + (d.expires_in || 3000) * 1000 };
+  }
+  const list = v => (Array.isArray(v) ? v : String(v || '').split(/[;,]+/)).map(x => typeof x === 'string' ? x.trim() : x?.address).filter(Boolean).map(address => ({ emailAddress: { address } }));
+  const box = env('MAIL_MAILBOX') || (typeof m.from === 'object' ? m.from.address : m.from) || env('SMTP_FROM', 'info@bharatsteels.in');
+  const message = { subject: m.subject || '', body: m.html ? { contentType: 'HTML', content: m.html } : { contentType: 'Text', content: m.text || '' },
+    toRecipients: list(m.to), ccRecipients: list(m.cc), replyTo: list(m.replyTo),
+    attachments: (m.attachments || []).map(a => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: a.filename, contentType: a.contentType || 'application/octet-stream',
+      contentBytes: Buffer.from(a.content).toString('base64'), ...(a.cid ? { isInline: true, contentId: a.cid } : {}) })) };
+  const r = await fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(box)}/sendMail`, { method: 'POST',
+    headers: { Authorization: 'Bearer ' + _gtok.v, 'content-type': 'application/json' }, body: JSON.stringify({ message, saveToSentItems: true }), signal: AbortSignal.timeout(30000) });
+  if (r.status === 202 || r.ok) return;
+  const d = await r.json().catch(() => ({}));
+  const why = d.error?.message || r.status;
+  throw new Error(r.status === 403 ? `Microsoft 365 refused (${why}) — give the CRM app the Mail.Send permission in Azure` : `Microsoft 365 send failed: ${why}`);
+}
+// every customer mail goes through here: SMTP when it works, else Graph
+function mailer() {
+  return { sendMail: async m => {
+    let smtpErr = null;
+    if (smtpReady()) { try { return await smtp().sendMail(m); } catch (e) { smtpErr = e; _tx = null; } }
+    if (graphReady()) {
+      try { return await graphSend(m); }
+      catch (e) { throw new Error(smtpErr ? `SMTP: ${String(smtpErr.message).slice(0, 120)} · ${e.message}` : e.message); }
+    }
+    throw smtpErr || new Error('Email is not set up');
+  } };
 }
 // Regret / any plain staff-written mail to a customer, from the info@ mailbox
 export async function sendPlainEmail({ to, cc, subject, text, replyTo }) {
