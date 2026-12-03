@@ -410,6 +410,8 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS enquiry_id INT`;
     await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS quote_id INT`;
     await sql`ALTER TABLE crm_mail_party ADD COLUMN IF NOT EXISTS regret JSONB`;
+    // feedback form: who filled it, form language, and the comment in English (voice / Tamil / Hindi … translated)
+    for (const c of ['contact_name', 'company_name', 'comment_en', 'comment_lang', 'form_lang']) await sql.query(`ALTER TABLE crm_feedback ADD COLUMN IF NOT EXISTS ${c} TEXT`);
     // lead source "Vijayalakshmi" added once to a saved source list (Dec 2026); an admin can still remove it afterwards
     await sql`UPDATE crm_config SET data = jsonb_set(jsonb_set(data, '{leadSources}', (data->'leadSources') || '["Vijayalakshmi"]'::jsonb), '{srcVijayalakshmi}', 'true'::jsonb)
       WHERE id = 1 AND jsonb_typeof(data->'leadSources') = 'array' AND NOT (data->'leadSources') ? 'Vijayalakshmi' AND NOT data ? 'srcVijayalakshmi'`;

@@ -193,7 +193,7 @@ export default route(async (req, res) => {
     const [profile] = await sql`SELECT * FROM crm_profiles WHERE card_code = ${code}`;
     const kyc = await sql`SELECT id, ref, status, company, gstin, source, submitted_at, created_at, data->>'segment' AS segment FROM crm_kyc
                           WHERE card_code = ${code} OR (gstin IS NOT NULL AND gstin = ${cached?.gstin || '#'}) ORDER BY id DESC`;
-    const feedback = await sql`SELECT id, invoice_no, invoice_date, score, comment, status, discount, created_at,
+    const feedback = await sql`SELECT id, invoice_no, invoice_date, score, comment, comment_en, comment_lang, status, discount, created_at,
                                       q_delivery, q_quality, q_response, q_comm, q_relation, q_docs, q_pricing
                                FROM crm_feedback WHERE card_code = ${code} ORDER BY created_at DESC`;
     const activities = await sql`SELECT * FROM crm_activities WHERE card_code = ${code} ORDER BY created_at DESC LIMIT 200`;

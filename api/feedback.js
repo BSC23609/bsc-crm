@@ -3,6 +3,26 @@
 import { route, send, readBody, getSql, needUser, audit, loadConfig, clientIp, rateLimit, fail, FEEDBACK_QS, scoreOf, clean, cleanMulti, isAdmin, canEdit } from './_lib.js';
 import { invoiceLookup } from './_sap.js';
 import { sendFeedbackWhatsApp, sendFeedbackEmail, appUrl } from './_notify.js';
+import { claudeMessages } from './_ai.js';
+
+// Comment typed or spoken in Tamil, Hindi, Telugu … → English for the team (the original is kept too)
+const notEnglish = t => /[\u0900-\u0DFF\u0600-\u06FF]/.test(t || '');
+async function toEnglish(text) {
+  const key = process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY;
+  if (!key || !text) return null;
+  const tool = { name: 'save_translation', description: 'Save the English translation', input_schema: { type: 'object',
+    properties: { language: { type: 'string', description: 'language of the original, e.g. Tamil, Hindi, Telugu, English' }, english: { type: 'string', description: 'faithful plain English translation' } },
+    required: ['language', 'english'] } };
+  try {
+    const { r, d } = await claudeMessages(key, { model: process.env.MAIL_AI_MODEL || 'claude-haiku-5-5', max_tokens: 1500, tools: [tool], tool_choice: { type: 'tool', name: 'save_translation' },
+      system: 'You translate customer feedback for Bharat Steel (Chennai), a steel supplier. Translate faithfully into plain English, keeping names, numbers, sizes and invoice numbers as written. Mixed Tamil-English (Tanglish) or Hindi-English is common; translate it all.',
+      messages: [{ role: 'user', content: 'Customer feedback comment:\n\n' + String(text).slice(0, 2000) }] }, 30000);
+    if (!r.ok) return null;
+    const u = (d.content || []).find(c => c.type === 'tool_use')?.input;
+    return u?.english ? { english: cleanMulti(u.english, 3000), language: clean(u.language, 40) || null } : null;
+  } catch { return null; }
+}
+const _tr = new Map();   // light per-instance limit for the public translate button
 
 // Find the SAP invoice for the number the customer typed (from the SAP data pushed every 15 min).
 async function lookupInvoice(no) {
@@ -22,7 +42,7 @@ function scoreAnswers(answers, lowScore) {
   return { s, score, low };
 }
 
-async function insertFeedback(sql, { invoiceNo, answers, comment, inv, cfg, source, ip, when }) {
+async function insertFeedback(sql, { invoiceNo, answers, comment, inv, cfg, source, ip, when, extra = {} }) {
   const { s, score, low } = scoreAnswers(answers, cfg.lowScore);
   const f = invFields(inv);
   // One discount per invoice: a repeat response for the same invoice is not eligible again.
@@ -37,6 +57,9 @@ async function insertFeedback(sql, { invoiceNo, answers, comment, inv, cfg, sour
       ${JSON.stringify({ ...answers, _sap_invoice: f.invoice_no_sap || null })}::jsonb, ${low ? 'followup' : 'new'}, ${discount}, ${note}, ${source}, ${ip || null},
       ${when || new Date().toISOString()})
     RETURNING id, status`;
+  if (extra.contact_name || extra.company_name || extra.comment_en || extra.form_lang)
+    await sql`UPDATE crm_feedback SET contact_name = ${extra.contact_name || null}, company_name = ${extra.company_name || null}, comment_en = ${extra.comment_en || null},
+      comment_lang = ${extra.comment_lang || null}, form_lang = ${extra.form_lang || null}, customer_name = COALESCE(customer_name, ${extra.company_name || null}) WHERE id = ${r.id}`;
   if (low && f.card_code && source === 'form') {
     // Put a follow-up on the customer's timeline so it shows in everyone's "Follow-ups due".
     const due = new Date(Date.now() + 2 * 864e5).toISOString().slice(0, 10);
@@ -65,6 +88,17 @@ export default route(async (req, res) => {
     return send(res, 200, { open: cfg.feedbackOpen, questions: FEEDBACK_QS, discountPerTon: cfg.discountPerTon });
   }
 
+  if (b.action === 'translate') {   // voice / typed comment → English, shown on the form before submitting
+    const ip = clientIp(req) || 'x', now = Date.now(), list = (_tr.get(ip) || []).filter(t => now - t < 3600e3);
+    if (list.length >= 40) return send(res, 429, { error: 'Too many translations — please try later' });
+    list.push(now); _tr.set(ip, list);
+    const text = cleanMulti(b.text, 2000);
+    if (!text) return send(res, 400, { error: 'Nothing to translate' });
+    if (!notEnglish(text)) return send(res, 200, { english: text, language: 'English' });
+    const t = await toEnglish(text);
+    return t ? send(res, 200, t) : send(res, 503, { error: 'Translation is not available right now — your comment will still be sent' });
+  }
+
   if (b.action === 'submit') {
     const cfg = await loadConfig();
     if (!cfg.feedbackOpen) throw fail(403, 'The feedback form is closed.');
@@ -77,10 +111,15 @@ export default route(async (req, res) => {
       else if (q.required) errors[q.key] = 'This question is required';
     }
     if (!clean(b.invoice_no, 40)) errors.invoice_no = 'Please enter the invoice number';
+    if (!clean(b.company_name, 200)) errors.company_name = 'Please enter your company name';
     if (Object.keys(errors).length) return send(res, 400, { error: 'Please answer the required questions', errors });
     const invoiceNo = clean(b.invoice_no, 40);
     const inv = await lookupInvoice(invoiceNo);
-    const r = await insertFeedback(sql, { invoiceNo, answers, comment: cleanMulti(b.comment, 2000), inv, cfg, source: 'form', ip: clientIp(req) });
+    const comment = cleanMulti(b.comment, 2000);
+    let tr = null;
+    if (notEnglish(comment)) tr = clean(b.comment_en, 3000) ? { english: cleanMulti(b.comment_en, 3000), language: clean(b.comment_lang, 40) } : await toEnglish(comment);
+    const r = await insertFeedback(sql, { invoiceNo, answers, comment, inv, cfg, source: 'form', ip: clientIp(req),
+      extra: { contact_name: clean(b.contact_name, 120), company_name: clean(b.company_name, 200), comment_en: tr?.english || null, comment_lang: tr?.language || null, form_lang: b.lang === 'ta' ? 'Tamil' : 'English' } });
     await audit('public', 'feedback_submit', { id: r.id, invoice: invoiceNo });
     return send(res, 200, { ok: true });
   }

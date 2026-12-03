@@ -9,15 +9,24 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/forms.css">
+<style>
+.langs{float:right;display:flex;gap:4px;margin-top:-4px}.langs button{border:1px solid #c9d2df;background:#fff;color:var(--navy);border-radius:999px;padding:5px 12px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.langs button.on{background:var(--navy);color:#fff;border-color:var(--navy)}
+.voice{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}.voice select{width:auto;padding:7px 10px;font-size:13.5px}
+.mic{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--navy);background:#fff;color:var(--navy);border-radius:999px;padding:7px 14px;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.mic.rec{background:#b3261e;border-color:#b3261e;color:#fff;animation:pulse 1.2s infinite}@keyframes pulse{50%{opacity:.75}}
+.en{margin-top:8px;background:#eef3fb;border-radius:9px;padding:9px 12px;font-size:13.5px;color:var(--ink)}.en b{color:var(--navy)}
+</style>
 </head>
 <body>
 <div class="wrap">
   <div class="head"><div class="bar"></div><div class="in">
     <img src="/img/bsc-logo.png" alt="Bharat Steel (Chennai) Pvt. Ltd.">
-    <h1>Customer Feedback Form</h1>
-    <p>We value your feedback. This short survey takes <b>less than 1 minute</b> and helps us improve our products and services.</p>
+    <div class="langs" id="langs"><button data-l="en">English</button><button data-l="ta">தமிழ்</button></div>
+    <h1 id="t_title">Customer Feedback Form</h1>
+    <p id="t_intro">We value your feedback. This short survey takes <b>less than 1 minute</b> and helps us improve our products and services.</p>
     <div class="promo hidden" id="promo"></div>
-    <p style="font-size:12.5px">This form does not collect your name or email address. <span class="req">*</span> Required</p>
+    <p style="font-size:12.5px"><span class="req">*</span> <span id="t_req">Required</span></p>
   </div></div>
   <div id="app"><div class="q">Loading…</div></div>
   <div class="foot">For deliveries call 94440 85014 · Sales: Mr. Venkatesh 72000 06787 / Mr. Dhanraj 94440 85015<br>Bharat Steel (Chennai) Pvt. Ltd. · <a href="https://www.bharatsteels.in" target="_blank" rel="noopener">www.bharatsteels.in</a></div>
@@ -25,53 +34,146 @@
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const INV = new URLSearchParams(location.search).get('inv') || '';
-let O = null;
+const QS = new URLSearchParams(location.search), INV = QS.get('inv') || '';
+let O = null, LANG = (QS.get('lang') || localStorage.getItem('fb_lang') || (/^ta/i.test(navigator.language || '') ? 'ta' : 'en')) === 'ta' ? 'ta' : 'en';
+let EN = null;   // English translation of the comment
+const T = {
+  en: { title: 'Customer Feedback Form', intro: 'We value your feedback. This short survey takes <b>less than 1 minute</b> and helps us improve our products and services.', req: 'Required',
+    promo: x => `As a token of appreciation, customers who complete this form receive an additional <b>discount of Rs.${x} per ton</b> on their next purchase with us.`,
+    inv: 'Please enter the Invoice Number for the delivery', invHint: 'Needed for the discount on your next purchase.', name: 'Your name', company: 'Company name',
+    comment: 'Any suggestion or comment to help us improve?', answer: 'Enter your answer', submit: 'Submit', sending: 'Submitting…',
+    eInv: 'Please enter the invoice number', eCo: 'Please enter your company name', eQ: 'This question is required',
+    speak: 'Speak', stop: 'Stop', listening: 'Listening… speak now, then press Stop.', noVoice: 'Voice typing is not supported in this browser — use the 🎤 key on your phone keyboard instead.',
+    voiceHint: 'You can speak in Tamil, Hindi or any language below — we will translate it to English.', translating: 'Translating…', inEnglish: 'In English:',
+    thanks: 'Thank you for your feedback!', recorded: 'Your response has been recorded.', disc: x => `Your Rs.${x} per ton discount will be applied on your next purchase.`,
+    queries: 'In case of any queries, please get in touch with your sales representative.', closed: 'This form is not accepting responses right now.' },
+  ta: { title: 'வாடிக்கையாளர் கருத்து படிவம்', intro: 'உங்கள் கருத்து எங்களுக்கு மிகவும் முக்கியம். இந்த சிறிய கணக்கெடுப்பு <b>1 நிமிடத்திற்கும் குறைவான</b> நேரமே எடுக்கும்; இது எங்கள் பொருட்கள் மற்றும் சேவைகளை மேம்படுத்த உதவும்.', req: 'கட்டாயம்',
+    promo: x => `நன்றியின் அடையாளமாக, இந்தப் படிவத்தை நிரப்பும் வாடிக்கையாளர்களுக்கு அடுத்த கொள்முதலில் <b>ஒரு டன்னுக்கு ரூ.${x} கூடுதல் தள்ளுபடி</b> வழங்கப்படும்.`,
+    inv: 'டெலிவரிக்கான இன்வாய்ஸ் (பில்) எண்ணை உள்ளிடவும்', invHint: 'அடுத்த கொள்முதலில் தள்ளுபடி பெற இது தேவை.', name: 'உங்கள் பெயர்', company: 'நிறுவனத்தின் பெயர்',
+    comment: 'எங்களை மேம்படுத்த ஏதேனும் பரிந்துரை அல்லது கருத்து உள்ளதா?', answer: 'உங்கள் பதிலை உள்ளிடவும்', submit: 'சமர்ப்பிக்கவும்', sending: 'சமர்ப்பிக்கிறது…',
+    eInv: 'இன்வாய்ஸ் எண்ணை உள்ளிடவும்', eCo: 'நிறுவனத்தின் பெயரை உள்ளிடவும்', eQ: 'இந்தக் கேள்வி கட்டாயம்',
+    speak: 'பேசவும்', stop: 'நிறுத்து', listening: 'கேட்கிறது… பேசி முடித்ததும் "நிறுத்து" அழுத்தவும்.', noVoice: 'இந்த உலாவியில் குரல் வசதி இல்லை — உங்கள் போன் கீபோர்டில் உள்ள 🎤 பொத்தானைப் பயன்படுத்தவும்.',
+    voiceHint: 'தமிழ், இந்தி அல்லது கீழே உள்ள எந்த மொழியிலும் பேசலாம் — நாங்கள் ஆங்கிலத்தில் மொழிபெயர்ப்போம்.', translating: 'மொழிபெயர்க்கிறது…', inEnglish: 'ஆங்கிலத்தில்:',
+    thanks: 'உங்கள் கருத்துக்கு நன்றி!', recorded: 'உங்கள் பதில் பதிவு செய்யப்பட்டது.', disc: x => `உங்கள் அடுத்த கொள்முதலில் ஒரு டன்னுக்கு ரூ.${x} தள்ளுபடி வழங்கப்படும்.`,
+    queries: 'ஏதேனும் சந்தேகம் இருந்தால், உங்கள் விற்பனை பிரதிநிதியைத் தொடர்பு கொள்ளவும்.', closed: 'இந்தப் படிவம் தற்போது பதில்களை ஏற்கவில்லை.' }
+};
+const QTA = {
+  q_delivery: 'எங்கள் டெலிவரி வாக்குறுதியில் (நேரம் மற்றும் நம்பகத்தன்மை) நீங்கள் எவ்வளவு திருப்தி அடைந்துள்ளீர்கள்?',
+  q_quality: 'வழங்கப்பட்ட பொருளின் தரத்தை எப்படி மதிப்பிடுவீர்கள்?',
+  q_response: 'உங்கள் கேள்விகள், பிரச்சினைகள் அல்லது புகார்களுக்கு நாங்கள் அளித்த பதிலில் நீங்கள் எவ்வளவு திருப்தி அடைந்துள்ளீர்கள்?',
+  q_comm: 'எங்கள் தகவல் தொடர்பு எவ்வளவு தெளிவாகவும் சரியான நேரத்திலும் உள்ளது?',
+  q_relation: 'எங்களுடனான உங்கள் ஒட்டுமொத்த வணிக உறவை எப்படி மதிப்பிடுவீர்கள்?',
+  q_docs: 'வழங்கப்பட்ட ஆவணங்களில் (இன்வாய்ஸ், DC, சோதனை சான்றிதழ்கள் போன்றவை) நீங்கள் எவ்வளவு திருப்தி அடைந்துள்ளீர்கள்?',
+  q_pricing: 'எங்கள் விலை மற்றும் வணிக நிபந்தனைகளில் நீங்கள் எவ்வளவு திருப்தி அடைந்துள்ளீர்கள்?'
+};
+const OTA = { 'Very satisfied': 'மிகவும் திருப்தி', 'Somewhat satisfied': 'ஓரளவு திருப்தி', 'Neither satisfied nor dissatisfied': 'திருப்தியும் இல்லை, அதிருப்தியும் இல்லை',
+  'Somewhat dissatisfied': 'ஓரளவு அதிருப்தி', 'Very dissatisfied': 'மிகவும் அதிருப்தி', 'Excellent': 'மிகச் சிறப்பு', 'Very good': 'மிகவும் நன்று', 'Good': 'நன்று',
+  'Fair': 'பரவாயில்லை', 'Poor': 'மோசம்', 'Very poor': 'மிகவும் மோசம்' };
+const VOICE = [['ta-IN', 'தமிழ் (Tamil)'], ['en-IN', 'English'], ['hi-IN', 'हिंदी (Hindi)'], ['te-IN', 'తెలుగు (Telugu)'], ['kn-IN', 'ಕನ್ನಡ (Kannada)'], ['ml-IN', 'മലയാളം (Malayalam)']];
+const t = k => T[LANG][k];
 async function api(body) {
   const r = await fetch('/api/feedback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(d.error || 'Something went wrong'); e.data = d; throw e; }
   return d;
 }
-function render() {
-  if (!O.open) { $('#app').innerHTML = `<div class="banner warn">This form is not accepting responses right now.</div>`; return; }
-  if (O.discountPerTon > 0) { $('#promo').classList.remove('hidden'); $('#promo').innerHTML = `As a token of appreciation, customers who complete this form receive an additional <b>discount of Rs.${esc(O.discountPerTon)} per ton</b> on their next purchase with us.`; }
+function header() {
+  $('#t_title').textContent = t('title'); $('#t_intro').innerHTML = t('intro'); $('#t_req').textContent = t('req');
+  document.documentElement.lang = LANG;
+  document.querySelectorAll('#langs button').forEach(b => b.classList.toggle('on', b.dataset.l === LANG));
+  if (O && O.discountPerTon > 0) { $('#promo').classList.remove('hidden'); $('#promo').innerHTML = t('promo')(esc(O.discountPerTon)); }
+}
+function keep() {   // carry typed answers across a language switch
+  const F = $('#F'); if (!F) return {};
+  const v = { inv: $('#f_inv').value, name: $('#f_name').value, co: $('#f_co').value, c: $('#f_c').value, vl: $('#f_vl') ? $('#f_vl').value : '' };
+  for (const q of O.questions) { const c = F.querySelector(`input[name=${q.key}]:checked`); if (c) v[q.key] = c.value; }
+  return v;
+}
+function render(v = {}) {
+  header();
+  if (!O.open) { $('#app').innerHTML = `<div class="banner warn">${t('closed')}</div>`; return; }
+  const QL = q => LANG === 'ta' ? (QTA[q.key] || q.text) : q.text, OL = o => LANG === 'ta' ? `${OTA[o] || o}` : o;
+  const voiceLang = v.vl || (LANG === 'ta' ? 'ta-IN' : 'en-IN');
   $('#app').innerHTML = `<form id="F" novalidate>
-    <div class="q" data-k="invoice_no"><label for="f_inv"><span class="n">1.</span>Please enter the Invoice Number for the delivery <span class="r">*</span></label>
-      <input type="text" id="f_inv" name="invoice_no" maxlength="40" value="${esc(INV)}" placeholder="Enter your answer">
-      ${O.discountPerTon > 0 ? '<div class="hint">Needed for the discount on your next purchase.</div>' : ''}<div class="err" id="e_invoice_no"></div></div>
-    ${O.questions.map(q => `<div class="q" data-k="${q.key}"><div class="lbl"><span class="n">${q.n}.</span>${esc(q.text)} ${q.required ? '<span class="r">*</span>' : ''}</div>
-      <div class="scale">${q.options.map(o => `<label class="opt"><input type="radio" name="${q.key}" value="${esc(o)}">${esc(o)}</label>`).join('')}</div>
+    <div class="q" data-k="invoice_no"><label for="f_inv"><span class="n">1.</span>${t('inv')} <span class="r">*</span></label>
+      <input type="text" id="f_inv" name="invoice_no" maxlength="40" value="${esc(v.inv ?? INV)}" placeholder="${t('answer')}">
+      ${O.discountPerTon > 0 ? `<div class="hint">${t('invHint')}</div>` : ''}<div class="err" id="e_invoice_no"></div></div>
+    <div class="q" data-k="company_name"><div class="grid2">
+      <div><label for="f_co" style="display:block;font-weight:600;margin-bottom:9px">${t('company')} <span class="r">*</span></label><input type="text" id="f_co" maxlength="200" value="${esc(v.co || '')}" placeholder="${t('answer')}" autocomplete="organization"></div>
+      <div><label for="f_name" style="display:block;font-weight:600;margin-bottom:9px">${t('name')}</label><input type="text" id="f_name" maxlength="120" value="${esc(v.name || '')}" placeholder="${t('answer')}" autocomplete="name"></div></div>
+      <div class="err" id="e_company_name"></div></div>
+    ${O.questions.map(q => `<div class="q" data-k="${q.key}"><div class="lbl"><span class="n">${q.n}.</span>${esc(QL(q))} ${q.required ? '<span class="r">*</span>' : ''}</div>
+      <div class="scale">${q.options.map(o => `<label class="opt"><input type="radio" name="${q.key}" value="${esc(o)}" ${v[q.key] === o ? 'checked' : ''}>${esc(OL(o))}</label>`).join('')}</div>
       <div class="err" id="e_${q.key}"></div></div>`).join('')}
-    <div class="q"><label for="f_c"><span class="n">9.</span>Any suggestion or comment to help us improve?</label>
-      <textarea id="f_c" name="comment" maxlength="2000" placeholder="Enter your answer"></textarea></div>
+    <div class="q"><label for="f_c"><span class="n">9.</span>${t('comment')}</label>
+      <textarea id="f_c" name="comment" maxlength="2000" placeholder="${t('answer')}">${esc(v.c || '')}</textarea>
+      <div class="voice"><button type="button" class="mic" id="mic">🎤 <span>${t('speak')}</span></button>
+        <select id="f_vl" aria-label="Voice language">${VOICE.map(([c, l]) => `<option value="${c}" ${c === voiceLang ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <span class="hint" id="vs" style="margin:0">${t('voiceHint')}</span></div>
+      <div id="enBox"></div></div>
     <div id="formErr"></div>
-    <div class="actions"><button class="btn" id="go" type="submit">Submit</button></div>
+    <div class="actions"><button class="btn" id="go" type="submit">${t('submit')}</button></div>
   </form>`;
   document.querySelectorAll('#F input[type=radio]').forEach(i => i.addEventListener('change', () => i.closest('.q').classList.remove('has-err')));
   $('#F').addEventListener('submit', submit);
+  $('#f_c').addEventListener('input', () => { EN = null; $('#enBox').innerHTML = ''; });
+  $('#f_c').addEventListener('blur', () => translate());
+  if (EN && v.c) showEn(EN.english);
+  voice();
+}
+function showEn(txt) { $('#enBox').innerHTML = txt ? `<div class="en"><b>${t('inEnglish')}</b> ${esc(txt)}</div>` : ''; }
+const nonEnglish = s => /[ऀ-෿؀-ۿ]/.test(s || '');
+let trBusy = null;
+async function translate() {
+  const txt = $('#f_c').value.trim();
+  if (!txt || !nonEnglish(txt) || (EN && EN.src === txt)) return;
+  $('#enBox').innerHTML = `<div class="hint">${t('translating')}</div>`;
+  try { const p = api({ action: 'translate', text: txt }); trBusy = p; const r = await p; if ($('#f_c').value.trim() !== txt) return; EN = { ...r, src: txt }; showEn(r.english); }
+  catch (e) { $('#enBox').innerHTML = `<div class="hint">${esc(e.message)}</div>`; }
+  finally { trBusy = null; }
+}
+function voice() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition, btn = $('#mic');
+  if (!SR) { btn.disabled = true; btn.style.opacity = .5; $('#vs').textContent = t('noVoice'); return; }
+  let rec = null, base = '';
+  btn.onclick = () => {
+    if (rec) { rec.stop(); return; }
+    rec = new SR(); rec.lang = $('#f_vl').value; rec.continuous = true; rec.interimResults = true;
+    base = $('#f_c').value.trim(); base = base ? base + ' ' : '';
+    let finalTxt = '';
+    rec.onresult = e => { let interim = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) finalTxt += r[0].transcript + ' '; else interim += r[0].transcript; }
+      $('#f_c').value = (base + finalTxt + interim).slice(0, 2000); };
+    rec.onerror = e => { $('#vs').textContent = e.error === 'not-allowed' ? (LANG === 'ta' ? 'மைக்ரோஃபோன் அனுமதி மறுக்கப்பட்டது.' : 'Microphone permission was denied.') : (e.error || ''); };
+    rec.onend = () => { rec = null; btn.classList.remove('rec'); btn.querySelector('span').textContent = t('speak'); $('#vs').textContent = t('voiceHint'); EN = null; translate(); };
+    rec.start(); btn.classList.add('rec'); btn.querySelector('span').textContent = t('stop'); $('#vs').textContent = t('listening');
+  };
 }
 async function submit(ev) {
   ev.preventDefault();
   const F = $('#F'), answers = {}, errors = {};
-  if (!$('#f_inv').value.trim()) errors.invoice_no = 'Please enter the invoice number';
-  for (const q of O.questions) { const c = F.querySelector(`input[name=${q.key}]:checked`); if (c) answers[q.key] = c.value; else if (q.required) errors[q.key] = 'This question is required'; }
+  if (!$('#f_inv').value.trim()) errors.invoice_no = t('eInv');
+  if (!$('#f_co').value.trim()) errors.company_name = t('eCo');
+  for (const q of O.questions) { const c = F.querySelector(`input[name=${q.key}]:checked`); if (c) answers[q.key] = c.value; else if (q.required) errors[q.key] = t('eQ'); }
   document.querySelectorAll('.q.has-err').forEach(q => q.classList.remove('has-err'));
   if (Object.keys(errors).length) {
     let first = null;
     for (const [k, m] of Object.entries(errors)) { $('#e_' + k).textContent = m; const q = $('#e_' + k).closest('.q'); q.classList.add('has-err'); first = first || q; }
     first.scrollIntoView({ behavior: 'smooth', block: 'center' }); return;
   }
-  const btn = $('#go'); btn.disabled = true; btn.textContent = 'Submitting…';
+  const btn = $('#go'); btn.disabled = true; btn.textContent = t('sending');
   try {
-    await api({ action: 'submit', invoice_no: $('#f_inv').value, answers, comment: $('#f_c').value });
+    if (trBusy) await trBusy.catch(() => null);
+    const c = $('#f_c').value;
+    await api({ action: 'submit', invoice_no: $('#f_inv').value, company_name: $('#f_co').value, contact_name: $('#f_name').value, answers, comment: c, lang: LANG,
+      comment_en: EN && EN.src === c.trim() ? EN.english : '', comment_lang: EN && EN.src === c.trim() ? EN.language : '' });
     window.scrollTo(0, 0);
-    $('#app').innerHTML = `<div class="thanks"><div class="tick">✓</div><h2>Thank you for your feedback!</h2>
-      <p>Your response has been recorded. ${O.discountPerTon > 0 && $('#f_inv').value.trim() ? `Your Rs.${esc(O.discountPerTon)} per ton discount will be applied on your next purchase.` : ''}</p>
-      <p class="hint">In case of any queries, please get in touch with your sales representative.</p></div>`;
-  } catch (e) { $('#formErr').innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; btn.disabled = false; btn.textContent = 'Submit'; }
+    $('#app').innerHTML = `<div class="thanks"><div class="tick">✓</div><h2>${t('thanks')}</h2>
+      <p>${t('recorded')} ${O.discountPerTon > 0 && $('#f_inv').value.trim() ? t('disc')(esc(O.discountPerTon)) : ''}</p>
+      <p class="hint">${t('queries')}</p></div>`;
+  } catch (e) { $('#formErr').innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; btn.disabled = false; btn.textContent = t('submit'); }
 }
-(async () => { try { O = await api({ action: 'options' }); render(); } catch (e) { $('#app').innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; } })();
+document.querySelectorAll('#langs button').forEach(b => b.onclick = () => { if (b.dataset.l === LANG) return; const v = keep(); LANG = b.dataset.l; try { localStorage.setItem('fb_lang', LANG); } catch {} render(v); });
+(async () => { header(); try { O = await api({ action: 'options' }); render(); } catch (e) { $('#app').innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; } })();
 </script>
 </body>
 </html>

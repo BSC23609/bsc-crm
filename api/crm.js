@@ -168,7 +168,8 @@ export default route(async (req, res) => {
       FROM crm_mail_party p LEFT JOIN crm_customers c ON c.card_code = p.card_code LEFT JOIN crm_customers s ON s.card_code = p.suggest_code LEFT JOIN crm_leads l ON l.id = p.lead_id LEFT JOIN crm_quotes q ON q.id = p.quote_id
       ORDER BY p.last_at DESC NULLS LAST LIMIT 3000`;
     const cats = await sql`SELECT COALESCE(category, 'skipped: ' || COALESCE(reason, '')) AS k, COUNT(*)::int AS n FROM crm_mail WHERE status <> 'error' GROUP BY 1 ORDER BY 2 DESC`;
-    return send(res, 200, { status, k, parties, cats });
+    const [po] = await sql`SELECT COUNT(*)::int AS n FROM crm_mail WHERE category = 'customer_order'`;
+    return send(res, 200, { status, k, parties, cats, po: po.n });
   }
   if (b.action === 'mail_party') {
     const [p] = await sql`SELECT p.*, c.name AS sap_name, s.name AS suggest_name, q.ref AS quote_ref, q.status AS quote_status FROM crm_mail_party p LEFT JOIN crm_customers c ON c.card_code = p.card_code
@@ -177,6 +178,17 @@ export default route(async (req, res) => {
     const mails = await sql`SELECT id, received_at, from_email, from_name, subject, category, extracted->>'summary' AS summary, extracted->>'action_needed' AS action_needed,
         extracted->'products' AS products, extracted->'documents_seen' AS docs, attachments, snippet FROM crm_mail WHERE party_id = ${p.id} ORDER BY received_at DESC LIMIT 100`;
     return send(res, 200, { party: p, mails, mailbox: (await mailStatus(sql)).mailbox });
+  }
+  if (b.action === 'mail_po') {   // purchase-order mails from customers (Claude marks them customer_order)
+    const q = clean(b.q, 80);
+    const rows = await sql`SELECT m.id, m.received_at, m.from_email, m.from_name, m.subject, m.attachments, m.party_id, m.card_code,
+        m.extracted->>'summary' AS summary, m.extracted->'products' AS products, m.extracted->'documents_seen' AS docs, m.extracted->>'action_needed' AS action_needed,
+        p.company, p.contact, p.sap_status, p.lead_id, p.enquiry_id, p.quote_id, c.name AS sap_name, e.ref AS enquiry_ref, e.status AS enquiry_status, qt.ref AS quote_ref
+      FROM crm_mail m LEFT JOIN crm_mail_party p ON p.id = m.party_id LEFT JOIN crm_customers c ON c.card_code = COALESCE(m.card_code, p.card_code)
+        LEFT JOIN crm_enquiries e ON e.id = p.enquiry_id LEFT JOIN crm_quotes qt ON qt.id = p.quote_id
+      WHERE m.category = 'customer_order' AND (${q} = '' OR m.from_email ILIKE ${'%' + q + '%'} OR m.subject ILIKE ${'%' + q + '%'} OR p.company ILIKE ${'%' + q + '%'} OR c.name ILIKE ${'%' + q + '%'})
+      ORDER BY m.received_at DESC LIMIT 500`;
+    return send(res, 200, { rows });
   }
   if (b.action === 'mail_log') {
     const f = String(b.filter || 'all');

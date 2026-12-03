@@ -832,7 +832,7 @@ async function viewMail() {
       <div class="kpi"><div class="l">Customer mails (30 days)</div><div class="v">${k.customer30}</div><div class="s">${k.customer_mails} since ${k.oldest ? fdate(k.oldest) : '—'}</div></div>
       <a class="kpi" href="#/mail" data-mt="log"><div class="l">Mails checked</div><div class="v">${k.mails.toLocaleString('en-IN')}</div><div class="s">${k.skipped} filtered without AI${k.errors ? ` · <span style="color:var(--bad)">${k.errors} errors</span>` : ''}</div></a>
     </div>
-    <div class="toolbar"><div class="seg">${[['new', `New customers (${cnt('new')})`], ['possible', `Check match (${cnt('possible')})`], ['existing', `Existing (${cnt('existing')})`], ['ignored', `Not customers (${cnt('ignored')})`], ['log', 'All mails']].map(([t, l]) => `<button data-mt="${t}" class="${MF.tab === t ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="toolbar"><div class="seg">${[['new', `New customers (${cnt('new')})`], ['possible', `Check match (${cnt('possible')})`], ['existing', `Existing (${cnt('existing')})`], ['ignored', `Not customers (${cnt('ignored')})`], ['po', `Purchase orders (${d.po || 0})`], ['log', 'All mails']].map(([t, l]) => `<button data-mt="${t}" class="${MF.tab === t ? 'on' : ''}">${l}</button>`).join('')}</div>
       <input type="search" id="mq" placeholder="Search company, person, phone, GSTIN, product" value="${esc(MF.q)}"><span class="sp"></span>
       ${isAdmin() && st.graph && st.ai ? `<button class="btn sm sec" id="mSync" ${st.running ? 'disabled' : ''}>${st.running ? 'Checking mail…' : 'Check mail now'}</button>` : ''}<button class="btn sm sec" id="mX">Export Excel</button></div>
     <div id="mBody"></div>`;
@@ -856,6 +856,7 @@ async function viewMail() {
   };
   const draw = async () => {
     if (MF.tab === 'log') return drawLog();
+    if (MF.tab === 'po') return drawPo();
     const rows = rowsNow();
     $('#mBody').innerHTML = rows.length ? `<div class="tw flat"><table><colgroup><col style="width:16%"><col style="width:19%"><col style="width:9%"><col><col style="width:9%"><col style="width:11%"><col style="width:140px"></colgroup>
       <tr><th>Company / contact</th><th>Phone / email</th><th>City</th><th>Wants</th><th>Last mail</th><th>SAP</th><th>Action</th></tr>
@@ -872,6 +873,22 @@ async function viewMail() {
     $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq));
     $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail));
     $$('#mBody [data-oq]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.oq); });
+  };
+  const drawPo = async () => {
+    $('#mBody').innerHTML = '<div class="card empty">Loading purchase orders…</div>';
+    const r = await api('/api/crm', { action: 'mail_po', q: MF.q });
+    const att = m => (m.attachments || []).map(a => typeof a === 'string' ? a : a.name).filter(Boolean);
+    $('#mBody').innerHTML = r.rows.length ? `<div class="tw flat"><table><colgroup><col style="width:110px"><col style="width:19%"><col><col style="width:17%"><col style="width:14%"></colgroup>
+      <tr><th>Received</th><th>Customer</th><th>Purchase order</th><th>Attachments</th><th>In CRM</th></tr>
+      ${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdate(m.received_at)}<div class="small muted">${new Date(m.received_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div></td>
+        <td><b>${esc(m.sap_name || m.company || m.from_name || m.from_email)}</b><div class="small muted">${esc(m.contact || m.from_name || '')}</div><div class="small muted">${esc(m.from_email || '')}</div>
+          ${m.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(m.card_code)}">${esc(m.card_code)}</a></div>` : m.sap_status ? `<div>${sapChip(m)}</div>` : ''}</td>
+        <td class="small"><b>${esc(m.subject || '(no subject)')}</b><div>${esc(m.summary || '')}</div>${prodText(m.products) ? `<div class="muted">${esc(prodText(m.products))}</div>` : ''}
+          ${m.action_needed ? `<div style="color:#01578C">Next: ${esc(m.action_needed)}</div>` : ''}</td>
+        <td class="small">${att(m).length ? att(m).map(n => `📎 ${esc(n)}`).join('<br>') : '<span class="muted">none</span>'}</td>
+        <td class="small">${m.enquiry_ref ? `<div>📋 ${esc(m.enquiry_ref)} · ${esc(ENQ_L[m.enquiry_status] || m.enquiry_status || '')}</div>` : ''}${m.quote_ref ? `<div>📄 ${esc(m.quote_ref)}</div>` : ''}${m.lead_id ? `<div><a href="#/leads?id=${m.lead_id}">Lead</a></div>` : ''}</td></tr>`).join('')}</table></div>`
+      : '<div class="card empty">No purchase-order mails yet. Mails that Claude reads as a customer\'s order / PO appear here.</div>';
+    $$('#mBody [data-party]').forEach(t => t.onclick = e => { if (!e.target.closest('a')) partyModal(+t.dataset.party, viewMail); });
   };
   const drawLog = async () => {
     const r = await api('/api/crm', { action: 'mail_log', filter: MF.logF, q: MF.q });
@@ -980,7 +997,7 @@ async function viewCustomer(code) {
     aging: () => !L ? needLive() : L.aging.open.length ? `<table><tr><th>Invoice</th><th>Date</th><th>Due</th><th class="n">Total</th><th class="n">Open</th><th class="n">Days overdue</th></tr>
       ${L.aging.open.map(a => `<tr><td>${esc(a.DocNum)}</td><td>${fdate(a.DocDate)}</td><td>${fdate(a.DocDueDate)}</td><td class="n">${inr(a.DocTotal)}</td><td class="n b">${inr(a.OpenAmt)}</td><td class="n" style="${a.DaysOverdue > 0 ? 'color:var(--bad);font-weight:600' : ''}">${a.DaysOverdue > 0 ? a.DaysOverdue : 'not due'}</td></tr>`).join('')}</table>` : '<div class="empty">No open invoices.</div>',
     feedback: () => d.feedback.length ? `<table><tr><th>Date</th><th>Invoice</th>${S.FBQ ? '' : ''}<th class="n">Score</th><th>Comment</th><th>Status</th><th>Discount</th></tr>
-      ${d.feedback.map(f => `<tr class="click" data-fb="${f.id}"><td class="nowrap">${fdate(f.created_at)}</td><td>${esc(f.invoice_no || '—')}</td><td class="n b">${num(f.score).toFixed(2)}</td><td>${esc(f.comment || '')}</td><td>${fbStatusChip(f.status)}</td><td>${discChip(f.discount)}</td></tr>`).join('')}</table>` : '<div class="empty">No feedback from this customer yet. Use “Send feedback link”.</div>',
+      ${d.feedback.map(f => `<tr class="click" data-fb="${f.id}"><td class="nowrap">${fdate(f.created_at)}</td><td>${esc(f.invoice_no || '—')}</td><td class="n b">${num(f.score).toFixed(2)}</td><td>${fbComment(f)}</td><td>${fbStatusChip(f.status)}</td><td>${discChip(f.discount)}</td></tr>`).join('')}</table>` : '<div class="empty">No feedback from this customer yet. Use “Send feedback link”.</div>',
     kyc: () => d.kyc.length ? `<table><tr><th>Ref</th><th>Status</th><th>Company (as filled)</th><th>GSTIN</th><th>Segment</th><th>Submitted</th></tr>
       ${d.kyc.map(k => `<tr class="click" data-go="#/kyc/${k.id}"><td>${esc(k.ref || '#' + k.id)}</td><td>${kycChip(k.status)}</td><td>${esc(k.company || '')}</td><td>${esc(k.gstin || '')}</td><td>${esc(k.segment || '')}</td><td>${fdate(k.submitted_at)}</td></tr>`).join('')}</table>` : '<div class="empty">No ledger form linked to this customer.</div>',
     mails: () => mailList(d.mails || []),
@@ -1196,6 +1213,8 @@ async function viewEnquiries() {
 /* ================================================================= QUOTATION
    Quotations made in the CRM (from an enquiry, from a customer's PDF / photo, or blank), lines matched to the SAP item master,
    PDF on the letterhead, sent by email / WhatsApp; plus quotes entered by hand on an enquiry. */
+// feedback comment, with the English translation under it when the customer wrote / spoke in another language
+const fbComment = r => `${esc(r.comment || '')}${r.comment_en ? `<div class="small" style="color:#01578C">🌐 ${r.comment_lang ? esc(r.comment_lang) + ' → ' : ''}English: ${esc(r.comment_en)}</div>` : ''}`;
 const QT_L = { draft: 'Draft', sent: 'Sent', accepted: 'Accepted', rejected: 'Rejected', expired: 'Expired', superseded: 'Revised' };
 const QT_C = { draft: '', sent: 'info', accepted: 'ok', rejected: 'bad', expired: 'warn', superseded: '' };
 let QF = { stage: 'open', owner: '', q: '' };
@@ -2127,7 +2146,7 @@ async function viewFeedback() {
       <div class="tw">${list.length ? `<table><tr><th>Date</th><th>Customer</th><th>Invoice</th>${Q.map(q => `<th class="n" title="${esc(q.text)}">${esc(q.short)}</th>`).join('')}<th class="n">Avg</th><th>Comment</th><th>Status</th><th>Discount</th></tr>
       ${list.map(r => `<tr class="click" data-fb="${r.id}"><td class="nowrap">${fdate(r.created_at)}</td><td>${r.card_code ? `<b>${esc(r.sap_name || r.customer_name)}</b><div class="small muted">${esc(r.card_code)} · ${esc(r.slp_name || r.cust_slp || '')}</div>` : '<span class="chip warn">Not matched</span>'}</td>
         <td>${esc(r.invoice_no || '—')}${r.invoice_qty ? `<div class="small muted">${mt(r.invoice_qty)}</div>` : ''}</td>${Q.map(q => `<td class="n" style="${r[q.key] != null && r[q.key] <= d.lowScore ? 'color:var(--bad);font-weight:700' : ''}">${r[q.key] ?? '—'}</td>`).join('')}
-        <td class="n b">${num(r.score).toFixed(2)}</td><td style="max-width:260px">${esc(r.comment || '')}</td><td>${fbStatusChip(r.status)}</td><td>${discChip(r.discount)}</td></tr>`).join('')}</table>` : '<div class="empty">Nothing here.</div>'}</div>`;
+        <td class="n b">${num(r.score).toFixed(2)}</td><td style="max-width:260px">${fbComment(r)}</td><td>${fbStatusChip(r.status)}</td><td>${discChip(r.discount)}</td></tr>`).join('')}</table>` : '<div class="empty">Nothing here.</div>'}</div>`;
     $$('[data-st]').forEach(b => b.onclick = () => { FBF.st = b.dataset.st; viewFeedback(); });
     $$('[data-fb]').forEach(r => r.onclick = () => feedbackModal(+r.dataset.fb, viewFeedback));
     return;
@@ -2156,7 +2175,7 @@ async function viewFeedback() {
       <div class="card"><h2>Responses per month <small>last 12 months</small></h2>${barChart(months.map(m => ({ label: ym(m), value: byM[m].length, tip: `<b>${ym(m)}</b><br>${byM[m].length} responses` })), { h: 170, fmt: v => String(Math.round(v)) })}
         <h2 style="margin-top:14px">Average score per month</h2>${lineChart(months.map(m => ({ label: ym(m), value: byM[m].length ? byM[m].reduce((a, r) => a + num(r.score), 0) / byM[m].length : null, tip: `<b>${ym(m)}</b><br>${byM[m].length ? (byM[m].reduce((a, r) => a + num(r.score), 0) / byM[m].length).toFixed(2) + ' average · ' + byM[m].length + ' responses' : 'No responses'}` })), { h: 170 })}</div></div>
     <div class="row">${gTable('By salesperson', group(r => r.slp_name || r.cust_slp))}${gTable('By industry segment', group(r => r.segment))}</div>
-    <div class="card"><h2>Latest comments</h2>${rows.filter(r => r.comment).slice(0, 15).map(r => `<div style="padding:8px 0;border-bottom:1px solid var(--line)"><span class="chip ${num(r.score) < 3 ? 'bad' : num(r.score) < 4 ? 'warn' : 'ok'}">${num(r.score).toFixed(1)}</span> ${esc(r.comment)} <span class="small muted">— ${esc(r.sap_name || r.customer_name || 'not matched')}, ${fdate(r.created_at)}</span></div>`).join('') || '<div class="muted small">No comments in this period.</div>'}</div>`
+    <div class="card"><h2>Latest comments</h2>${rows.filter(r => r.comment).slice(0, 15).map(r => `<div style="padding:8px 0;border-bottom:1px solid var(--line)"><span class="chip ${num(r.score) < 3 ? 'bad' : num(r.score) < 4 ? 'warn' : 'ok'}">${num(r.score).toFixed(1)}</span> ${fbComment(r)} <span class="small muted">— ${esc(r.sap_name || r.customer_name || r.company_name || 'not matched')}, ${fdate(r.created_at)}</span></div>`).join('') || '<div class="muted small">No comments in this period.</div>'}</div>`
     : '<div class="card empty">No responses in this period.</div>';
   if ($('#kOpen')) $('#kOpen').onclick = e => { e.preventDefault(); FBF.tab = 'responses'; FBF.st = 'followup'; viewFeedback(); };
   if ($('#kDisc')) $('#kDisc').onclick = e => { e.preventDefault(); FBF.tab = 'responses'; FBF.st = 'disc'; viewFeedback(); };
@@ -2169,7 +2188,8 @@ async function feedbackModal(id, done) {
     <dl class="kv"><dt>Customer</dt><dd>${r.card_code ? `<a href="#/c/${encodeURIComponent(r.card_code)}">${esc(r.sap_name || r.customer_name)}</a> (${esc(r.card_code)})` : '<span class="chip warn">Not matched to SAP</span>'}</dd>
       <dt>Invoice</dt><dd>${esc(r.invoice_no || '—')}${r.invoice_date ? ` · ${fdate(r.invoice_date)}` : ''}${r.invoice_qty ? ` · ${mt(r.invoice_qty)}` : ''}${r.slp_name ? ` · ${esc(r.slp_name)}` : ''}</dd>
       ${d.questions.map(q => `<dt>${esc(q.short)}</dt><dd><b style="${r[q.key] != null && r[q.key] <= d.lowScore ? 'color:var(--bad)' : ''}">${esc(r.answers?.[q.key] || '—')}</b>${r[q.key] != null ? ` <span class="muted">(${r[q.key]}/5)</span>` : ''}</dd>`).join('')}
-      <dt>Comment</dt><dd>${esc(r.comment || '—')}</dd><dt>Source</dt><dd>${esc(r.source)}</dd></dl>
+      <dt>Filled by</dt><dd>${esc([r.contact_name, r.company_name].filter(Boolean).join(', ') || '—')}${r.form_lang ? ` <span class="small muted">(form in ${esc(r.form_lang)})</span>` : ''}</dd>
+      <dt>Comment</dt><dd>${r.comment ? fbComment(r) : '—'}</dd><dt>Source</dt><dd>${esc(r.source)}</dd></dl>
     ${ed ? `<hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><div class="fg">
       <div class="f"><label>Status</label><select id="fSt">${opts(Object.entries(FB_C).map(([k, v]) => [k, v[0]]), r.status, null)}</select></div>
       <div class="f"><label>Assigned to</label><select id="fAs">${opts(M.staff.map(s => [s.email, s.name || s.email]), r.assigned_to, '—')}</select></div>
