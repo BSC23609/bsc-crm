@@ -48,6 +48,26 @@ async function enquiryFromQuote(sql, me, b) {
   throw new Error('Could not number the enquiry, please try again');
 }
 
+// A quotation always sits on a lead: the enquiry's lead, else the customer's open lead (same mobile / email), else a new one
+async function quoteLead(sql, me, quoteId) {
+  const [q] = await sql`SELECT q.*, e.lead_id AS enq_lead FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id WHERE q.id = ${quoteId}`;
+  if (!q || q.lead_id) return q?.lead_id || null;
+  let leadId = q.enq_lead || null;
+  if (!leadId) {
+    const items = (q.lines || []).map(l => ({ product: l.description, qty: Number(l.qty) || 0, unit: /^(mt|mts|ton|tons)$/i.test(l.uom || '') ? 'MT' : (l.uom || 'MT') }));
+    const l = await ensureLead(sql, { phone: q.phone, email: q.email, contact: q.contact, gstin: q.gstin, address: q.address, city: q.city, state: q.state, pincode: q.pincode,
+      source: 'Other', source_detail: `Quotation ${q.ref}`, remarks: `Quotation ${q.ref} made in the CRM`, by: me.email || me.key || 'quote' },
+      { ref: q.ref, company: q.company, items, owner: q.owner_email, card: q.card_code, sap_status: q.card_code ? 'existing' : null });
+    leadId = l?.id || null;
+    if (leadId) await sql`UPDATE crm_leads SET stage = 'quoted', updated_at = now() WHERE id = ${leadId} AND stage IN ('new', 'contacted')`.catch(() => null);
+  }
+  if (leadId) {
+    await sql`UPDATE crm_quotes SET lead_id = ${leadId} WHERE base_ref = ${q.base_ref} AND lead_id IS NULL`;
+    if (q.enquiry_id) await sql`UPDATE crm_enquiries SET lead_id = COALESCE(lead_id, ${leadId}) WHERE id = ${q.enquiry_id}`;
+  }
+  return leadId;
+}
+
 export default route(async (req, res) => {
   if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
   const me = await needUser(req);
@@ -561,6 +581,7 @@ export default route(async (req, res) => {
       // a quotation read from a document, with no enquiry yet: open one so the sales pipeline sees it
       if (!b.id && !b.enquiry_id && b.create_enquiry) b.enquiry_id = await enquiryFromQuote(sql, me, b);
       const r = await saveQuote(sql, cfg, me, b);
+      await quoteLead(sql, me, r.id).catch(() => null);
       if (Number(b.mail_party_id)) await sql`UPDATE crm_mail_party SET quote_id = ${r.id}, enquiry_id = COALESCE(${b.enquiry_id || null}::int, enquiry_id), updated_at = now() WHERE id = ${Number(b.mail_party_id)}`;
       return send(res, 200, { ok: true, ...r, enquiry_id: b.enquiry_id || null });
     } catch (e) { return send(res, 400, { error: e.message }); }

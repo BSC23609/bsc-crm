@@ -1253,7 +1253,7 @@ async function viewQuotes() {
     shown = d.rows.filter(r => (want ? want.includes(r.status) : true) && own(r)
       && (!q || norm([r.ref, r.enquiry_ref, r.company, r.contact, r.city, (r.lines || []).map(l => l.description + ' ' + (l.item_code || '')).join(' ')].join(' ')).includes(q)));
     $('#qcnt').textContent = `${shown.length} quotation${shown.length === 1 ? '' : 's'} · ${inrShort(shown.reduce((a, r) => a + num(r.total), 0))}`;
-    $('#qt').innerHTML = shown.length ? `<div class="tw"><table><tr><th>Date</th><th>Quotation</th><th>Company</th><th>Items</th><th class="r">Qty (MT)</th><th class="r">Total (incl. GST)</th><th>Owner</th><th>Status</th><th>Valid until</th></tr>
+    $('#qt').innerHTML = shown.length ? `<div class="tw"><table><tr><th>Date</th><th>Quotation</th><th>Company</th><th>Items</th><th class="r">Qty (MT)</th><th class="r">Total (incl. GST)</th><th>Owner</th><th>Status</th><th>Valid until</th><th></th></tr>
       ${shown.map(r => { const a = age(r); const exp = r.status === 'sent' && r.valid_until && d10(r.valid_until) < today(); return `<tr class="click" data-qid="${r.id}">
         <td class="nowrap">${fdate(r.quote_date)}${r.status === 'sent' && a !== null ? `<div class="small ${a > 7 ? 'err' : 'muted'}">sent ${a}d ago</div>` : ''}</td>
         <td class="nowrap"><b>${esc(r.ref)}</b>${r.enquiry_ref ? `<div class="small muted">${esc(r.enquiry_ref)}</div>` : ''}</td>
@@ -1261,9 +1261,14 @@ async function viewQuotes() {
         <td class="small">${esc((r.lines || []).slice(0, 2).map(l => l.description).join('; '))}${r.n_lines > 2 ? ` +${r.n_lines - 2} more` : ''}</td>
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
         <td><span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}</td>
-        <td class="nowrap small ${exp ? 'err' : ''}">${fdate(r.valid_until)}</td></tr>`; }).join('')}</table></div>`
+        <td class="nowrap small ${exp ? 'err' : ''}">${fdate(r.valid_until)}</td>
+        <td>${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}</td></tr>`; }).join('')}</table></div>`
       : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`;
-    $$('[data-qid]').forEach(r => r.onclick = () => openQuote(+r.dataset.qid));
+    $$('[data-qid]').forEach(r => r.onclick = e => { if (!e.target.closest('button')) openQuote(+r.dataset.qid); });
+    $$('[data-qrev]').forEach(b => b.onclick = async () => {
+      if (!confirm('Make a new revision of this quotation? The current one stays on record as "Revised".')) return;
+      try { const x = await api('/api/crm', { action: 'quote_revise', id: +b.dataset.qrev }); toast(`${x.ref} created — edit and send it`); openQuote(x.id); } catch (err) { toast(err.message, 5000); }
+    });
   };
   $('#qq').oninput = draw; $('#qs').onchange = draw; $('#qo').onchange = draw; draw();
   $('#qx').onclick = () => downloadXlsx(`BSC-quotations-${today()}.xlsx`, 'Quotations', [{ h: 'Date', k: 'quote_date', fmt: 'date', w: 12 }, { h: 'Quotation', k: 'ref', w: 16 },
@@ -1454,7 +1459,7 @@ function quoteEditor(q0) {
     <div class="err" id="qErr"></div>
     <div class="acts">
       ${q.id && st === 'draft' && canEdit() ? '<button class="btn danger" id="qDel">Delete draft</button>' : ''}
-      ${q.id && canEdit() && ['sent', 'accepted', 'rejected', 'expired'].includes(st) ? '<button class="btn sec" id="qRev">Revise (new version)</button>' : ''}
+      ${q.id && canEdit() && ['draft', 'sent', 'accepted', 'rejected', 'expired'].includes(st) ? '<button class="btn sec" id="qRev">↻ Revise (new version)</button>' : ''}
       ${q.id && canEdit() && ['sent', 'expired'].includes(st) ? '<button class="btn sec" id="qRej">Rejected…</button><button class="btn sec" id="qAcc">✓ Accepted (order received)</button>' : ''}
       <span class="sp"></span>
       ${q.id ? `<a class="btn sec" href="${esc(q.link)}" target="_blank" rel="noopener">Open PDF</a>` : ''}
@@ -1554,7 +1559,10 @@ function quoteEditor(q0) {
   if ($('#qSave')) $('#qSave').onclick = async () => { try { const r = await save(); toast(`${r.ref} saved`); closeModal(); route(); } catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qSend')) $('#qSend').onclick = async () => { try { await save(); sendQuoteModal(q.id); } catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qDel')) $('#qDel').onclick = async () => { if (!confirm(`Delete draft ${q.ref}?`)) return; await api('/api/crm', { action: 'quote_delete', id: q.id }); closeModal(); route(); };
-  if ($('#qRev')) $('#qRev').onclick = async () => { const r = await api('/api/crm', { action: 'quote_revise', id: q.id }); toast(`${r.ref} created — edit and send it`); openQuote(r.id); };
+  if ($('#qRev')) $('#qRev').onclick = async () => {
+    if (!confirm(`Make a new revision of ${q.ref}? This one stays on record as "Revised".`)) return;
+    try { if (ed) await save(); const r = await api('/api/crm', { action: 'quote_revise', id: q.id }); toast(`${r.ref} created — edit and send it`); openQuote(r.id); }
+    catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qAcc')) $('#qAcc').onclick = async () => { if (!confirm(`Mark ${q.ref} as accepted? The enquiry moves to "Order received" and the CRM watches SAP for the customer's BP.`)) return;
     await api('/api/crm', { action: 'quote_status', id: q.id, status: 'accepted' }); toast('Marked accepted'); closeModal(); route(); };
   if ($('#qRej')) $('#qRej').onclick = () => {
