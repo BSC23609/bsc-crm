@@ -64,7 +64,7 @@ export function waNumber(raw) {
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export async function sendKycEmail({ to, name, company, url, logoUrl }) {
-  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* settings)' };
+  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(to || ''))) return { ok: false, message: 'No valid email address' };
   const qr = await qrPng(url, 420);
   const hello = name ? `Dear ${esc(name)},` : 'Dear Sir / Madam,';
@@ -231,7 +231,7 @@ function mailer() {
 }
 // Regret / any plain staff-written mail to a customer, from the info@ mailbox
 export async function sendPlainEmail({ to, cc, subject, text, replyTo }) {
-  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* settings)' };
+  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   if (!list.length) return { ok: false, message: 'No valid email address' };
   const ccl = String(cc || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
@@ -240,7 +240,7 @@ export async function sendPlainEmail({ to, cc, subject, text, replyTo }) {
     const from = env('SMTP_FROM', 'info@bharatsteels.in');
     await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: replyTo || from, to: list, ...(ccl.length ? { cc: ccl } : {}), subject, text, html });
     return { ok: true, message: 'Email sent to ' + list.join(', ') };
-  } catch (e) { _tx = null; return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 160) }; }
+  } catch (e) { _tx = null; return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 300) }; }
 }
 // g: { company, amount, overdue, bills:[{bill_no,bill_date,due_date,days,amount}] }
 export function reminderText(g) {
@@ -259,7 +259,7 @@ export async function sendReminderWhatsApp(phone, g, pdfUrl) {
   return watiTemplate(phone, await tplName('ar'), body, 'crm_ar');
 }
 export async function sendReminderEmail(to, g, logoUrl, pdf) {
-  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* settings)' };
+  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   if (!list.length) return { ok: false, message: 'No valid email address' };
   const rows = g.bills.map(b => `<tr><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(b.bill_no)}</td><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(dmy(b.bill_date))}</td>
@@ -292,8 +292,8 @@ export async function sendReminderEmail(to, g, logoUrl, pdf) {
     return { ok: true, message: 'Email sent to ' + list.join(', ') + (pdf ? ' (statement PDF attached)' : '') };
   } catch (e) {
     _tx = null;
-    const hint = /535|auth/i.test(e.message) ? ' (check SMTP_USER / SMTP_PASS)' : '';
-    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 160) + hint };
+    const hint = /535|auth/i.test(e.message) && !/Mail\.Send/.test(e.message) ? ' (check SMTP_USER / SMTP_PASS)' : '';
+    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 300) + hint };
   }
 }
 
@@ -305,7 +305,7 @@ export async function sendFeedbackWhatsApp(phone, f) {
   return watiTemplate(phone, await tplName('feedback'), { company: f.company, invoice: f.invoice || '-', link: f.link }, 'crm_fb');
 }
 export async function sendFeedbackEmail(to, f, logoUrl) {
-  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* settings)' };
+  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 3);
   if (!list.length) return { ok: false, message: 'No valid email address' };
   const qr = await qrPng(f.link, 420);
@@ -333,7 +333,7 @@ export async function sendFeedbackEmail(to, f, logoUrl) {
     return { ok: true, message: 'Email sent to ' + list.join(', ') };
   } catch (e) {
     _tx = null;
-    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 160) + (/535|auth/i.test(e.message) ? ' (check SMTP_USER / SMTP_PASS)' : '') };
+    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 300) + (/535|auth/i.test(e.message) && !/Mail\.Send/.test(e.message) ? ' (check SMTP_USER / SMTP_PASS)' : '') };
   }
 }
 
@@ -378,7 +378,7 @@ export async function sendQuoteWhatsApp(phone, f) {
     { name: f.name || 'Sir / Madam', ref: f.ref, total: inr(f.total), valid: dmy(f.valid), link: f.link }, 'crm_quote');
 }
 export async function sendQuoteEmail({ to, q, pdf, link, ownerName, logoUrl }) {
-  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* settings)' };
+  if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 3);
   if (!list.length) return { ok: false, message: 'No valid email address' };
   const lines = (q.lines || []).slice(0, 12).map(l => `<tr><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(l.description)}</td>
@@ -410,7 +410,7 @@ export async function sendQuoteEmail({ to, q, pdf, link, ownerName, logoUrl }) {
     return { ok: true, message: 'Email sent to ' + list.join(', ') };
   } catch (e) {
     _tx = null;
-    const hint = /535|auth/i.test(e.message) ? ' (check SMTP_USER / SMTP_PASS)' : '';
-    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 160) + hint };
+    const hint = /535|auth/i.test(e.message) && !/Mail\.Send/.test(e.message) ? ' (check SMTP_USER / SMTP_PASS)' : '';
+    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 300) + hint };
   }
 }
