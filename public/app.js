@@ -1468,6 +1468,9 @@ function quoteEditor(q0) {
         <div class="f"><label>Make</label><input id="qMk" value="${esc(q.extra.make || '')}" placeholder="${esc(QDEF.make || 'SAIL/VSP')}"></div>
         <div class="f"><label>Customer PO No</label><input id="qPo" value="${esc(q.extra.po_no || '')}"></div>
         <div class="f"><label>LC No</label><input id="qLc" value="${esc(q.extra.lc_no || '')}"></div>
+        <div class="f"><label>Handled by <span class="muted small">(name and mobile printed on the PDF)</span></label><select id="qHd">${(() => { const cur = q.extra.handler || q.owner_email || S.me.key;
+          const list = S.meta.staff.some(x => x.email === cur) ? S.meta.staff : [{ email: cur, name: cur }, ...S.meta.staff];
+          return list.map(x => `<option value="${esc(x.email)}" ${x.email === cur ? 'selected' : ''}>${esc(x.name || x.email)}</option>`).join(''); })()}</select></div>
         <div class="f" style="grid-column:1/-1"><label>Remark (printed in the box under the items, e.g. "Transport")</label><input id="qRm" value="${esc(q.extra.remark || '')}"></div>
         <div class="f" style="grid-column:1/-1"><label><input type="checkbox" id="qShS" ${q.extra.ship.same !== false ? 'checked' : ''}> Shipping address same as billing</label>
           <div id="qShB" class="fg" style="${q.extra.ship.same !== false ? 'display:none' : ''}">
@@ -1500,7 +1503,7 @@ function quoteEditor(q0) {
     delivery: $('#qDl').value, payment: $('#qPy').value, gst_pct: $('#qGp').value, notes: $('#qN').value, terms: $('#qT').value,
     charges: $$('#qCh tr').map(tr => { const basis = tr.querySelector('[data-c="basis"]').value, v = tr.querySelector('[data-c="val"]').value;
       return basis === 'mt' ? { label: tr.querySelector('[data-c="label"]').value.trim(), basis, rate: v } : { label: tr.querySelector('[data-c="label"]').value.trim(), basis, amount: v }; }),
-    extra: { transport: $('#qTr').value, make: $('#qMk').value, po_no: $('#qPo').value, lc_no: $('#qLc').value, remark: $('#qRm').value,
+    extra: { transport: $('#qTr').value, make: $('#qMk').value, po_no: $('#qPo').value, lc_no: $('#qLc').value, handler: $('#qHd').value, remark: $('#qRm').value,
       ship: $('#qShS').checked ? { same: true } : { same: false, name: $('#qShN').value, address: $('#qShA').value, gstin: $('#qShG').value.toUpperCase(), state: $('#qShSt').value } } });
   const readLines = () => $$('#qL tr').forEach(tr => { const l = q.lines[+tr.dataset.li]; tr.querySelectorAll('[data-f]').forEach(x => { l[x.dataset.f] = x.value; }); });
   const recalc = () => {

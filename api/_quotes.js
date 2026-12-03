@@ -118,7 +118,7 @@ export async function saveQuote(sql, cfg, me, b) {
   const x = b.extra || {}, sh = x.ship || {};
   const extra = {
     ship: sh.same === false ? { same: false, name: clean(sh.name, 200), address: cleanMulti(sh.address, 400), gstin: clean(sh.gstin, 15).toUpperCase(), state: clean(sh.state, 60) } : { same: true },
-    po_no: clean(x.po_no, 60), lc_no: clean(x.lc_no, 60), remark: cleanMulti(x.remark, 300),
+    po_no: clean(x.po_no, 60), lc_no: clean(x.lc_no, 60), handler: clean(x.handler, 160), remark: cleanMulti(x.remark, 300),
     make: clean(x.make, 120), transport: clean(x.transport, 200)
   };
   v.valid_until = /^\d{4}-\d{2}-\d{2}$/.test(b.valid_until || '') ? b.valid_until : addDays(v.quote_date, cfg.quote.validityDays);
@@ -195,11 +195,16 @@ export async function loadQuote(sql, where) {
   const [u] = q.owner_email ? await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${q.owner_email}` : [];
   q.owner_name = u?.name || '';
   q.owner_mobile = u?.mobile || '';
+  // "Handled by" on the quotation (defaults to the owner): their name and mobile go on the PDF and in the mail
+  const hk = q.extra && q.extra.handler;
+  const [h] = hk && hk !== q.owner_email ? await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${hk}` : [];
+  q.handler_name = h ? (h.name || hk) : q.owner_name;
+  q.handler_mobile = h ? (h.mobile || '') : q.owner_mobile;
   return q;
 }
 export async function quotePdfFor(sql, cfg, where) {
   const q = await loadQuote(sql, where);
-  return q ? { q, pdf: await quotePdf(cfg, q, { ownerName: q.owner_name, ownerMobile: q.owner_mobile }) } : null;
+  return q ? { q, pdf: await quotePdf(cfg, q, { ownerName: q.handler_name, ownerMobile: q.handler_mobile }) } : null;
 }
 
 // Email (PDF attached) and/or WhatsApp (link to the PDF); a sent quote moves its enquiry to "Quote shared"
@@ -215,8 +220,8 @@ export async function sendQuote(sql, cfg, me, id, opt) {
   if (opt.send_email) {
     if (!to.email) out.push({ via: 'email', ok: false, message: 'No email address' });
     else {
-      const pdf = await quotePdf(cfg, { ...q, status: q.status === 'draft' ? 'sent' : q.status }, { ownerName: [q.owner_name, q.owner_mobile].filter(Boolean).join(' · ') });
-      out.push({ via: 'email', ...(await sendQuoteEmail({ to: to.email, q, pdf, link, ownerName: q.owner_name, logoUrl: `${appUrl()}/img/bsc-logo.png` })) });
+      const pdf = await quotePdf(cfg, { ...q, status: q.status === 'draft' ? 'sent' : q.status }, { ownerName: q.handler_name, ownerMobile: q.handler_mobile });
+      out.push({ via: 'email', ...(await sendQuoteEmail({ to: to.email, q, pdf, link, ownerName: q.handler_name, logoUrl: `${appUrl()}/img/bsc-logo.png` })) });
     }
   }
   if (opt.send_wa) {
