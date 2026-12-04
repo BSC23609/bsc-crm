@@ -44,7 +44,7 @@ const T = {
     comment: 'Any suggestion or comment to help us improve?', answer: 'Enter your answer', submit: 'Submit', sending: 'Submitting…',
     eInv: 'Please enter the invoice number', eCo: 'Please enter your company name', eQ: 'This question is required',
     speak: 'Speak', stop: 'Stop', listening: 'Listening… speak now, then press Stop.', noVoice: 'Voice typing is not supported in this browser — use the 🎤 key on your phone keyboard instead.',
-    voiceHint: 'You can speak in Tamil, Hindi or any language below — we will translate it to English.', translating: 'Translating…', inEnglish: 'In English:',
+    voiceHint: 'Press Speak and talk in any language — Tamil, Hindi, Telugu, Kannada, Malayalam or English. We find the language and translate it to English.', understanding: 'Understanding your voice…', voiceBasic: 'Press Speak and talk in the form language (English, or Tamil after choosing தமிழ் at the top) — Tamil is translated to English.', tooLong: 'Stopped at 30 seconds — press Speak again to add more.', translating: 'Translating…', inEnglish: 'In English:',
     thanks: 'Thank you for your feedback!', recorded: 'Your response has been recorded.', disc: x => `Your Rs.${x} per ton discount will be applied on your next purchase.`,
     queries: 'In case of any queries, please get in touch with your sales representative.', closed: 'This form is not accepting responses right now.' },
   ta: { title: 'வாடிக்கையாளர் கருத்து படிவம்', intro: 'உங்கள் கருத்து எங்களுக்கு மிகவும் முக்கியம். இந்த சிறிய கணக்கெடுப்பு <b>1 நிமிடத்திற்கும் குறைவான</b> நேரமே எடுக்கும்; இது எங்கள் பொருட்கள் மற்றும் சேவைகளை மேம்படுத்த உதவும்.', req: 'கட்டாயம்',
@@ -53,7 +53,7 @@ const T = {
     comment: 'எங்களை மேம்படுத்த ஏதேனும் பரிந்துரை அல்லது கருத்து உள்ளதா?', answer: 'உங்கள் பதிலை உள்ளிடவும்', submit: 'சமர்ப்பிக்கவும்', sending: 'சமர்ப்பிக்கிறது…',
     eInv: 'இன்வாய்ஸ் எண்ணை உள்ளிடவும்', eCo: 'நிறுவனத்தின் பெயரை உள்ளிடவும்', eQ: 'இந்தக் கேள்வி கட்டாயம்',
     speak: 'பேசவும்', stop: 'நிறுத்து', listening: 'கேட்கிறது… பேசி முடித்ததும் "நிறுத்து" அழுத்தவும்.', noVoice: 'இந்த உலாவியில் குரல் வசதி இல்லை — உங்கள் போன் கீபோர்டில் உள்ள 🎤 பொத்தானைப் பயன்படுத்தவும்.',
-    voiceHint: 'தமிழ், இந்தி அல்லது கீழே உள்ள எந்த மொழியிலும் பேசலாம் — நாங்கள் ஆங்கிலத்தில் மொழிபெயர்ப்போம்.', translating: 'மொழிபெயர்க்கிறது…', inEnglish: 'ஆங்கிலத்தில்:',
+    voiceHint: '"பேசவும்" அழுத்தி எந்த மொழியிலும் பேசலாம் — தமிழ், இந்தி, தெலுங்கு, கன்னடம், மலையாளம் அல்லது ஆங்கிலம். மொழியைக் கண்டறிந்து ஆங்கிலத்தில் மொழிபெயர்ப்போம்.', understanding: 'உங்கள் குரலைப் புரிந்துகொள்கிறது…', voiceBasic: '"பேசவும்" அழுத்தி தமிழில் பேசவும் — நாங்கள் ஆங்கிலத்தில் மொழிபெயர்ப்போம்.', tooLong: '30 வினாடிகளில் நிறுத்தப்பட்டது — மேலும் சேர்க்க மீண்டும் "பேசவும்" அழுத்தவும்.', translating: 'மொழிபெயர்க்கிறது…', inEnglish: 'ஆங்கிலத்தில்:',
     thanks: 'உங்கள் கருத்துக்கு நன்றி!', recorded: 'உங்கள் பதில் பதிவு செய்யப்பட்டது.', disc: x => `உங்கள் அடுத்த கொள்முதலில் ஒரு டன்னுக்கு ரூ.${x} தள்ளுபடி வழங்கப்படும்.`,
     queries: 'ஏதேனும் சந்தேகம் இருந்தால், உங்கள் விற்பனை பிரதிநிதியைத் தொடர்பு கொள்ளவும்.', closed: 'இந்தப் படிவம் தற்போது பதில்களை ஏற்கவில்லை.' }
 };
@@ -69,7 +69,6 @@ const QTA = {
 const OTA = { 'Very satisfied': 'மிகவும் திருப்தி', 'Somewhat satisfied': 'ஓரளவு திருப்தி', 'Neither satisfied nor dissatisfied': 'திருப்தியும் இல்லை, அதிருப்தியும் இல்லை',
   'Somewhat dissatisfied': 'ஓரளவு அதிருப்தி', 'Very dissatisfied': 'மிகவும் அதிருப்தி', 'Excellent': 'மிகச் சிறப்பு', 'Very good': 'மிகவும் நன்று', 'Good': 'நன்று',
   'Fair': 'பரவாயில்லை', 'Poor': 'மோசம்', 'Very poor': 'மிகவும் மோசம்' };
-const VOICE = [['ta-IN', 'தமிழ் (Tamil)'], ['en-IN', 'English'], ['hi-IN', 'हिंदी (Hindi)'], ['te-IN', 'తెలుగు (Telugu)'], ['kn-IN', 'ಕನ್ನಡ (Kannada)'], ['ml-IN', 'മലയാളം (Malayalam)']];
 const t = k => T[LANG][k];
 async function api(body) {
   const r = await fetch('/api/feedback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -85,7 +84,7 @@ function header() {
 }
 function keep() {   // carry typed answers across a language switch
   const F = $('#F'); if (!F) return {};
-  const v = { inv: $('#f_inv').value, name: $('#f_name').value, co: $('#f_co').value, c: $('#f_c').value, vl: $('#f_vl') ? $('#f_vl').value : '' };
+  const v = { inv: $('#f_inv').value, name: $('#f_name').value, co: $('#f_co').value, c: $('#f_c').value };
   for (const q of O.questions) { const c = F.querySelector(`input[name=${q.key}]:checked`); if (c) v[q.key] = c.value; }
   return v;
 }
@@ -93,7 +92,6 @@ function render(v = {}) {
   header();
   if (!O.open) { $('#app').innerHTML = `<div class="banner warn">${t('closed')}</div>`; return; }
   const QL = q => LANG === 'ta' ? (QTA[q.key] || q.text) : q.text, OL = o => LANG === 'ta' ? `${OTA[o] || o}` : o;
-  const voiceLang = v.vl || (LANG === 'ta' ? 'ta-IN' : 'en-IN');
   $('#app').innerHTML = `<form id="F" novalidate>
     <div class="q" data-k="invoice_no"><label for="f_inv"><span class="n">1.</span>${t('inv')} <span class="r">*</span></label>
       <input type="text" id="f_inv" name="invoice_no" maxlength="40" value="${esc(v.inv ?? INV)}" placeholder="${t('answer')}">
@@ -108,7 +106,6 @@ function render(v = {}) {
     <div class="q"><label for="f_c"><span class="n">9.</span>${t('comment')}</label>
       <textarea id="f_c" name="comment" maxlength="2000" placeholder="${t('answer')}">${esc(v.c || '')}</textarea>
       <div class="voice"><button type="button" class="mic" id="mic">🎤 <span>${t('speak')}</span></button>
-        <select id="f_vl" aria-label="Voice language">${VOICE.map(([c, l]) => `<option value="${c}" ${c === voiceLang ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <span class="hint" id="vs" style="margin:0">${t('voiceHint')}</span></div>
       <div id="enBox"></div></div>
     <div id="formErr"></div>
@@ -132,19 +129,64 @@ async function translate() {
   catch (e) { $('#enBox').innerHTML = `<div class="hint">${esc(e.message)}</div>`; }
   finally { trBusy = null; }
 }
+// Voice: record, send to the CRM (Sarvam AI finds the language and writes it down, Claude translates). No language to choose.
 function voice() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition, btn = $('#mic');
+  const btn = $('#mic');
+  if (O.voice && navigator.mediaDevices?.getUserMedia && window.MediaRecorder) return recorderVoice(btn);
+  browserVoice(btn);
+}
+function recorderVoice(btn) {
+  let mr = null, chunks = [], timer = null, t0 = 0;
+  const label = s => { btn.querySelector('span').textContent = s; };
+  btn.onclick = async () => {
+    if (mr) { mr.stop(); return; }
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch { $('#vs').textContent = LANG === 'ta' ? 'மைக்ரோஃபோன் அனுமதி மறுக்கப்பட்டது.' : 'Microphone permission was denied.'; return; }
+    const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(x => MediaRecorder.isTypeSupported?.(x)) || '';
+    mr = new MediaRecorder(stream, type ? { mimeType: type } : undefined); chunks = []; t0 = Date.now();
+    let capped = false;
+    mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    mr.onstop = async () => {
+      clearInterval(timer); stream.getTracks().forEach(tr => tr.stop());
+      const blob = new Blob(chunks, { type: mr.mimeType || type || 'audio/webm' }); mr = null;
+      btn.classList.remove('rec'); label(t('speak')); btn.disabled = true;
+      $('#vs').textContent = t('understanding');
+      try {
+        const audio = await new Promise((ok, no) => { const rd = new FileReader(); rd.onload = () => ok(String(rd.result).split(',')[1] || ''); rd.onerror = no; rd.readAsDataURL(blob); });
+        const r = await api({ action: 'voice', audio, type: blob.type });
+        if (r.text) {
+          const cur = $('#f_c').value.trim(); const full = ((cur ? cur + ' ' : '') + r.text).slice(0, 2000);
+          $('#f_c').value = full;
+          if (!cur) { EN = { english: r.english || '', language: r.language, src: full.trim() }; showEn((r.language && r.language !== 'English' ? `(${r.language}) ` : '') + EN.english); }
+          else { EN = null; translate(); }   // added to text already there: translate the whole comment again
+        }
+        $('#vs').textContent = capped ? t('tooLong') : t('voiceHint');
+      } catch (e) {
+        if (/no_voice_service/.test(e.message)) { O.voice = false; voice(); $('#vs').textContent = t('voiceHint'); }
+        else $('#vs').textContent = e.message;
+      } finally { btn.disabled = false; }
+    };
+    mr.start(1000); btn.classList.add('rec'); label(t('stop'));
+    timer = setInterval(() => { const s = Math.round((Date.now() - t0) / 1000); $('#vs').textContent = `${t('listening')} 0:${String(s).padStart(2, '0')} / 0:30`;
+      if (s >= 29 && mr) { capped = true; mr.stop(); } }, 500);
+  };
+}
+// Fallback (no voice service set up): the browser's own voice typing, in the form's language
+function browserVoice(btn) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  $('#vs').textContent = t('voiceBasic');
   if (!SR) { btn.disabled = true; btn.style.opacity = .5; $('#vs').textContent = t('noVoice'); return; }
   let rec = null, base = '';
   btn.onclick = () => {
     if (rec) { rec.stop(); return; }
-    rec = new SR(); rec.lang = $('#f_vl').value; rec.continuous = true; rec.interimResults = true;
+    rec = new SR(); rec.lang = LANG === 'ta' ? 'ta-IN' : 'en-IN'; rec.continuous = true; rec.interimResults = true;
     base = $('#f_c').value.trim(); base = base ? base + ' ' : '';
     let finalTxt = '';
     rec.onresult = e => { let interim = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) finalTxt += r[0].transcript + ' '; else interim += r[0].transcript; }
       $('#f_c').value = (base + finalTxt + interim).slice(0, 2000); };
     rec.onerror = e => { $('#vs').textContent = e.error === 'not-allowed' ? (LANG === 'ta' ? 'மைக்ரோஃபோன் அனுமதி மறுக்கப்பட்டது.' : 'Microphone permission was denied.') : (e.error || ''); };
-    rec.onend = () => { rec = null; btn.classList.remove('rec'); btn.querySelector('span').textContent = t('speak'); $('#vs').textContent = t('voiceHint'); EN = null; translate(); };
+    rec.onend = () => { rec = null; btn.classList.remove('rec'); btn.querySelector('span').textContent = t('speak'); $('#vs').textContent = t('voiceBasic'); EN = null; translate(); };
     rec.start(); btn.classList.add('rec'); btn.querySelector('span').textContent = t('stop'); $('#vs').textContent = t('listening');
   };
 }

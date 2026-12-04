@@ -24,6 +24,26 @@ async function toEnglish(text) {
 }
 const _tr = new Map();   // light per-instance limit for the public translate button
 
+// Voice comment: the recording goes to Sarvam AI speech-to-text (Saaras), which detects the language by itself
+// (Tamil, Hindi, Telugu, Kannada, Malayalam, English and other Indian languages); Claude then gives the English.
+// Needs SARVAM_API_KEY in Vercel; without it the form falls back to the phone's own voice typing.
+const SARVAM = () => process.env.SARVAM_API_KEY || '';
+const LANG_NAMES = { ta: 'Tamil', hi: 'Hindi', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam', en: 'English', mr: 'Marathi', bn: 'Bengali', gu: 'Gujarati', pa: 'Punjabi', od: 'Odia', or: 'Odia', ur: 'Urdu', as: 'Assamese' };
+async function speechToText(b64, type) {
+  const buf = Buffer.from(b64, 'base64');
+  const ext = /mp4|m4a|aac/.test(type) ? 'm4a' : /ogg/.test(type) ? 'ogg' : /wav/.test(type) ? 'wav' : /mpeg|mp3/.test(type) ? 'mp3' : 'webm';
+  const fd = new FormData();
+  fd.append('file', new Blob([buf], { type: String(type || 'audio/webm').split(';')[0] }), 'voice.' + ext);
+  fd.append('model', process.env.SARVAM_MODEL || 'saaras:v3');
+  fd.append('mode', 'transcribe');
+  fd.append('language_code', 'unknown');
+  const r = await fetch('https://api.sarvam.ai/speech-to-text', { method: 'POST', headers: { 'api-subscription-key': SARVAM() }, body: fd, signal: AbortSignal.timeout(45000) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Voice service error ${r.status}${d?.error?.message ? ': ' + d.error.message : d?.message ? ': ' + d.message : ''}`);
+  const code = String(d.language_code || '').split('-')[0].toLowerCase();
+  return { text: cleanMulti(d.transcript, 2000), code, language: LANG_NAMES[code] || (code ? code.toUpperCase() : '') };
+}
+
 // Find the SAP invoice for the number the customer typed (from the SAP data pushed every 15 min).
 async function lookupInvoice(no) {
   try { return no ? await invoiceLookup(no) : null; } catch (e) { console.warn('invoice lookup failed', e.message); return null; }
@@ -85,7 +105,21 @@ export default route(async (req, res) => {
 
   if (b.action === 'options') {
     const cfg = await loadConfig();
-    return send(res, 200, { open: cfg.feedbackOpen, questions: FEEDBACK_QS, discountPerTon: cfg.discountPerTon });
+    return send(res, 200, { open: cfg.feedbackOpen, questions: FEEDBACK_QS, discountPerTon: cfg.discountPerTon, voice: !!SARVAM() });
+  }
+
+  if (b.action === 'voice') {   // recorded voice comment → text in the language spoken (detected) + English
+    const ip = clientIp(req) || 'x', now = Date.now(), list = (_tr.get(ip) || []).filter(t => now - t < 3600e3);
+    if (list.length >= 40) return send(res, 429, { error: 'Too many recordings — please type your comment' });
+    list.push(now); _tr.set(ip, list);
+    if (!SARVAM()) return send(res, 503, { error: 'no_voice_service' });
+    const audio = String(b.audio || '');
+    if (!audio || audio.length > 2.5e6) return send(res, 400, { error: 'Recording missing or too long — keep it under 30 seconds' });
+    let s;
+    try { s = await speechToText(audio, clean(b.type, 60)); } catch (e) { return send(res, 502, { error: e.message }); }
+    if (!s.text) return send(res, 200, { text: '', language: s.language, english: '' });
+    const en = s.code === 'en' || !notEnglish(s.text) ? { english: s.text, language: s.language || 'English' } : await toEnglish(s.text);
+    return send(res, 200, { text: s.text, language: en?.language || s.language, english: en?.english || '' });
   }
 
   if (b.action === 'translate') {   // voice / typed comment → English, shown on the form before submitting
