@@ -370,7 +370,7 @@ async function restoreDraft() {
       const need = (d.snap || []).filter(x => x[0] === '.iP').length, add = $('#eAdd');
       for (let n = $$('#eItems .iP').length; add && n < need; n++) add.click();
       fillModal(d.snap);
-    } else if (d.k === 'lead' && d.l) { const ld = await api('/api/crm', { action: 'leads' }); await leadModal(ld.rows.find(x => x.id === d.l.id) || d.l, ld); fillModal(d.snap); }
+    } else if (d.k === 'lead' && d.l) { const ld = await api('/api/crm', { action: 'leads' }); await leadModal(ld.rows.find(x => x.id === d.l.id) || d.l, ld); const need = (d.snap || []).filter(x => x[0] === '[data-k="name"]').length; for (let n = $$('#lcons .lcon').length; $('#lconAdd') && n < need; n++) $('#lconAdd').click(); fillModal(d.snap); }
     else return;
     toast('The CRM was updated — your unsaved changes are back on screen. Save when ready.', 7000);
   } catch { /* the record may be gone: nothing to bring back */ }
@@ -2129,7 +2129,7 @@ async function viewLeads() {
     <div class="kanban" id="kb"></div>`;
   const draw = () => {
     const q = norm($('#lq').value); LF.src = $('#lfs').value; LF.own = $('#lfo').value; LF.cat = $('#lfc').value;
-    const rows = d.rows.filter(l => (!q || norm([l.company, l.contact, l.city, l.phone, l.product].join(' ')).includes(q)) && (!LF.src || l.source === LF.src)
+    const rows = d.rows.filter(l => (!q || norm([l.company, l.contact, l.city, l.phone, l.product, ...(l.contacts || []).flatMap(c => [c.name, c.phone, c.email])].join(' ')).includes(q)) && (!LF.src || l.source === LF.src)
       && (!LF.own || (LF.own === '-' ? !l.owner_email : LF.own === 'me' ? l.owner_email === S.me.key : l.owner_email === LF.own))
       && (!LF.cat || (LF.cat === '-' ? !l.category : l.category === LF.cat)));
     $('#lcnt').textContent = `${rows.length} lead${rows.length === 1 ? '' : 's'}${rows.some(l => !l.owner_email) ? ` · ${rows.filter(l => !l.owner_email).length} unassigned` : ''}`;
@@ -2177,6 +2177,9 @@ async function sortModal() {
   });
   $$('[data-unsort]').forEach(b => b.onclick = async () => { await api('/api/crm', { action: 'wa_unsort', phone: b.dataset.unsort }); sortModal(); });
 }
+const lconRow = (c = {}) => `<div class="lcon" style="display:flex;gap:6px;margin:0 0 6px;flex-wrap:wrap"><input data-k="name" placeholder="Name" value="${esc(c.name || '')}" style="flex:1 1 150px">
+  <input data-k="designation" placeholder="Designation" value="${esc(c.designation || '')}" style="flex:1 1 130px"><input data-k="phone" placeholder="Mobile" inputmode="tel" value="${esc(c.phone || '')}" style="flex:1 1 120px">
+  <input data-k="email" type="email" placeholder="Email" value="${esc(c.email || '')}" style="flex:1 1 170px">${c.phone && /^\d{10}$/.test(c.phone) ? `<a class="btn sm sec" href="tel:${esc(c.phone)}" title="Call">📞</a>` : ''}<button type="button" class="btn sm sec" data-lcx title="Remove">✕</button></div>`;
 async function leadModal(l, d) {
   const M = S.meta, ro = !canEdit();
   const acts = l.id ? (await api('/api/crm', { action: 'activities', lead_id: l.id })).rows : [];
@@ -2188,6 +2191,8 @@ async function leadModal(l, d) {
     <div class="fg"><div class="f"><label>Company *</label><input id="lc" value="${esc(l.company || '')}"></div><div class="f"><label>Contact person</label><input id="lp" value="${esc(l.contact || '')}"></div>
     <div class="f"><label>Designation</label><input id="lds" value="${esc(l.designation || '')}"></div>
     <div class="f"><label>Phone</label><input id="lph" value="${esc(l.phone || '')}"></div><div class="f"><label>Email</label><input id="le" value="${esc(l.email || '')}"></div>
+    <div class="f" style="grid-column:1/-1"><label>More contacts <span class="muted small">(other people at this customer — purchase, accounts, site…)</span></label>
+      <div id="lcons">${(l.contacts || []).map(lconRow).join('')}</div>${canEdit() ? '<button type="button" class="btn sm sec" id="lconAdd">+ Add contact</button>' : ''}</div>
     <div class="f"><label>GSTIN</label><input id="lg" maxlength="15" style="text-transform:uppercase" value="${esc(l.gstin || '')}"></div>
     <div class="f" style="grid-column:1/-1"><label>Address</label><input id="lad" value="${esc(l.address || '')}"></div>
     <div class="f"><label>City</label><input id="lci" value="${esc(l.city || '')}"></div><div class="f"><label>State</label><input id="lstt" value="${esc(l.state || '')}"></div>
@@ -2210,6 +2215,9 @@ async function leadModal(l, d) {
   if (l.id) leadFiles(l.id);
   if ($('#lAct')) $('#lAct').onclick = () => activityModal({ lead_id: l.id, type: 'call' }, () => { viewLeads(); });
   S.mctx = { k: 'lead', l };
+  const bindCons = () => $$('#lcons [data-lcx]').forEach(x => x.onclick = () => x.closest('.lcon').remove());
+  if ($('#lconAdd')) $('#lconAdd').onclick = () => { $('#lcons').insertAdjacentHTML('beforeend', lconRow({})); bindCons(); $$('#lcons .lcon').pop().querySelector('input').focus(); };
+  bindCons();
   if ($('#lKyc')) $('#lKyc').onclick = () => inviteKyc({ company: l.company, phone: l.phone, email: l.email, contact_person: l.contact, lead_id: l.id });
   if ($('#lEnq')) $('#lEnq').onclick = async () => { const ed = await api('/api/crm', { action: 'enq_list' });
     enquiryModal(null, ed, { company: l.company, contact: l.contact, designation: l.designation, phone: l.phone, email: l.email, gstin: l.gstin, address: l.address, city: l.city, state: l.state, pincode: l.pincode,
@@ -2224,7 +2232,7 @@ async function leadModal(l, d) {
   if ($('#lGo')) $('#lGo').onclick = async () => {
     try {
       const r = await api('/api/crm', { action: 'lead_save', id: l.id, company: $('#lc').value, contact: $('#lp').value, phone: $('#lph').value, email: $('#le').value, city: $('#lci').value, segment: $('#ls').value,
-        product: $('#lpr').value, category: $('#lcat').value, est_mt: $('#lmt').value, source: $('#lso').value, stage: $('#lst').value, lost_reason: $('#llr').value, next_action_at: $('#lnx').value, owner_email: ($('#ltr') && $('#ltr').value) || $('#low').value, transfer_note: $('#ltn') ? $('#ltn').value : '',
+        product: $('#lpr').value, category: $('#lcat').value, est_mt: $('#lmt').value, source: $('#lso').value, stage: $('#lst').value, lost_reason: $('#llr').value, next_action_at: $('#lnx').value, owner_email: ($('#ltr') && $('#ltr').value) || $('#low').value, contacts: $$('#lcons .lcon').map(r => Object.fromEntries([...r.querySelectorAll('[data-k]')].map(i => [i.dataset.k, i.value.trim()]))), transfer_note: $('#ltn') ? $('#ltn').value : '',
         card_code: $('#lcc').value, notes: $('#ln').value, designation: $('#lds').value, gstin: $('#lg').value, address: $('#lad').value, state: $('#lstt').value, pincode: $('#lpi').value });
       const n = r && r.notified; closeModal(); toast(n ? `Lead saved — ${n.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${n.to}${n.ok ? '' : ': ' + n.message}` : 'Lead saved', n && !n.ok ? 7000 : 3500); viewLeads();
     } catch (e) { $('#lErr').textContent = e.message; }

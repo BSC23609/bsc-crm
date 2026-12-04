@@ -523,6 +523,7 @@ export function ensureSchema() {
       avg_price90 NUMERIC, qty365 NUMERIC, active BOOLEAN NOT NULL DEFAULT true, in_sap BOOLEAN NOT NULL DEFAULT true,
       run_id TEXT, data JSONB, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS category TEXT`;
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS contacts JSONB`;   // more people at the customer: [{name, designation, phone, email}]
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS ip TEXT`;
     await sql`UPDATE crm_config SET data = jsonb_set(data, '{gadsKey}', to_jsonb(${crypto.randomBytes(15).toString('base64url')}::text)) WHERE id = 1 AND NOT (data ? 'gadsKey')`;
     await presetWatiOwners(sql);

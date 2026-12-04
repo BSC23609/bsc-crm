@@ -420,6 +420,9 @@ export default route(async (req, res) => {
         RETURNING id`;
     }
     await sql`UPDATE crm_leads SET category = ${v.category} WHERE id = ${id}`;
+    const contacts = (Array.isArray(b.contacts) ? b.contacts : []).slice(0, 20).map(c => ({ name: clean(c.name, 120), designation: clean(c.designation, 100),
+      phone: phoneDigits(c.phone) || '', email: clean(c.email, 160).toLowerCase() })).filter(c => c.name || c.phone || c.email);
+    await sql`UPDATE crm_leads SET contacts = ${contacts.length ? JSON.stringify(contacts) : null}::jsonb WHERE id = ${id}`;
     await sql`UPDATE crm_leads SET gstin = ${v.gstin}, address = ${v.address}, state = ${v.state}, pincode = ${v.pincode}, designation = ${v.designation},
       sap_status = ${chk.status}, match_basis = ${chk.basis || null}, suggest_code = ${chk.code || chk.suggest || null} WHERE id = ${id}`;
     await audit(me.email, 'lead_save', { id, stage });
