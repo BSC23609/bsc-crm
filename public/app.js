@@ -1863,7 +1863,7 @@ async function enquiryModal(id, d, pre = {}) {
     <div class="f"><label style="display:flex;align-items:center;gap:8px">Attachments ${ed ? '<label class="btn sm sec" style="cursor:pointer;font-weight:500">📎 Add files<input type="file" id="eFile" multiple hidden></label>' : ''}
       <span class="small muted" style="font-weight:400">drawings, BOM, PO, photos — PDF, images, Excel, Word (up to 15 MB each)</span></label><div id="eFiles" class="small muted">${id ? 'Loading…' : ''}</div></div>
     <h3>Owner &amp; status</h3>
-    <div class="fg"><div class="f"><label>Enquiry owner *</label><select id="eO">${opts(staffOpts, e.owner_email || S.me.key, null)}</select></div>
+    <div class="fg"><div class="f"><label>Source *</label><select id="eO">${opts(sourceOpts(staffOpts, e.owner_email), e.owner_email || S.me.key, null)}</select></div>
       <div class="f"><label>Transfer to</label><select id="eT2">${transferOpts(staffOpts.filter(x => x[0] !== e.owner_email))}</select></div>
       <div class="f"><label>Transfer note</label><input id="eTn" placeholder="why / what to do"></div>
       <div class="f"><label>Stage</label>${e.status === 'bp_created' ? `<div style="padding:9px 0"><span class="chip ok">BP created</span> <a href="#/c/${encodeURIComponent(e.card_code)}" target="_blank">${esc(e.card_code)}</a></div><input type="hidden" id="eS" value="order_received">`
@@ -2259,6 +2259,12 @@ const sentList = sent => (sent || []).map(x => `<div class="banner ${x.ok ? 'ok'
 const sendChecks = (waOnly) => `<div class="f"><label>Send the link to the customer</label>
   <label style="display:block;font-weight:500;color:var(--ink);margin:4px 0"><input type="checkbox" id="iSE" ${S.meta.emailReady ? (waOnly ? '' : 'checked') : 'disabled'}> By email from info@bharatsteels.in (with QR code)${S.meta.emailReady ? '' : ' <span class="muted small">— email not set up yet</span>'}</label>
   <label style="display:block;font-weight:500;color:var(--ink);margin:4px 0"><input type="checkbox" id="iSW" ${S.meta.whatsappReady ? 'checked' : 'disabled'}> By WhatsApp (WATI)${S.meta.whatsappReady ? '' : ' <span class="muted small">— WhatsApp not set up yet</span>'}</label></div>`;
+// "Source" (enquiry owner) list: only these people; an enquiry's current owner stays listed so old ones still save
+const SOURCE_PEOPLE = ['shivam', 'gourav', 'paramaguru', 'susmitha', 'venkatesh babu', 'venkatesh prasad', 'varsha', 'vijayalakshmi'];
+function sourceOpts(list, cur) {
+  const pick = list.filter(([k, l]) => SOURCE_PEOPLE.some(n => norm(l).replace(/\s+/g, ' ').includes(n)) || k === cur);
+  return pick.length ? pick : list;
+}
 // Transfer list: the category people first (HR & Structurals / Trading / TMT), then everyone else
 const TRANSFER_GROUPS = [['HR Plate & Structurals', ['varsha', 'aarthi', 'swathika']], ['Trading', ['archana']], ['TMT', ['swetha']]];
 function transferOpts(list) {
