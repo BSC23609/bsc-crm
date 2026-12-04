@@ -350,6 +350,8 @@ let newVersion = false, lastAct = Date.now();
 const DRAFT_KEY = 'crmDraft';
 function applyUpdate() {
   if (Date.now() - lastAct < 15000) return false;
+  // a window is open: wait until it is closed (saved / cancelled); only if it sits untouched for 10 minutes is it kept as a draft and reopened
+  if ($('#modalRoot .modal') && Date.now() - lastAct < 600000) return false;
   if ($('#modalRoot .modal')) {
     const c = S.mctx;
     if (c) {
@@ -372,7 +374,7 @@ async function restoreDraft() {
       fillModal(d.snap);
     } else if (d.k === 'lead' && d.l) { const ld = await api('/api/crm', { action: 'leads' }); await leadModal(ld.rows.find(x => x.id === d.l.id) || d.l, ld); const need = (d.snap || []).filter(x => x[0] === '[data-k="name"]').length; for (let n = $$('#lcons .lcon').length; $('#lconAdd') && n < need; n++) $('#lconAdd').click(); fillModal(d.snap); }
     else return;
-    toast('The CRM was updated — your unsaved changes are back on screen. Save when ready.', 7000);
+    toast(d.id || d.q?.id || d.l?.id ? 'The CRM was updated — your unsaved changes are back on screen. Save when ready.' : 'The CRM was updated — this new entry was NOT saved yet; check it and click Save (or Close to drop it).', 9000);
   } catch { /* the record may be gone: nothing to bring back */ }
 }
 setInterval(async () => {
@@ -384,7 +386,7 @@ setInterval(async () => {
     if (v && v !== APP_V) {
       newVersion = true;
       if (applyUpdate()) return;
-      document.body.insertAdjacentHTML('afterbegin', `<div id="updBar" style="position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9999;background:#0A2B66;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.2)">The CRM was updated — it will refresh by itself when you pause (open quotation / enquiry / lead windows are kept). <a href="#" onclick="location.reload();return false" style="color:#fff;font-weight:700;text-decoration:underline">Refresh now</a></div>`);
+      document.body.insertAdjacentHTML('afterbegin', `<div id="updBar" style="position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9999;background:#0A2B66;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.2)">The CRM was updated — it will refresh by itself after you close this window. <a href="#" onclick="location.reload();return false" style="color:#fff;font-weight:700;text-decoration:underline">Refresh now</a></div>`);
     }
   } catch { /* offline: try again later */ }
 }, 10000);
