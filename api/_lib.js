@@ -546,6 +546,9 @@ export function ensureSchema() {
       how TEXT, note TEXT, decided_by TEXT, decided_at TIMESTAMPTZ, lead_id INT,
       first_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`ALTER TABLE crm_wa_contacts ADD COLUMN IF NOT EXISTS src TEXT`;
+    // One-time (Dec 2026): mails that failed with a stale Graph id (moved folder, 404) get 3 fresh tries now that the CRM finds them by message id
+    const [m404] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_retry_404', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
+    if (m404) await sql`UPDATE crm_mail SET tries = 0 WHERE status = 'error' AND reason LIKE 'Mailbox read failed (404)%'`;
     // One-time change (Nov 2026): feedback discount Rs.50 -> Rs.100 per ton. Runs once; later edits in Admin → Settings stay.
     const [mig] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_discount_100', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (mig) await sql`UPDATE crm_config SET data = jsonb_set(data, '{discountPerTon}', '100'::jsonb) WHERE id = 1 AND (data->>'discountPerTon')::numeric = 50`;

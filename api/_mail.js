@@ -51,6 +51,26 @@ async function graph(path, extraHeaders = {}) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// Outlook changes a mail's Graph id whenever the mail is moved to another folder (by a person, a rule, after replying…),
+// so a saved graph_id can go stale ("The specified object was not found in the store", 404). The internet message id never
+// changes: when the saved id fails, find the mail again by it, save the new id and return it. row: { id (internetMessageId), graph_id }.
+export async function freshGraphId(sql, row) {
+  if (!row) return null;
+  const mb = encodeURIComponent(G().mailbox);
+  if (row.graph_id) {
+    try { await graph(`/users/${mb}/messages/${encodeURIComponent(row.graph_id)}?$select=id`); return row.graph_id; }
+    catch (e) { if (!/\((404|400)\)/.test(e.message)) throw e; }
+  }
+  if (!/@/.test(row.id || '')) throw new Error('This mail is no longer in the info@ mailbox (moved or deleted)');
+  const f = encodeURIComponent(`internetMessageId eq '${String(row.id).replace(/'/g, "''")}'`);
+  const d = await graph(`/users/${mb}/messages?$filter=${f}&$select=id,parentFolderId&$top=5`);
+  const id = (d.value || [])[0]?.id;
+  if (!id) throw new Error('This mail is no longer in the info@ mailbox (deleted)');
+  if (id !== row.graph_id) await sql`UPDATE crm_mail SET graph_id = ${id} WHERE id = ${row.id}`;
+  row.graph_id = id;
+  return id;
+}
+
 // Files worth reading in a mail: PDF / image attachments, plus photos pasted into the body (inline images over ~25 KB —
 // smaller ones are logos and signature icons). Returns [{ name, type, data (base64) }] when withData.
 const INLINE_MIN = 25000;
@@ -337,8 +357,8 @@ export async function rereadMail(id, opt = {}) {
   const sql = getSql(), r = mailReady();
   if (!r.graph || !r.ai) throw new Error('Mailbox / Claude not connected');
   const [row] = await sql`SELECT id, graph_id FROM crm_mail WHERE id = ${String(id)}`;
-  if (!row?.graph_id) throw new Error('Mail not found');
-  const m = await graph(`/users/${encodeURIComponent(G().mailbox)}/messages/${encodeURIComponent(row.graph_id)}?$select=${SELECT}`, { Prefer: 'outlook.body-content-type="text"' });
+  if (!row) throw new Error('Mail not found');
+  const m = await graph(`/users/${encodeURIComponent(G().mailbox)}/messages/${encodeURIComponent(await freshGraphId(sql, row))}?$select=${SELECT}`, { Prefer: 'outlook.body-content-type="text"' });
   await sql`UPDATE crm_mail SET status = 'error', tries = 0 WHERE id = ${row.id}`;   // lets handle() overwrite the earlier result
   const stats = { listed: 1, skipped: 0, read: 0, customers: 0, errors: 0, tokens: 0 };
   await handle(sql, await loadMatcher(sql), m, stats, { force: true, enquiry: !!opt.enquiry });
@@ -363,7 +383,7 @@ export async function runMailSync({ budgetMs = 240000, who = 'cron' } = {}) {
     const mb = encodeURIComponent(G().mailbox);
     // retry mails that failed earlier (up to 3 tries each)
     for (const e of await sql`SELECT id, graph_id FROM crm_mail WHERE status = 'error' AND tries < 3 AND graph_id IS NOT NULL ORDER BY received_at LIMIT 8`) {
-      try { await handle(sql, M, await graph(`/users/${mb}/messages/${encodeURIComponent(e.graph_id)}?$select=${SELECT}`, { Prefer: 'outlook.body-content-type="text"' }), stats); stats.retried = (stats.retried || 0) + 1; }
+      try { await handle(sql, M, await graph(`/users/${mb}/messages/${encodeURIComponent(await freshGraphId(sql, e))}?$select=${SELECT}`, { Prefer: 'outlook.body-content-type="text"' }), stats); stats.retried = (stats.retried || 0) + 1; }
       catch (err) { await sql`UPDATE crm_mail SET tries = tries + 1, reason = ${clean(err.message, 300)} WHERE id = ${e.id}`; if (err.transient) throw err; }
     }
     outer: while (Date.now() - t0 < budgetMs) {

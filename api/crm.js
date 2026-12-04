@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
-import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail } from './_mail.js';
+import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail, freshGraphId } from './_mail.js';
 import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
@@ -632,7 +632,7 @@ export default route(async (req, res) => {
     // PDFs / photos attached to that mail or pasted in its body: read each like an uploaded RFQ (sizes, weights) — these lines replace the ones from the mail text
     const read = [];
     if (cur?.graph_id && b.files !== false) {
-      const files = await mailFiles(cur.graph_id).catch(e => { read.push({ error: e.message }); return []; });
+      const files = await freshGraphId(sql, cur).then(g => mailFiles(g)).catch(e => { read.push({ error: e.message }); return []; });
       const got = await Promise.all(files.slice(0, 4).map(f => ocrDocument({ data: f.data, type: f.type, name: f.name })
         .then(x => ({ name: f.name, inline: f.inline, lines: x.lines || [] })).catch(e => ({ name: f.name, inline: f.inline, lines: [], error: /No items/.test(e.message) ? 'no steel items' : e.message }))));
       read.push(...got);
@@ -660,6 +660,7 @@ export default route(async (req, res) => {
       // reply inside the customer's own mail (the one picked, else their latest), not as a separate new mail
       let [th] = b.reply_to ? await sql`SELECT id, graph_id, subject FROM crm_mail WHERE id = ${String(b.reply_to)} AND party_id = ${p.id}` : [];
       if (!th) [th] = await sql`SELECT id, graph_id, subject FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
+      if (th) try { await freshGraphId(sql, th); } catch { th.graph_id = null; }
       const subj = clean(b.subject, 200) || (th?.subject ? (/^re:/i.test(th.subject) ? th.subject : 'Re: ' + th.subject) : 'Your enquiry – Bharat Steel (Chennai) Pvt. Ltd.');
       mail = await sendPlainEmail({ to: b.to, cc: b.cc, subject: subj, text, thread: th || null });
       if (!mail.ok) return send(res, 400, { error: mail.message });

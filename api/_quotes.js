@@ -5,6 +5,7 @@ import { matchItems, itemByCode, priceOf } from './_items.js';
 import { appUrl, sendQuoteEmail, sendQuoteWhatsApp } from './_notify.js';
 import { quotePdf } from './_quote_pdf.js';
 import { claudeMessages } from './_ai.js';
+import { freshGraphId } from './_mail.js';
 
 const env = (...ks) => { for (const k of ks) { const v = String(process.env[k] ?? '').trim().replace(/^['"]|['"]$/g, ''); if (v) return v; } return ''; };
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
@@ -221,6 +222,7 @@ export async function quoteThread(sql, q, toEmail) {
       ORDER BY ml.received_at DESC LIMIT 1`;
   const em = String(toEmail || '').split(/[;,\s]+/)[0].toLowerCase();
   if (!t && em) [t] = await sql`SELECT id, graph_id, subject FROM crm_mail WHERE lower(from_email) = ${em} AND status <> 'error' AND received_at > now() - interval '90 days' ORDER BY received_at DESC LIMIT 1`;
+  if (t) try { await freshGraphId(sql, t); } catch { t.graph_id = null; }   // moved mail: find it again; gone: plain reply with In-Reply-To
   return t || null;
 }
 export async function quotePdfFor(sql, cfg, where) {
