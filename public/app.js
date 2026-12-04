@@ -1407,6 +1407,14 @@ function printPdf(path, fallback) {
 // UC/UB (last figure = kg/m), ISMB / ISMC (IS 808 kg/m) and any "xx kg/m" with a length. Asked size first, else the SAP item's.
 const IS808 = { ISMB: { 100: 11.5, 125: 13, 150: 14.9, 175: 19.3, 200: 25.4, 225: 31.2, 250: 37.3, 300: 46, 350: 52.4, 400: 61.6, 450: 72.4, 500: 86.9, 550: 103.7, 600: 122.6 },
   ISMC: { 75: 6.8, 100: 9.2, 125: 12.7, 150: 16.4, 175: 19.1, 200: 22.1, 225: 25.9, 250: 30.4, 300: 35.8, 350: 42.1, 400: 49.4 } };
+// "Form" column, as in the SAP sales order
+const QFORMS = ['Cut to Length', 'Coil', 'Slitting', 'Sheet', 'Plate', 'As per drawing'];
+// Tonnage per piece the way SAP works it out: item size + the Free text length (e.g. "HR COIL 5MMX1250" + "X6300"
+// → 5 × 1250 × 6300 mm × 7.85 = 0.309 MT; section kg/m × length). Null when the size is not readable.
+function sapPieceMt(desc, ftext) {
+  const w = pieceWeight(`${desc || ''} ${ftext || ''}`, desc, ftext);
+  return w?.mt ? Math.round(w.mt * 10000) / 10000 : null;
+}
 function pieceWeight(...texts) {
   const parse = raw => {
     const t = String(raw || '').toUpperCase().replace(/[×*]/g, 'X').replace(/\s+/g, ' ');
@@ -1415,7 +1423,7 @@ function pieceWeight(...texts) {
       m = t.match(/X\s*(\d{4,5})\s*(?:MM|L)?\b/g); if (m) { const v = +m[m.length - 1].replace(/\D/g, ''); if (v >= 1000 && v <= 24000) return v / 1000; } return null; };
     // plate / sheet / chequered: thickness x width x length (mm)
     let m = t.match(/(\d+(?:\.\d+)?)\s*(?:MM)?\s*X\s*(\d{3,4})\s*(?:MM)?\s*X\s*(\d{3,5})/);
-    if (m && /PLATE|SHEET|CHEQ|CHQ|HR|CR|GP|PM|HRPO|SLAB/.test(t) && +m[1] <= 200 && +m[2] >= 500) {
+    if (m && /PLATE|SHEET|CHEQ|CHQ|HR|CR|GP|PM|HRPO|SLAB|COIL/.test(t) && +m[1] <= 200 && +m[2] >= 500) {
       const [th, w, l] = [+m[1], +m[2], +m[3]]; return { mt: th * w * l * 7.85e-9, how: `${th}×${w}×${l} mm` }; }
     let kgm = null, what = '';
     if ((m = t.match(/(\d+(?:\.\d+)?)\s*KG\s*\/\s*M/))) { kgm = +m[1]; what = `${kgm} kg/m`; }
@@ -1451,7 +1459,9 @@ function quoteEditor(q0) {
   const q = JSON.parse(JSON.stringify(q0)); q.lines = (q.lines || []).length ? q.lines : [{ uom: 'Tonnage' }];
   q.lines.forEach(l => { l.uom = showUnit(l.uom); });
   // pieces known but no weight yet (from an enquiry / mail / OCR): fill MT from the size
-  q.lines.forEach(l => { const t = Number(qtyText(l.tpc)); if (t > 0 && Number(l.nos) > 0 && !(Number(l.qty) > 0)) l.qty = Math.round(t * Number(l.nos) * 1000) / 1000; });
+  q.lines.forEach(l => {
+    if (!l.tpc_manual && !String(l.tpc || '').trim()) { const v = sapPieceMt(l.description || l.src, l.ftext); if (v) l.tpc = String(v); }
+    const t = Number(qtyText(l.tpc)); if (t > 0 && Number(l.nos) > 0 && !(Number(l.qty) > 0)) l.qty = Math.round(t * Number(l.nos) * 1000) / 1000; });
   // other charges: the saved ones, else the standard labels (old quotations had one freight figure)
   if (!Array.isArray(q.charges) || !q.charges.length) {
     q.charges = (QDEF.chargeLabels || []).map(label => ({ label, basis: 'mt', rate: '' }));
@@ -1470,7 +1480,10 @@ function quoteEditor(q0) {
         ${ed && !l.item_code && (l.matches || []).length ? `<div class="small">Did you mean: ${(l.matches || []).slice(0, 3).map((m, k) => `<a href="#" data-pick="${k}">${esc(m.name)}</a>`).join(' · ')}</div>` : ''}
         <div class="small" style="color:#01578C">${esc(hint(l))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
-      <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces (approx.)"></td>
+      <td><input data-f="ftext" value="${esc(l.ftext || '')}" placeholder="X6300" style="width:76px" title="Free text, as in SAP — e.g. the cut length X6300"></td>
+      <td><select data-f="form" style="width:118px">${(() => { const o = ['', ...QFORMS]; if (l.form && !o.includes(l.form)) o.push(l.form);
+        return o.map(x => `<option ${x === (l.form || '') ? 'selected' : ''} value="${esc(x)}">${esc(x || '—')}</option>`).join(''); })()}</select></td>
+      <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces"></td>
       <td class="r"><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><input data-f="tpc" type="text" value="${esc(l.tpc ?? '')}" style="width:96px;text-align:right" title="Tonnage per piece — type it (free text). A number here converts Nos ⇄ Qty."></td>
       <td><input data-f="qty" type="text" inputmode="decimal" value="${esc(q3(l.qty))}" style="width:86px;text-align:right" title="Quantity in tonnes, 3 decimals — 1.700 = 1.7 MT"></td>
       <td><select data-f="uom" style="width:96px">${(() => { const u = showUnit(l.uom), o = ['Tonnage', 'Kg'];
@@ -1497,7 +1510,7 @@ function quoteEditor(q0) {
       <div class="f"><label>Quotation date</label><input id="qD" type="date" value="${esc(d10(q.quote_date) || today())}"></div>
       <div class="f"><label>Valid until</label><input id="qV" type="date" value="${esc(d10(q.valid_until) || '')}"></div>
     </div>
-    <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th class="r">Nos</th><th class="r" title="Tonnage per piece — free text">Tonnage / pc</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
+    <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th>Free text</th><th>Form</th><th class="r">Nos</th><th class="r" title="Tonnage per piece: worked out like SAP (thickness × width × length × 7.85, or section kg/m × length); type over it to change">Tonnage / pc</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
       <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div>
     ${ed ? '<button class="btn sm sec" id="qAdd">+ Add line</button>' : ''}
     <div style="display:grid;grid-template-columns:1fr 330px;gap:16px;margin-top:10px">
@@ -1576,9 +1589,15 @@ function quoteEditor(q0) {
   const redraw = (read = true) => { if (read) readLines(); $('#qL').innerHTML = q.lines.map(lineRow).join(''); bindLines(); recalc(); };
   const setItem = (i, it) => { const l = q.lines[i]; Object.assign(l, { item_code: it.item_code, description: it.name, hsn: it.hsn || l.hsn || '', uom: showUnit(it.uom || l.uom), _hint: it });
     if (!Number(l.rate) && it.price) l.rate = Math.round(it.price * 100) / 100;
-    if (!String(l.tpc || '').trim() && it.wt?.mt) l.tpc = String(Math.round(it.wt.mt * 10000) / 10000);   // SAP's weight per piece, still editable
+    if (!l.tpc_manual) { const v = sapPieceMt(it.name, l.ftext) || (it.wt?.mt ? Math.round(it.wt.mt * 10000) / 10000 : null); if (v) l.tpc = String(v); }   // like SAP, still editable
     const t = Number(qtyText(l.tpc)); if (t > 0 && Number(l.nos) > 0 && isMtUnit(l.uom)) l.qty = Math.round(t * Number(l.nos) * 1000) / 1000; };
   // Nos ⇄ Qty from the Tonnage / pc the user typed (free text; used only when it is a number)
+  // Tonnage / pc worked out like SAP from the item size + Free text length, unless someone typed their own figure
+  function autoTpc(tr) {
+    const l = q.lines[+tr.dataset.li]; if (l.tpc_manual) return;
+    const v = sapPieceMt(tr.querySelector('[data-f="description"]').value, tr.querySelector('[data-f="ftext"]').value);
+    if (v) { tr.querySelector('[data-f="tpc"]').value = String(v); convert(tr, 'tpc'); recalc(); }
+  }
   function convert(tr, f) {
     const t = Number(qtyText(tr.querySelector('[data-f="tpc"]').value)), uom = tr.querySelector('[data-f="uom"]').value; if (!(t > 0) || !isMtUnit(uom)) return;
     const n = tr.querySelector('[data-f="nos"]'), qy = tr.querySelector('[data-f="qty"]');
@@ -1589,7 +1608,11 @@ function quoteEditor(q0) {
   function bindLines() {
     $$('#qL tr').forEach(tr => {
       const i = +tr.dataset.li, inp = tr.querySelector('[data-f="description"]'), dd = tr.querySelector('.qdd');
-      tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) { if (['nos', 'qty', 'tpc'].includes(x.dataset.f)) convert(tr, x.dataset.f); recalc(); } });
+      tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) {
+        if (x.dataset.f === 'tpc') q.lines[i].tpc_manual = !!x.value.trim();   // typed by hand → keep it; cleared → back to the SAP-style figure
+        if (x.dataset.f === 'ftext' || (x.dataset.f === 'tpc' && !x.value.trim())) autoTpc(tr);
+        if (['nos', 'qty', 'tpc'].includes(x.dataset.f)) convert(tr, x.dataset.f); recalc(); } });
+      inp.addEventListener('input', () => autoTpc(tr));
       const qi = tr.querySelector('[data-f="qty"]'); qi.onblur = () => { if (qi.value !== '') { qi.value = q3(qi.value); recalc(); } };
       tr.querySelectorAll('[data-pick]').forEach(a => a.onclick = e => { e.preventDefault(); readLines(); setItem(i, q.lines[i].matches[+a.dataset.pick]); redraw(false); });
       const del = tr.querySelector('[data-del]'); if (del) del.onclick = () => { readLines(); q.lines.splice(i, 1); if (!q.lines.length) q.lines.push({ uom: 'Tonnage' }); redraw(false); };
