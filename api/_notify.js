@@ -196,24 +196,37 @@ export async function sendOtpWhatsApp(phone, code) {
 // Only overdue bills (unpaid and past the due date) are included; g.amount is the overdue total.
 // The template as WATI has it (cached 10 min): its {{variables}}, header first then body, so our values can be matched
 // to whatever names (or numbers {{1}} {{2}}) the template was created with.
-const _tpl = new Map();
+const _tpl = new Map(); let _tplList = null, _tplAt = 0;
+async function watiTplList() {
+  if (_tplList && Date.now() - _tplAt < 600000) return _tplList;
+  const token = env('WATI_TOKEN'), all = [];
+  for (let page = 1; page <= 10; page++) {
+    const r = await fetch(`${watiBase()}/api/v1/getMessageTemplates?pageSize=100&pageNumber=${page}`, {
+      headers: { Accept: 'application/json', Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
+    if (!r.ok) break;
+    const list = (await r.json()).messageTemplates || [];
+    all.push(...list); if (list.length < 100) break;
+  }
+  if (all.length) { _tplList = all; _tplAt = Date.now(); }
+  return all;
+}
+// the template WATI has under this name — or, when the name was typed slightly differently, the one approved template
+// that starts the same way (e.g. "bsc_overdue_statement_image" vs "bsc_overdue_statement_img")
 async function watiTplVars(name) {
   const hit = _tpl.get(name); if (hit && Date.now() - hit.at < 600000) return hit.v;
-  const token = env('WATI_TOKEN'); let v = null;
+  let v = null;
   try {
-    for (let page = 1; page <= 5 && !v; page++) {
-      const r = await fetch(`${watiBase()}/api/v1/getMessageTemplates?pageSize=100&pageNumber=${page}`, {
-        headers: { Accept: 'application/json', Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
-      if (!r.ok) break;
-      const list = (await r.json()).messageTemplates || [];
-      const t = list.find(x => x.elementName === name);
-      if (t) {
-        const names = txt => [...String(txt || '').matchAll(/\{\{\s*([^}\s]+)\s*\}\}/g)].map(m => m[1]);
-        const head = names(JSON.stringify(t.header || '')), body = names(t.bodyOriginal || t.body || '');
-        const all = [...new Set([...head, ...body, ...(t.customParams || []).map(c => c.paramName).filter(Boolean)])];
-        v = { status: String(t.status || ''), vars: all };
-      }
-      if (list.length < 100) break;
+    const list = await watiTplList();
+    let t = list.find(x => x.elementName === name);
+    if (!t && name.length >= 12) {
+      const ok = list.filter(x => /approved/i.test(String(x.status || '')));
+      for (let n = name.length - 1; n >= 12 && !t; n--) { const c = ok.filter(x => String(x.elementName || '').startsWith(name.slice(0, n))); if (c.length === 1) t = c[0]; else if (c.length > 1) break; }
+    }
+    if (t) {
+      const names = txt => [...String(txt || '').matchAll(/\{\{\s*([^}\s]+)\s*\}\}/g)].map(m => m[1]);
+      const head = names(JSON.stringify(t.header || '')), body = names(t.bodyOriginal || t.body || '');
+      const all = [...new Set([...head, ...body, ...(t.customParams || []).map(c => c.paramName).filter(Boolean)])];
+      v = { name: t.elementName, status: String(t.status || ''), vars: all };
     }
   } catch { /* use our names as they are */ }
   _tpl.set(name, { at: Date.now(), v }); return v;
@@ -235,7 +248,7 @@ export async function watiTemplate(phone, template, params, tag = 'crm') {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; BSC-CRM/1.0)',
                  Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` },
-      body: JSON.stringify({ template_name: template, broadcast_name: `${tag}_${Date.now()}`, parameters: await fitParams(template, params) }),
+      body: JSON.stringify({ template_name: (await watiTplVars(template))?.name || template, broadcast_name: `${tag}_${Date.now()}`, parameters: await fitParams(template, params) }),
       signal: AbortSignal.timeout(15000)
     });
     const text = await r.text(); let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
@@ -480,11 +493,11 @@ export async function watiPing() {
   if (!whatsappReady()) return { ok: false, message: 'WATI_BASE_URL / WATI_TOKEN are not set in Vercel' };
   const token = env('WATI_TOKEN');
   try {
-    const r = await fetch(`${watiBase()}/api/v1/getMessageTemplates?pageSize=100&pageNumber=1`, {
+    const r = await fetch(`${watiBase()}/api/v1/getMessageTemplates?pageSize=1&pageNumber=1`, {
       headers: { Accept: 'application/json', Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
-    const text = await r.text(); let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
     if (!r.ok) return { ok: false, message: `WATI HTTP ${r.status}${r.status === 401 ? ' — WATI_TOKEN is wrong or expired' : r.status === 404 ? ' — check WATI_BASE_URL' : ''}` };
-    const list = (d.messageTemplates || []).map(t => ({ name: t.elementName, status: t.status }));
+    _tplList = null;   // fresh list (all pages, not only the first 100)
+    const list = (await watiTplList()).map(t => ({ name: t.elementName, status: t.status }));
     return { ok: true, message: 'Connected to WATI', templates: list };
   } catch (e) { return { ok: false, message: 'Could not reach WATI: ' + e.message }; }
 }
