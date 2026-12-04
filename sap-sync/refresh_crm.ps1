@@ -222,7 +222,21 @@ LEFT JOIN (
 ) A ON A.ItemCode = T.ItemCode
 WHERE T.SellItem = 'Y'
 "@
-$itemSql  = "SELECT H.ChapterID AS HSN, $itemCols $itemFrom".Replace("FROM OITM T", "FROM OITM T LEFT JOIN OCHP H ON H.AbsEntry = T.ChapterID")
+# How SAP turns pieces / metres into tonnage for each item (for the CRM quotation's "Tonnage / pc"):
+#   UoM group conversions (UGP1: 1 NOS = x MT / KG), the sales weight per sales unit (SWeight1 + its unit from OWGT),
+#   items per sales unit, sales length, and every user-defined field (U_...) of the item master.
+$udf = @()
+try { $udf = @((Invoke-Sql "SELECT name FROM sys.columns WHERE object_id = OBJECT_ID('OITM') AND name LIKE 'U[_]%' ORDER BY column_id").Rows | ForEach-Object { 'T.[' + $_.name + ']' }) } catch { }
+$udfCols = if($udf.Count){ ', ' + ($udf -join ', ') } else { '' }
+$uomCols = @"
+, T.SWght1Unit, W.UnitName AS SWght1UnitName, W.WightInMG AS SWght1MG, T.NumInSale, T.SLength1, T.UgpEntry,
+  (SELECT BU.UomCode FROM OUGP G JOIN OUOM BU ON BU.UomEntry = G.BaseUom WHERE G.UgpEntry = T.UgpEntry) AS UomBase,
+  STUFF((SELECT '; ' + U.UomCode + '=' + CAST(CAST(G1.BaseQty / NULLIF(G1.AltQty, 0) AS decimal(18,6)) AS varchar(30))
+         FROM UGP1 G1 JOIN OUOM U ON U.UomEntry = G1.UomEntry WHERE G1.UgpEntry = T.UgpEntry FOR XML PATH('')), 1, 2, '') AS UomConv$udfCols
+"@
+$itemFromW = $itemFrom.Replace("LEFT JOIN OITB B ON B.ItmsGrpCod = T.ItmsGrpCod", "LEFT JOIN OITB B ON B.ItmsGrpCod = T.ItmsGrpCod LEFT JOIN OWGT W ON W.UnitCode = T.SWght1Unit")
+$itemSql  = "SELECT H.ChapterID AS HSN, $itemCols $uomCols $itemFromW".Replace("FROM OITM T", "FROM OITM T LEFT JOIN OCHP H ON H.AbsEntry = T.ChapterID")
+$itemMid  = "SELECT NULL AS HSN, $itemCols $uomCols $itemFromW"
 $itemLite = "SELECT NULL AS HSN, $itemCols $itemFrom"
 
 # ======================= RUN =======================
@@ -240,7 +254,9 @@ try {
   $t=Invoke-Sql $monthlySql;             $counts.monthly   = Send-Section 'monthly'   $t $up;       Log "  monthly rows $($counts.monthly)"
   $t=Invoke-SqlTry $addrSql $addrLite;   $counts.addresses = Send-Section 'addresses' $t $up;       Log "  addresses $($counts.addresses)"
   $t=Invoke-Sql $contSql;                $counts.contacts  = Send-Section 'contacts'  $t $up;       Log "  contacts $($counts.contacts)"
-  if($isFull){ $t=Invoke-SqlTry $itemSql $itemLite; $counts.items = Send-Section 'items' $t 'replace'; Log "  items $($counts.items)" }
+  if($isFull){
+    try { $t=Invoke-SqlTry $itemSql $itemMid } catch { Log "  (items without weight / UoM data: $($_.Exception.Message))"; $t=Invoke-Sql $itemLite }
+    $counts.items = Send-Section 'items' $t 'replace'; Log "  items $($counts.items)" }
 
   $r = Send-Crm @{ run=$Run; section='done'; full=[bool]$isFull; counts=$counts }
   if($isFull){ Set-Content -Path $StateFile -Value $today }

@@ -9,7 +9,7 @@ import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
 import { autoEnquiry, toItems, enqSource, mailSource, ensureLead } from './_autoenq.js';
-import { searchItems, matchItems, itemByCode, priceOf } from './_items.js';
+import { searchItems, matchItems, itemByCode, priceOf, sapWeight } from './_items.js';
 import { del as blobDel } from '@vercel/blob';
 import { blobReady, blobMode, blobAccess } from './_blob.js';
 import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote } from './_quotes.js';
@@ -266,6 +266,18 @@ export default route(async (req, res) => {
 
   /* ---------------- Quotations (read) ---------------- */
   if (b.action === 'item_search') return send(res, 200, { items: await searchItems(b.q, 25) });
+  if (b.action === 'item_weights') {   // how SAP gives the weight (tonnage) of every item: UoM group, sales weight, user-defined fields
+    const rows = await sql`SELECT item_code, name, group_name, uom, qty365::float AS qty365, data FROM crm_items WHERE in_sap AND active ORDER BY qty365 DESC NULLS LAST, name LIMIT 6000`;
+    const out = rows.map(r => {
+      const d = r.data || {};
+      const udf = Object.fromEntries(Object.entries(d).filter(([k, v]) => /^U_/.test(k) && v !== null && v !== '' && v !== 0 && v !== '0'));
+      const wt = sapWeight({ uom: r.uom, sw: d.SWeight1, swmg: d.SWght1MG, swunit: d.SWght1UnitName, uomconv: d.UomConv, uombase: d.UomBase });
+      return { item_code: r.item_code, name: r.name, group: r.group_name, uom: r.uom, qty365: r.qty365, sweight: Number(d.SWeight1) || null, sweight_unit: d.SWght1UnitName || null,
+        num_in_sale: Number(d.NumInSale) || null, length: Number(d.SLength1) || null, uom_base: d.UomBase || null, uom_conv: d.UomConv || null, udf, wt };
+    });
+    const synced = rows.some(r => r.data && ('UomConv' in r.data || 'SWght1MG' in r.data));
+    return send(res, 200, { rows: out, synced });
+  }
   if (b.action === 'item_match') return send(res, 200, { items: await matchItems(b.text, 5) });
   if (b.action === 'quote_list') {
     const rows = await sql`SELECT q.id, q.ref, q.base_ref, q.rev, q.enquiry_id, e.ref AS enquiry_ref, q.card_code, q.company, q.contact, q.city, q.quote_date, q.valid_until,

@@ -6,9 +6,10 @@ let _cache = null, _at = 0;
 export async function loadItems(force = false) {
   if (!force && _cache && Date.now() - _at < 10 * 60e3) return _cache;
   const rows = await getSql()`SELECT item_code, name, frgn_name, group_name, uom, hsn, on_hand::float AS on_hand, committed::float AS committed,
-      list_price::float AS list_price, last_price::float AS last_price, last_sale, avg_price90::float AS avg_price90, qty365::float AS qty365
+      list_price::float AS list_price, last_price::float AS last_price, last_sale, avg_price90::float AS avg_price90, qty365::float AS qty365,
+      data->>'SWeight1' AS sw, data->>'SWght1MG' AS swmg, data->>'SWght1UnitName' AS swunit, data->>'UomConv' AS uomconv, data->>'UomBase' AS uombase
     FROM crm_items WHERE in_sap AND active`;
-  for (const r of rows) r._t = tokens(`${r.name} ${r.frgn_name || ''} ${r.item_code}`);
+  for (const r of rows) { r._t = tokens(`${r.name} ${r.frgn_name || ''} ${r.item_code}`); r.wt = sapWeight(r); delete r.sw; delete r.swmg; delete r.swunit; delete r.uomconv; delete r.uombase; }
   _cache = rows; _at = Date.now();
   return rows;
 }
@@ -56,10 +57,28 @@ function score(q, item) {
   return s + Math.min(Math.log10(1 + (item.qty365 || 0)) * 0.1, 0.4);
 }
 
+// Tonnage per piece the way SAP has it for an item:
+//  1. UoM group: "NOS=0.129" with base MT (1 NOS = 0.129 MT) or base KG (1 NOS = 129 KG → 0.129 MT)
+//  2. Sales weight per sales unit (SWeight1 in its weight unit) when the item is sold in pieces
+// Returns { mt, how } or null.
+const MT_RE = /^(mt|mts|ton|tons|tonne|tonnes|tonnage|t)$/i, KG_RE = /^kgs?$/i, PC_RE = /^(nos?|pcs?|pieces?|no\.?|numbers?|each|ea|sheets?|plates?|lengths?|bars?)$/i;
+export function sapWeight(r) {
+  const base = String(r.uombase || '').trim();
+  for (const part of String(r.uomconv || '').split(';')) {
+    const [u, v] = part.split('=').map(x => String(x || '').trim()); const n = Number(v);
+    if (!u || !(n > 0) || !PC_RE.test(u)) continue;
+    if (MT_RE.test(base)) return { mt: n, how: `SAP UoM group: 1 ${u} = ${n} ${base}` };
+    if (KG_RE.test(base)) return { mt: n / 1000, how: `SAP UoM group: 1 ${u} = ${n} ${base}` };
+  }
+  const sw = Number(r.sw), mg = Number(r.swmg) || 0;
+  if (sw > 0 && PC_RE.test(String(r.uom || '').trim()) && mg > 0) return { mt: sw * mg / 1e9, how: `SAP sales weight: ${sw} ${r.swunit || ''} per ${r.uom}`.replace(/\s+/g, ' ') };
+  return null;
+}
+
 export const priceOf = it => it ? (it.last_price || it.avg_price90 || it.list_price || null) : null;
 const pub = (it, sc) => ({ item_code: it.item_code, name: it.name, uom: it.uom, hsn: it.hsn, group: it.group_name, stock: it.on_hand,
   free: it.on_hand != null && it.committed != null ? it.on_hand - it.committed : null, price: priceOf(it), last_price: it.last_price,
-  last_sale: it.last_sale, avg_price90: it.avg_price90, list_price: it.list_price, ...(sc != null ? { score: Math.round(sc * 10) / 10 } : {}) });
+  last_sale: it.last_sale, avg_price90: it.avg_price90, list_price: it.list_price, wt: it.wt || null, ...(sc != null ? { score: Math.round(sc * 10) / 10 } : {}) });
 
 export async function matchItems(text, n = 3) {
   const items = await loadItems(), q = tokens(text);

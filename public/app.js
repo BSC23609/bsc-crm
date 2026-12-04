@@ -1570,7 +1570,9 @@ function quoteEditor(q0) {
   // read = false when the lines were just changed in code (picked item, removed line): re-reading the screen would undo it
   const redraw = (read = true) => { if (read) readLines(); $('#qL').innerHTML = q.lines.map(lineRow).join(''); bindLines(); recalc(); };
   const setItem = (i, it) => { const l = q.lines[i]; Object.assign(l, { item_code: it.item_code, description: it.name, hsn: it.hsn || l.hsn || '', uom: showUnit(it.uom || l.uom), _hint: it });
-    if (!Number(l.rate) && it.price) l.rate = Math.round(it.price * 100) / 100; };
+    if (!Number(l.rate) && it.price) l.rate = Math.round(it.price * 100) / 100;
+    if (!String(l.tpc || '').trim() && it.wt?.mt) l.tpc = String(Math.round(it.wt.mt * 10000) / 10000);   // SAP's weight per piece, still editable
+    const t = Number(qtyText(l.tpc)); if (t > 0 && Number(l.nos) > 0 && isMtUnit(l.uom)) l.qty = Math.round(t * Number(l.nos) * 1000) / 1000; };
   // Nos ⇄ Qty from the Tonnage / pc the user typed (free text; used only when it is a number)
   function convert(tr, f) {
     const t = Number(qtyText(tr.querySelector('[data-f="tpc"]').value)), uom = tr.querySelector('[data-f="uom"]').value; if (!(t > 0) || !isMtUnit(uom)) return;
@@ -2361,8 +2363,33 @@ async function viewAdmin() {
   loading();
   const [u, c] = await Promise.all([api('/api/users', { action: 'list' }), api('/api/users', { action: 'config' })]);
   const cfg = c.config, slpOpts = u.slps.map(s => [s.slp_code, `${s.slp_name || 'Code ' + s.slp_code} (${s.customers})`]);
-  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['web', 'Website & Google Ads'], ['quote', 'Quotation'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
+  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['web', 'Website & Google Ads'], ['quote', 'Quotation'], ['weights', 'SAP item weights'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
   $$('[data-ad]').forEach(b => b.onclick = () => { ADtab = b.dataset.ad; viewAdmin(); });
+  if (ADtab === 'weights') {   // how SAP gives the tonnage of each item (UoM group, sales weight, user-defined fields)
+    const d = await api('/api/crm', { action: 'item_weights' });
+    const withW = d.rows.filter(r => r.wt).length;
+    let q = '', only = '';
+    const n = v => v == null ? '' : num(v).toLocaleString('en-IN', { maximumFractionDigits: 4 });
+    const draw = () => {
+      const t = q.toLowerCase();
+      const list = d.rows.filter(r => (!t || `${r.item_code} ${r.name} ${r.group || ''}`.toLowerCase().includes(t)) && (!only || (only === 'yes' ? r.wt : !r.wt)));
+      $('#iwT').innerHTML = `<tr><th>Item</th><th>Group</th><th>Sales UoM</th><th>UoM group (1 unit = … base)</th><th class="r">Sales weight</th><th class="r">Items / sales unit</th><th class="r">Length</th><th>User-defined fields</th><th class="r">Tonnage / pc used</th></tr>`
+        + list.slice(0, 500).map(r => `<tr><td><b>${esc(r.name)}</b><div class="small muted">${esc(r.item_code)}</div></td><td class="small">${esc(r.group || '')}</td><td>${esc(r.uom || '')}</td>
+          <td class="small">${r.uom_conv ? esc(r.uom_conv) + (r.uom_base ? ` <span class="muted">(base ${esc(r.uom_base)})</span>` : '') : '<span class="muted">—</span>'}</td>
+          <td class="r small">${r.sweight ? n(r.sweight) + ' ' + esc(r.sweight_unit || '') : '<span class="muted">—</span>'}</td><td class="r small">${n(r.num_in_sale)}</td><td class="r small">${n(r.length)}</td>
+          <td class="small">${Object.keys(r.udf).length ? Object.entries(r.udf).map(([k, v]) => `${esc(k.slice(2))}: <b>${esc(String(v))}</b>`).join('<br>') : '<span class="muted">—</span>'}</td>
+          <td class="r">${r.wt ? `<b>${n(r.wt.mt)} MT</b><div class="small muted">${esc(r.wt.how)}</div>` : '<span class="muted">not in SAP</span>'}</td></tr>`).join('')
+        + (list.length > 500 ? `<tr><td colspan="9" class="muted small">Showing 500 of ${list.length} — search to narrow down.</td></tr>` : '');
+    };
+    $('#adb').innerHTML = `<div class="card"><h2>SAP item weights <span class="small muted">(${d.rows.length} items)</span></h2>
+      ${d.synced ? '' : '<div class="banner warn">SAP has not sent the weight / unit-conversion fields yet. Copy the updated <b>sap-sync/refresh_crm.ps1</b> to C:\\scripts on the SAP server and run it once with -Full; the columns below then fill in.</div>'}
+      <p class="small muted">How SAP turns pieces into tonnage for each item: the item's <b>UoM group</b> (e.g. 1 NOS = 0.129 MT), its <b>sales weight</b> per sales unit, and any <b>user-defined fields</b> (U_…) such as weight per metre. <b>${withW}</b> of ${d.rows.length} items have a weight per piece in SAP; the quotation fills <b>Tonnage / pc</b> from it when the item is picked (still editable).</p>
+      <div class="toolbar"><input id="iwQ" placeholder="Search item / group" style="min-width:240px"><select id="iwO"><option value="">All items</option><option value="yes">With a weight per piece</option><option value="no">Without</option></select></div>
+      <div class="tw"><table id="iwT" class="small"></table></div></div>`;
+    $('#iwQ').oninput = e => { q = e.target.value; draw(); }; $('#iwO').onchange = e => { only = e.target.value; draw(); };
+    draw();
+    return;
+  }
   if (ADtab === 'users') {
     const inp = (x, k, v, w) => `<input data-u="${x.id}" data-k="${k}" value="${esc(v || '')}" style="width:${w};border:1px solid var(--line);border-radius:6px;padding:5px">`;
     $('#adb').innerHTML = `<div class="card"><h2>Users <span class="sp"></span><button class="btn sm sec" id="uImp">Import staff (paste from Excel)</button><button class="btn sm" id="uNew">+ Add user</button></h2>
