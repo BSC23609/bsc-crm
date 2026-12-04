@@ -238,8 +238,9 @@ async function watiTplVars(name) {
 async function fitParams(template, params) {
   const ours = Object.entries(params).map(([name, value]) => ({ name, value: String(value) }));
   const info = await watiTplVars(template);
-  if (!info || !info.vars.length || info.vars.every(n => n in params)) return ours;
-  return info.vars.map((n, i) => ({ name: n, value: n in params ? String(params[n]) : (ours[i]?.value ?? '') }));
+  if (!info || !info.vars.length) return ours;
+  if (info.vars.every(n => n in params)) return info.vars.map(n => ({ name: n, value: String(params[n] ?? '') || '-' }));
+  return info.vars.map((n, i) => ({ name: n, value: (n in params ? String(params[n]) : (ours[i]?.value ?? '')) || '-' }));   // never blank: WATI refuses blank text
 }
 export async function watiTemplate(phone, template, params, tag = 'crm') {
   if (!whatsappReady()) return { ok: false, message: 'WhatsApp is not set up (WATI_* settings)' };
@@ -381,7 +382,7 @@ export async function sendReminderWhatsApp(phone, g, pdfUrl) {
   if (g.mode === 'due') {
     const due = dmy(g.bills[0]?.due_date), nI = await tplName('arduimg');
     if (pdfUrl) {
-      const i = await watiTemplate(phone, nI, { statement: pdfUrl.replace(/\.pdf$/i, '.png'), ...body, due }, 'crm_ar');
+      const i = await watiTemplate(phone, nI, { statement: pdfUrl.replace(/\.pdf$/i, '.png'), ...body, due, link: pdfUrl }, 'crm_ar');
       if (i.ok || /flagged the number as invalid|No valid mobile|not set up/.test(i.message || '')) return { ...i, pdf: i.ok, img: i.ok };
       const t = await watiTemplate(phone, await tplName('ardue'), { ...body, due, link: pdfUrl }, 'crm_ar');
       return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} as text with the statement link — WATI refused picture template "${nI}": ${String(i.message || '').replace(/^WhatsApp failed: /, '').slice(0, 110)}` : t.message };
@@ -391,9 +392,9 @@ export async function sendReminderWhatsApp(phone, g, pdfUrl) {
   if (pdfUrl) {
     const hard = m => /flagged the number as invalid|No valid mobile|not set up/.test(m || '');
     const nI = await tplName('arimg'), nP = await tplName('arpdf'), why = x => String(x.message || '').replace(/^WhatsApp failed: /, '').slice(0, 110);
-    const i = await watiTemplate(phone, nI, { statement: pdfUrl.replace(/\.pdf$/i, '.png'), ...body }, 'crm_ar');
+    const i = await watiTemplate(phone, nI, { statement: pdfUrl.replace(/\.pdf$/i, '.png'), ...body, due: dmy(g.bills[0]?.due_date), link: pdfUrl }, 'crm_ar');
     if (i.ok || hard(i.message)) return { ...i, pdf: i.ok, img: i.ok };
-    const r = await watiTemplate(phone, nP, { statement: pdfUrl, ...body }, 'crm_ar');
+    const r = await watiTemplate(phone, nP, { statement: pdfUrl, ...body, due: dmy(g.bills[0]?.due_date), link: pdfUrl }, 'crm_ar');
     if (r.ok || hard(r.message)) return { ...r, pdf: r.ok, message: r.ok ? `${r.message} (as PDF — picture template: ${String(i.message || '').replace(/^WhatsApp failed: /, '').slice(0, 80)})` : r.message };
     const t = await watiTemplate(phone, await tplName('ar'), body, 'crm_ar');
     return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} without statement — WATI refused "${nI}": ${why(i)}; and "${nP}": ${why(r)}` : t.message };
