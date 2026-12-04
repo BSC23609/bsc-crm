@@ -254,7 +254,7 @@ export default route(async (req, res) => {
   if (b.action === 'enq_list') {
     const rows = await sql`SELECT e.id, e.ref, e.enq_date, e.company, e.contact, e.phone, e.email, e.city, e.state, e.gstin, e.source, e.items, e.total_qty::float AS total_qty,
         e.required_by, e.status, e.quote_value::float AS quote_value, e.lost_reason, e.reject_note, e.po_ref, e.order_at, e.bp_at, e.owner_email, e.card_code, e.sap_status, e.match_basis, e.suggest_code, e.lead_id,
-        e.created_by, e.created_at, e.updated_at, jsonb_array_length(e.transfers) AS transfers,
+        e.created_by, e.created_at, e.updated_at, jsonb_array_length(e.transfers) AS transfers, COALESCE(e.transfers->0->>'from', e.owner_email) AS first_owner,
         COALESCE(c.name, s2.name) AS sap_name,
         (SELECT MIN(COALESCE(a.follow_up_ts, (a.follow_up_at + time '09:30') AT TIME ZONE 'Asia/Kolkata')) FROM crm_activities a WHERE a.enquiry_id = e.id AND NOT a.done AND a.follow_up_at IS NOT NULL) AS next_follow,
         (SELECT MAX(a.created_at) FROM crm_activities a WHERE a.enquiry_id = e.id) AS last_activity,

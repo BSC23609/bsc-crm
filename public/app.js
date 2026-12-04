@@ -1241,18 +1241,22 @@ async function viewEnquiries() {
     shown = rows0.filter(e => (EF.status === 'all' || (EF.status === 'open' ? ENQ_OPEN.includes(e.status) : e.status === EF.status))
       && (!EF.owner || e.owner_email === EF.owner) && (!EF.source || e.source === EF.source)
       && (!q || [e.ref, e.company, e.contact, e.phone, e.city, e.gstin, itemsText(e.items), e.sap_name].some(v => norm(v).includes(q))));
-    $('#eT').innerHTML = shown.length ? `<table><tr><th>Ref / date</th><th>Company</th><th>Requirement</th><th>Source</th><th>Owner</th><th>Stage</th><th>Next follow-up</th></tr>
+    $('#eT').innerHTML = shown.length ? `<table><tr><th>Ref / date</th><th>Name</th><th>Mobile</th><th>Email</th><th>Requirement</th><th>Source</th><th>Owner</th><th>Transferred to</th><th>Stage</th><th>Next follow-up</th></tr>
       ${shown.map(e => { const od = e.next_follow && new Date(e.next_follow) < new Date(); return `<tr class="click" data-enq="${e.id}">
         <td class="nowrap"><b>${esc(e.ref)}</b><div class="small muted">${fdate(e.enq_date)}</div></td>
         <td><b>${esc(e.company)}</b><div class="small muted">${esc([e.contact, e.city].filter(Boolean).join(' · '))}</div>
           <div class="small">${e.sap_status === 'existing' ? `<span class="chip ok">SAP ${esc(e.card_code)}</span>` : e.sap_status === 'possible' ? `<span class="chip warn">Check SAP: ${esc(e.suggest_code)}</span>` : '<span class="chip info">New customer</span>'}</div></td>
-        <td class="small" style="max-width:300px">${esc(itemsText(e.items))}${e.total_qty ? `<div class="muted">${num(e.total_qty).toLocaleString('en-IN')} MT</div>` : ''}</td>
-        <td class="small">${esc(e.source || '')}</td><td class="small">${esc(staffName(e.owner_email))}${e.transfers ? ` <span class="muted" title="transferred">↪${e.transfers}</span>` : ''}</td>
+        <td class="small nowrap">${e.phone ? esc(e.phone.replace(/^91(?=\d{10}$)/, '')) : '<span class="muted">—</span>'}${canEdit() && e.phone && e.sap_status !== 'existing' ? `<div><button class="btn sm sec" data-kyc="${e.id}" title="Send the ledger form link to this customer on WhatsApp (WATI)">💬 Ledger form</button></div>` : ''}</td>
+        <td class="small" style="max-width:180px;word-break:break-all">${esc(e.email || '') || '<span class="muted">—</span>'}</td>
+        <td class="small" style="max-width:260px">${esc(itemsText(e.items))}${e.total_qty ? `<div class="muted">${num(e.total_qty).toLocaleString('en-IN')} MT</div>` : ''}</td>
+        <td class="small">${esc(e.source || '')}</td><td class="small">${esc(staffName(e.first_owner || e.owner_email))}</td><td class="small">${e.transfers ? `<b>${esc(staffName(e.owner_email))}</b>${e.transfers > 1 ? ` <span class="muted" title="transferred ${e.transfers} times">↪${e.transfers}</span>` : ''}` : '<span class="muted">—</span>'}</td>
         <td><span class="chip ${ENQ_C[e.status]}">${ENQ_L[e.status] || e.status}</span>${e.status === 'bp_created' ? `<div class="small"><a href="#/c/${encodeURIComponent(e.card_code)}">${esc(e.card_code)}</a></div>` : ''}
           ${e.status === 'order_received' ? '<div class="small muted">awaiting BP</div>' : ''}${e.status === 'rejected' ? `<div class="small muted">${esc(e.lost_reason || '')}</div>` : ''}${e.quote_value && e.status === 'quoted' ? `<div class="small muted">${inrShort(e.quote_value)}</div>` : ''}</td>
         <td class="nowrap small">${e.next_follow ? `<span class="chip ${od ? 'bad' : 'info'}">${fdt(e.next_follow)}</span>` : (ENQ_OPEN.includes(e.status) ? '<span class="muted">not set</span>' : '')}</td></tr>`; }).join('')}</table>`
       : '<div class="card empty">No enquiries here yet.</div>';
     $$('[data-enq]').forEach(r => r.onclick = () => enquiryModal(+r.dataset.enq, d));
+    $$('[data-kyc]').forEach(btn => btn.onclick = ev => { ev.stopPropagation(); const e = rows0.find(x => x.id === +btn.dataset.kyc);
+      inviteKyc({ company: e.company, contact_person: e.contact, phone: e.phone, email: e.email, lead_id: e.lead_id || undefined, waOnly: !e.email }); });
   };
   $('#eq').oninput = e => { EF.q = e.target.value; draw(); };
   $('#es').onchange = e => { EF.status = e.target.value; draw(); };
@@ -1276,7 +1280,7 @@ async function viewEnquiries() {
     { h: 'Mobile', k: 'phone', w: 13 }, { h: 'Email', k: 'email', w: 24 }, { h: 'City', k: 'city', w: 13 }, { h: 'GSTIN', k: 'gstin', w: 17 },
     { h: 'SAP', v: r => r.sap_status === 'existing' ? 'Existing ' + r.card_code : r.sap_status === 'possible' ? 'Check ' + r.suggest_code : 'New', w: 16 },
     { h: 'Requirement', v: r => itemsText(r.items), w: 44 }, { h: 'Qty (MT)', k: 'total_qty', fmt: 'num', total: true, w: 10 }, { h: 'Source', k: 'source', w: 18 },
-    { h: 'Owner', v: r => staffName(r.owner_email), w: 20 }, { h: 'Stage', v: r => ENQ_L[r.status], w: 16 }, { h: 'Quote (₹)', k: 'quote_value', fmt: 'inr', w: 14 },
+    { h: 'Owner', v: r => staffName(r.first_owner || r.owner_email), w: 20 }, { h: 'Transferred to', v: r => r.transfers ? staffName(r.owner_email) : '', w: 20 }, { h: 'Stage', v: r => ENQ_L[r.status], w: 16 }, { h: 'Quote (₹)', k: 'quote_value', fmt: 'inr', w: 14 },
     { h: 'Rejection reason', v: r => [r.lost_reason, r.reject_note].filter(Boolean).join(' – '), w: 24 }, { h: 'PO ref', k: 'po_ref', w: 14 }, { h: 'Order date', k: 'order_at', fmt: 'date', w: 12 },
     { h: 'BP created', k: 'bp_at', fmt: 'date', w: 12 }, { h: 'SAP code', k: 'card_code', w: 11 }, { h: 'Next follow-up', v: r => r.next_follow ? fdt(r.next_follow) : '', w: 18 }], shown,
     `Bharat Steel (Chennai) Pvt. Ltd. — Enquiries — ${fdate(today())}`);
@@ -1824,7 +1828,7 @@ async function enquiryModal(id, d, pre = {}) {
       <span class="small muted" style="font-weight:400">drawings, BOM, PO, photos — PDF, images, Excel, Word (up to 15 MB each)</span></label><div id="eFiles" class="small muted">${id ? 'Loading…' : ''}</div></div>
     <h3>Owner &amp; status</h3>
     <div class="fg"><div class="f"><label>Enquiry owner *</label><select id="eO">${opts(staffOpts, e.owner_email || S.me.key, null)}</select></div>
-      <div class="f"><label>Transfer to</label><select id="eT2">${opts(staffOpts.filter(x => x[0] !== e.owner_email), '', '— keep with owner —')}</select></div>
+      <div class="f"><label>Transfer to</label><select id="eT2">${transferOpts(staffOpts.filter(x => x[0] !== e.owner_email))}</select></div>
       <div class="f"><label>Transfer note</label><input id="eTn" placeholder="why / what to do"></div>
       <div class="f"><label>Stage</label>${e.status === 'bp_created' ? `<div style="padding:9px 0"><span class="chip ok">BP created</span> <a href="#/c/${encodeURIComponent(e.card_code)}" target="_blank">${esc(e.card_code)}</a></div><input type="hidden" id="eS" value="order_received">`
         : `<select id="eS">${opts(d.pick.map(x => [x, ENQ_L[x]]), e.status, null)}</select>`}</div></div>
@@ -2216,23 +2220,32 @@ function kycEditModal(r, done) {
   };
 }
 const sentList = sent => (sent || []).map(x => `<div class="banner ${x.ok ? 'ok' : 'bad'}" style="margin:8px 0 0">${x.via === 'email' ? '✉️' : '💬'} ${esc(x.message)}</div>`).join('');
-const sendChecks = () => `<div class="f"><label>Send the link to the customer</label>
-  <label style="display:block;font-weight:500;color:var(--ink);margin:4px 0"><input type="checkbox" id="iSE" ${S.meta.emailReady ? 'checked' : 'disabled'}> By email from info@bharatsteels.in (with QR code)${S.meta.emailReady ? '' : ' <span class="muted small">— email not set up yet</span>'}</label>
+const sendChecks = (waOnly) => `<div class="f"><label>Send the link to the customer</label>
+  <label style="display:block;font-weight:500;color:var(--ink);margin:4px 0"><input type="checkbox" id="iSE" ${S.meta.emailReady ? (waOnly ? '' : 'checked') : 'disabled'}> By email from info@bharatsteels.in (with QR code)${S.meta.emailReady ? '' : ' <span class="muted small">— email not set up yet</span>'}</label>
   <label style="display:block;font-weight:500;color:var(--ink);margin:4px 0"><input type="checkbox" id="iSW" ${S.meta.whatsappReady ? 'checked' : 'disabled'}> By WhatsApp (WATI)${S.meta.whatsappReady ? '' : ' <span class="muted small">— WhatsApp not set up yet</span>'}</label></div>`;
+// Transfer list: the category people first (HR & Structurals / Trading / TMT), then everyone else
+const TRANSFER_GROUPS = [['HR Plate & Structurals', ['varsha', 'aarthi', 'swathika']], ['Trading', ['archana']], ['TMT', ['swetha']]];
+function transferOpts(list) {
+  const used = new Set(), first = n => norm(n).split(/[\s.]+/)[0];
+  const groups = TRANSFER_GROUPS.map(([g, names]) => [g, list.filter(([k, l]) => names.includes(first(l)) && !used.has(k) && used.add(k))]).filter(x => x[1].length);
+  const o = r => `<option value="${esc(r[0])}">${esc(r[1])}</option>`;
+  return `<option value="">— keep with owner —</option>` + groups.map(([g, r]) => `<optgroup label="${esc(g)}">${r.map(o).join('')}</optgroup>`).join('')
+    + `<optgroup label="Other staff">${list.filter(r => !used.has(r[0])).map(o).join('')}</optgroup>`;
+}
 function inviteKyc(pre) {
   modal(`<h2>Send ledger form</h2><p class="small muted" style="margin-top:-8px">Sends the ledger form link and QR code to the customer. When they submit it with this mobile, email or GSTIN, the form is matched to this request${pre.card_code || pre.lead_id ? ' (and to the SAP customer / lead)' : ''}.</p>
     <div class="fg"><div class="f"><label>Company *</label><input id="iC" value="${esc(pre.company || '')}"></div><div class="f"><label>Contact person *</label><input id="iP" value="${esc(pre.contact_person || '')}"></div>
-    <div class="f"><label>Mobile (WhatsApp) *</label><input id="iM" inputmode="tel" placeholder="10-digit mobile" value="${esc(pre.phone || '')}"></div><div class="f"><label>Email *</label><input id="iE" type="email" value="${esc(pre.email || '')}"></div></div>
+    <div class="f"><label>Mobile (WhatsApp) *</label><input id="iM" inputmode="tel" placeholder="10-digit mobile" value="${esc(pre.phone || '')}"></div><div class="f"><label>Email <span class="muted small">(not needed for WhatsApp only)</span></label><input id="iE" type="email" value="${esc(pre.email || '')}"></div></div>
     ${pre.card_code ? `<div class="banner info">For SAP customer ${esc(pre.card_code)}.</div>` : ''}
-    ${sendChecks()}
+    ${sendChecks(pre.waOnly)}
     <div class="err" id="iErr"></div><div id="iOut"></div><div class="acts"><button class="btn sec" onclick="closeModal()">Close</button><button class="btn" id="iGo">Send</button></div>`);
   $('#iGo').onclick = async () => {
     const email = $('#iE').value.trim(), phone = $('#iM').value.trim(), se = $('#iSE').checked, sw = $('#iSW').checked;
-    const miss = [['#iC', 'company'], ['#iP', 'contact person'], ['#iM', 'mobile'], ['#iE', 'email']].filter(([id]) => !$(id).value.trim());
+    const miss = [['#iC', 'company'], ['#iP', 'contact person'], ['#iM', 'mobile'], ...(se || !sw ? [['#iE', 'email']] : [])].filter(([id]) => !$(id).value.trim());
     $$('#iC,#iP,#iM,#iE').forEach(i => i.style.borderColor = miss.some(([id]) => id === '#' + i.id) ? 'var(--bad)' : '');
     if (miss.length) { $('#iErr').textContent = 'Fill in the ' + miss.map(m => m[1]).join(', '); return; }
     if (phone.replace(/\D/g, '').replace(/^(91|0)(?=\d{10}$)/, '').length !== 10) { $('#iErr').textContent = 'Enter a 10-digit mobile number'; $('#iM').style.borderColor = 'var(--bad)'; return; }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { $('#iErr').textContent = 'Check the email address'; $('#iE').style.borderColor = 'var(--bad)'; return; }
+    if ((se || !sw || email) && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { $('#iErr').textContent = 'Check the email address'; $('#iE').style.borderColor = 'var(--bad)'; return; }
     $('#iGo').disabled = true; $('#iGo').textContent = 'Sending…'; $('#iErr').textContent = '';
     try {
       const r = await api('/api/kyc', { action: 'invite', company: $('#iC').value, contact_person: $('#iP').value, phone, email, card_code: pre.card_code, lead_id: pre.lead_id,
