@@ -1377,7 +1377,7 @@ let QDEF = { chargeLabels: ['Cutting charges', 'Loading charges', 'Transport cha
 function quoteTotals(q) {
   const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
   const lines = q.lines.map(l => ({ ...l, amount: r2((Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - Math.min(100, Number(l.disc) || 0) / 100)) }));
-  const mtq = q.lines.reduce((a, l) => a + (isMtUnit(l.uom) ? Number(l.qty) || 0 : /^kgs?$/i.test(String(l.uom || '').trim()) ? (Number(l.qty) || 0) / 1000 : 0), 0);   // Kg lines count in tonnes for per-MT charges
+  const mtq = q.lines.reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? (Number(l.qty) || 0) / 1000 : Number(l.qty) || 0), 0);   // charges on the total quantity of all lines (Kg lines in tonnes)
   const charges = (q.charges || []).map(c => c.basis === 'mt' ? { label: c.label, basis: 'mt', rate: Number(c.rate) || 0, amount: r2((Number(c.rate) || 0) * mtq) } : { label: c.label, basis: 'lump', amount: r2(c.amount) })
     .filter(c => c.label && c.amount > 0);
   const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0)), freight = r2(charges.reduce((a, c) => a + c.amount, 0)), pct = q.gst_pct === '' || q.gst_pct == null ? 18 : Number(q.gst_pct);
@@ -1447,7 +1447,7 @@ function quoteEditor(q0) {
   const q = JSON.parse(JSON.stringify(q0)); q.lines = (q.lines || []).length ? q.lines : [{ uom: 'Tonnage' }];
   q.lines.forEach(l => { l.uom = showUnit(l.uom); });
   // pieces known but no weight yet (from an enquiry / mail / OCR): fill MT from the size
-  q.lines.forEach(l => { const w = pieceWeight(l.src, l.description); if (w?.mt && Number(l.nos) > 0 && !(Number(l.qty) > 0) && isMtUnit(l.uom || 'MT')) l.qty = Math.round(w.mt * Number(l.nos) * 1000) / 1000; });
+  q.lines.forEach(l => { const t = Number(qtyText(l.tpc)); if (t > 0 && Number(l.nos) > 0 && !(Number(l.qty) > 0)) l.qty = Math.round(t * Number(l.nos) * 1000) / 1000; });
   // other charges: the saved ones, else the standard labels (old quotations had one freight figure)
   if (!Array.isArray(q.charges) || !q.charges.length) {
     q.charges = (QDEF.chargeLabels || []).map(label => ({ label, basis: 'mt', rate: '' }));
@@ -1467,7 +1467,7 @@ function quoteEditor(q0) {
         <div class="small" style="color:#01578C">${esc(hint(l))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
       <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces (approx.)"></td>
-      <td class="r" style="min-width:96px"><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><b data-wtv class="nowrap"></b><div class="small muted" data-wt style="max-width:130px;line-height:1.25"></div></td>
+      <td class="r"><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><input data-f="tpc" type="text" value="${esc(l.tpc ?? '')}" style="width:96px;text-align:right" title="Tonnage per piece — type it (free text). A number here converts Nos ⇄ Qty."></td>
       <td><input data-f="qty" type="text" inputmode="decimal" value="${esc(q3(l.qty))}" style="width:86px;text-align:right" title="Quantity in tonnes, 3 decimals — 1.700 = 1.7 MT"></td>
       <td><select data-f="uom" style="width:96px">${(() => { const u = showUnit(l.uom), o = ['Tonnage', 'Kg'];
         if (!o.some(x => x.toLowerCase() === String(u).toLowerCase())) o.push(u);   // keep an older unit (Nos, Mtr…) visible on old quotes
@@ -1493,7 +1493,7 @@ function quoteEditor(q0) {
       <div class="f"><label>Quotation date</label><input id="qD" type="date" value="${esc(d10(q.quote_date) || today())}"></div>
       <div class="f"><label>Valid until</label><input id="qV" type="date" value="${esc(d10(q.valid_until) || '')}"></div>
     </div>
-    <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th class="r">Nos</th><th class="r" title="Weight per piece, worked out from the size">Tonnage / pc</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
+    <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th class="r">Nos</th><th class="r" title="Tonnage per piece — free text">Tonnage / pc</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
       <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div>
     ${ed ? '<button class="btn sm sec" id="qAdd">+ Add line</button>' : ''}
     <div style="display:grid;grid-template-columns:1fr 330px;gap:16px;margin-top:10px">
@@ -1570,29 +1570,20 @@ function quoteEditor(q0) {
   // read = false when the lines were just changed in code (picked item, removed line): re-reading the screen would undo it
   const redraw = (read = true) => { if (read) readLines(); $('#qL').innerHTML = q.lines.map(lineRow).join(''); bindLines(); recalc(); };
   const setItem = (i, it) => { const l = q.lines[i]; Object.assign(l, { item_code: it.item_code, description: it.name, hsn: it.hsn || l.hsn || '', uom: showUnit(it.uom || l.uom), _hint: it });
-    if (!Number(l.rate) && it.price) l.rate = Math.round(it.price * 100) / 100;
-    const w = pieceWeight(l.src, l.description); if (w?.mt && Number(l.nos) > 0 && isMtUnit(l.uom)) l.qty = Math.round(w.mt * Number(l.nos) * 1000) / 1000; };
-  // Nos ⇄ MT, like SAP: pieces fill the weight, a typed weight (with no pieces) fills the pieces
-  const lineWt = tr => { const l = q.lines[+tr.dataset.li]; return pieceWeight(l.src, tr.querySelector('[data-f="description"]').value); };
-  function showWt(tr) {
-    const w = lineWt(tr), el = tr.querySelector('[data-wt]'), v = tr.querySelector('[data-wtv]'); if (!el) return;
-    v.textContent = w?.mt ? `${w.mt.toFixed(3)} MT` : '';
-    el.textContent = !w ? '' : w.mt ? w.how : `${w.how} — add length (e.g. 6 m) to convert`;
-  }
+    if (!Number(l.rate) && it.price) l.rate = Math.round(it.price * 100) / 100; };
+  // Nos ⇄ Qty from the Tonnage / pc the user typed (free text; used only when it is a number)
   function convert(tr, f) {
-    const w = lineWt(tr), uom = tr.querySelector('[data-f="uom"]').value; if (!w?.mt || !isMtUnit(uom)) return;
+    const t = Number(qtyText(tr.querySelector('[data-f="tpc"]').value)), uom = tr.querySelector('[data-f="uom"]').value; if (!(t > 0) || !isMtUnit(uom)) return;
     const n = tr.querySelector('[data-f="nos"]'), qy = tr.querySelector('[data-f="qty"]');
-    if (f === 'nos' && Number(n.value) > 0) qy.value = q3(w.mt * Number(n.value));
-    if (f === 'qty' && Number(qtyText(qy.value)) > 0 && !(Number(n.value) > 0)) n.value = Math.max(1, Math.round(Number(qtyText(qy.value)) / w.mt));
+    if ((f === 'nos' || f === 'tpc') && Number(n.value) > 0) qy.value = q3(t * Number(n.value));
+    if (f === 'qty' && Number(qtyText(qy.value)) > 0 && !(Number(n.value) > 0)) n.value = Math.max(1, Math.round(Number(qtyText(qy.value)) / t));
   }
   let tmr = null;
   function bindLines() {
     $$('#qL tr').forEach(tr => {
       const i = +tr.dataset.li, inp = tr.querySelector('[data-f="description"]'), dd = tr.querySelector('.qdd');
-      tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) { if (x.dataset.f === 'nos' || x.dataset.f === 'qty') convert(tr, x.dataset.f); recalc(); } });
-      showWt(tr);
+      tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) { if (['nos', 'qty', 'tpc'].includes(x.dataset.f)) convert(tr, x.dataset.f); recalc(); } });
       const qi = tr.querySelector('[data-f="qty"]'); qi.onblur = () => { if (qi.value !== '') { qi.value = q3(qi.value); recalc(); } };
-      inp.addEventListener('input', () => showWt(tr));
       tr.querySelectorAll('[data-pick]').forEach(a => a.onclick = e => { e.preventDefault(); readLines(); setItem(i, q.lines[i].matches[+a.dataset.pick]); redraw(false); });
       const del = tr.querySelector('[data-del]'); if (del) del.onclick = () => { readLines(); q.lines.splice(i, 1); if (!q.lines.length) q.lines.push({ uom: 'Tonnage' }); redraw(false); };
       if (!ed) return;

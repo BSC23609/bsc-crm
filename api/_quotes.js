@@ -28,12 +28,12 @@ export function computeQuote(cfg, q) {
     return { item_code: clean(l.item_code, 50) || null, description: clean(l.description, 300), hsn: String(l.hsn || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 12) || null, uom: clean(l.uom, 12) || cfg.quote.rateUnit,
       nos: l.nos === '' || l.nos == null ? null : Math.max(0, Math.round(Number(l.nos) || 0)),
       qty: r2(qty * 1000) / 1000, rate: r2(rate), disc: r2(disc), amount: r2(qty * rate * (1 - disc / 100)), note: clean(l.note, 200) || null,
-      src: clean(l.src, 300) || null };
+      src: clean(l.src, 300) || null, tpc: clean(l.tpc, 30) || null };   // tpc: Tonnage / pc, free text
   }).filter(l => l.description || l.item_code);
   const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0));
   // other charges (cutting / loading / transport…), all taxable. Old quotations only had one freight figure.
   // a charge is per MT (rate × total MT of the quotation) or a lump sum; saved before Dec 2026 = lump sum
-  const mtQty = r2(lines.reduce((a, l) => a + (MT_UNIT.test(l.uom || '') ? l.qty : /^kgs?$/i.test(String(l.uom || '').trim()) ? l.qty / 1000 : 0), 0) * 1000) / 1000;   // Kg lines count in tonnes
+  const mtQty = r2(lines.reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? l.qty / 1000 : l.qty), 0) * 1000) / 1000;   // all charges on the total quantity of all lines (Kg lines in tonnes)
   let charges = (Array.isArray(q.charges) ? q.charges : []).map(c => {
     const basis = c.basis === 'mt' ? 'mt' : 'lump', rate = r2(Math.max(0, Number(c.rate) || 0));
     return basis === 'mt' ? { label: clean(c.label, 60), basis, rate, qty: mtQty, amount: r2(rate * mtQty) } : { label: clean(c.label, 60), basis, amount: r2(Math.max(0, Number(c.amount) || 0)) };
