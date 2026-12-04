@@ -846,7 +846,7 @@ Bharat Steel (Chennai) Pvt. Ltd.${S.me.mobile ? '\nMobile: ' + S.me.mobile.repla
 const mailActs = p => `${p.quote_id ? `<div class="small"><a href="#" data-oq="${p.quote_id}">📄 ${esc(p.quote_ref || 'Quotation')}</a> <span class="muted">${esc(QT_L[p.quote_status] || '')}</span></div>` : ''}
   ${p.regret ? `<div class="small" style="color:var(--bad)" title="${esc(`${p.regret.reason}${p.regret.note ? ' – ' + p.regret.note : ''} · ${p.regret.by_name || p.regret.by || ''}`)}">🙏 Regret sent ${fdate(p.regret.at)}</div>` : ''}
   ${canEdit() && p.sap_status !== 'ignored' ? `<div style="margin-top:4px"><button class="btn sm" data-mq="${p.id}">📄 Quotation</button><button class="btn sm sec" data-mr="${p.id}">🙏 Regret</button></div>` : ''}`;
-const MF = { tab: 'new', q: '', logF: 'customer' };
+const MF = { tab: 'enq', q: '', logF: 'customer' };
 async function viewMail() {
   loading();
   const d = await api('/api/crm', { action: 'mail_overview' });
@@ -859,18 +859,19 @@ async function viewMail() {
       ${last ? `<br>Last check ${fdt(last.at)}: ${last.ok ? `${last.read} read by Claude, ${last.skipped} filtered out, ${last.customers} from customers${last.more ? ' — more to go' : ''}` : `<span style="color:var(--bad)">failed — ${esc(last.error || '')}</span>`}` : ''}
       ${st.cursor ? ` · read up to ${fdt(st.cursor)}` : ''}</p>${conn}
     <div class="kpis">
-      <a class="kpi" href="#/mail" data-mt="new"><div class="l">New customers found</div><div class="v">${cnt('new')}</div><div class="s">${P.filter(p => p.sap_status === 'new' && !p.lead_id).length} not yet a lead</div></a>
-      <a class="kpi ${cnt('possible') ? 'alert' : ''}" href="#/mail" data-mt="possible"><div class="l">Possible SAP matches</div><div class="v">${cnt('possible')}</div><div class="s">confirm or mark as new</div></a>
-      <a class="kpi" href="#/mail" data-mt="existing"><div class="l">Existing customers mailing</div><div class="v">${cnt('existing')}</div><div class="s">matched to SAP</div></a>
-      <div class="kpi"><div class="l">Customer mails (30 days)</div><div class="v">${k.customer30}</div><div class="s">${k.customer_mails} since ${k.oldest ? fdate(k.oldest) : '—'}</div></div>
-      <a class="kpi" href="#/mail" data-mt="log"><div class="l">Mails checked</div><div class="v">${k.mails.toLocaleString('en-IN')}</div><div class="s">${k.skipped} filtered without AI${k.errors ? ` · <span style="color:var(--bad)">${k.errors} errors</span>` : ''}</div></a>
+      <a class="kpi" href="#/mail" data-mt="enq"><div class="l">Enquiry mails today</div><div class="v">${d.enq.today}</div><div class="s">${d.enq.n30} in the last 30 days</div></a>
+      <a class="kpi" href="#/mail" data-mt="enq"><div class="l">From new customers</div><div class="v">${d.enq.new30}</div><div class="s">enquiries in 30 days, not in SAP</div></a>
+      <a class="kpi" href="#/mail" data-mt="po"><div class="l">PO received</div><div class="v">${d.enq.po30}</div><div class="s">in the last 30 days</div></a>
+      <div class="kpi ${k.errors ? 'alert' : ''}"><div class="l">Mails checked</div><div class="v">${k.mails.toLocaleString('en-IN')}</div><div class="s">${k.errors ? `<span style="color:var(--bad)">${k.errors} errors</span>` : 'no errors'}</div></div>
     </div>
-    <div class="toolbar"><div class="seg">${[['new', `New customers (${cnt('new')})`], ['possible', `Check match (${cnt('possible')})`], ['existing', `Existing (${cnt('existing')})`], ['ignored', `Not customers (${cnt('ignored')})`], ['po', `Purchase orders (${d.po || 0})`], ['log', 'All mails']].map(([t, l]) => `<button data-mt="${t}" class="${MF.tab === t ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <input type="search" id="mq" placeholder="Search company, person, phone, GSTIN, product" value="${esc(MF.q)}"><span class="sp"></span>
+    <div class="toolbar"><div class="seg">${[['enq', `Enquiries (${d.enq.n})`], ['po', `PO Received (${d.po || 0})`]].map(([t, l]) => `<button data-mt="${t}" class="${MF.tab === t ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <input type="search" id="mq" placeholder="Search company, person, email, subject" value="${esc(MF.q)}"><span class="sp"></span>
+      ${isAdmin() ? `<a href="#" class="small" id="mLog" style="margin-right:8px">${MF.tab === 'log' ? '← Back' : 'Mail log'}</a>` : ''}
       ${isAdmin() && st.graph && st.ai ? `<button class="btn sm sec" id="mSync" ${st.running ? 'disabled' : ''}>${st.running ? 'Checking mail…' : 'Check mail now'}</button>` : ''}<button class="btn sm sec" id="mX">Export Excel</button></div>
     <div id="mBody"></div>`;
   $$('[data-mt]').forEach(b => b.onclick = e => { e.preventDefault(); MF.tab = b.dataset.mt; viewMail(); });
-  $('#mq').oninput = e => { MF.q = e.target.value; draw(); };
+  $('#mq').oninput = e => { MF.q = e.target.value; clearTimeout(MF._t); MF._t = setTimeout(draw, 300); };
+  if ($('#mLog')) $('#mLog').onclick = e => { e.preventDefault(); MF.tab = MF.tab === 'log' ? 'enq' : 'log'; viewMail(); };
   if ($('#mSync')) $('#mSync').onclick = async () => {
     const b = $('#mSync'); b.disabled = true; b.textContent = 'Checking mail… (up to 1½ min)';
     try { const r = await api('/api/crm', { action: 'mail_sync' }); toast(r.ok ? `${r.read} read, ${r.customers} from customers${r.more ? ' — more next run' : ''}` : r.error); } catch (e) { toast(e.message); }
@@ -878,6 +879,11 @@ async function viewMail() {
   };
   const rowsNow = () => { const q = norm(MF.q).trim(); return P.filter(p => p.sap_status === MF.tab && (!q || [p.company, p.contact, p.email, p.mobile, p.phone, p.gstin, p.city, p.card_code, p.sap_name, p.last_summary, prodText(p.products)].some(v => norm(v).includes(q)))); };
   $('#mX').onclick = () => {
+    if (MF.tab === 'enq' || MF.tab === 'po') return downloadXlsx(`BSC-mail-${MF.tab === 'po' ? 'PO-received' : 'enquiries'}-${today()}.xlsx`, MF.tab === 'po' ? 'PO received' : 'Enquiries', [
+      { h: 'Received', k: 'received_at', fmt: 'date', w: 12 }, { h: 'Customer', v: r => r.sap_name || r.company || r.from_name, w: 32 }, { h: 'SAP', v: r => r.card_code ? 'Existing ' + r.card_code : r.sap_status === 'possible' ? 'Check match' : 'New', w: 14 },
+      { h: 'Contact', k: 'contact', w: 18 }, { h: 'Email', k: 'from_email', w: 28 }, { h: 'Mobile', v: r => r.mobile || r.phone || '', w: 13 }, { h: 'Subject', k: 'subject', w: 40 },
+      { h: 'Requirement', v: r => prodText(r.products), w: 45 }, { h: 'Summary', k: 'summary', w: 45 }, { h: 'Enquiry', k: 'enquiry_ref', w: 13 }, { h: 'Quotation', k: 'quote_ref', w: 14 }],
+      MF.rows || [], `Bharat Steel (Chennai) Pvt. Ltd. — ${MF.tab === 'po' ? 'purchase orders' : 'enquiries'} received at ${st.mailbox} — ${fdate(today())}`);
     const rows = MF.tab === 'log' ? P : rowsNow();
     downloadXlsx(`BSC-mail-customers-${today()}.xlsx`, 'Customer data sheet', [
       { h: 'SAP status', v: r => ({ existing: 'In SAP', possible: 'Check match', new: 'New customer', ignored: 'Not a customer' })[r.sap_status], w: 13 }, { h: 'SAP code', k: 'card_code', w: 11 },
@@ -890,6 +896,7 @@ async function viewMail() {
   const draw = async () => {
     if (MF.tab === 'log') return drawLog();
     if (MF.tab === 'po') return drawPo();
+    if (MF.tab === 'enq') return drawEnq();
     const rows = rowsNow();
     $('#mBody').innerHTML = rows.length ? `<div class="tw flat"><table><colgroup><col style="width:16%"><col style="width:19%"><col style="width:9%"><col><col style="width:9%"><col style="width:11%"><col style="width:140px"></colgroup>
       <tr><th>Company / contact</th><th>Phone / email</th><th>City</th><th>Wants</th><th>Last mail</th><th>SAP</th><th>Action</th></tr>
@@ -907,9 +914,32 @@ async function viewMail() {
     $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail));
     $$('#mBody [data-oq]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.oq); });
   };
+  // Enquiries: every enquiry mail, new or existing customer, newest first
+  const drawEnq = async () => {
+    $('#mBody').innerHTML = '<div class="card empty">Loading enquiries…</div>';
+    const r = await api('/api/crm', { action: 'mail_enq', q: MF.q }); MF.rows = r.rows;
+    const att = m => (m.attachments || []).map(a => typeof a === 'string' ? a : a.name).filter(Boolean);
+    const sapOf = m => m.card_code ? `<span class="chip ok">Existing</span><div class="small"><a href="#/c/${encodeURIComponent(m.card_code)}">${esc(m.card_code)}</a></div>`
+      : m.sap_status === 'possible' ? `<span class="chip warn">Check match</span>${m.suggest_code ? `<div class="small muted">${esc(m.suggest_code)}?</div>` : ''}` : '<span class="chip info">New customer</span>';
+    $('#mBody').innerHTML = r.rows.length ? `<div class="tw flat"><table><colgroup><col style="width:105px"><col style="width:20%"><col><col style="width:11%"><col style="width:12%"><col style="width:140px"></colgroup>
+      <tr><th>Received</th><th>Customer</th><th>Enquiry</th><th>SAP</th><th>In CRM</th><th>Action</th></tr>
+      ${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdate(m.received_at)}<div class="small muted">${new Date(m.received_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div></td>
+        <td><b>${esc(m.sap_name || m.company || m.from_name || m.from_email)}</b>${m.via_portal ? ` <span class="chip">${esc(m.via_portal)}</span>` : ''}<div class="small muted">${esc([m.contact || m.from_name, m.city].filter(Boolean).join(' · '))}</div>
+          <div class="small muted">${esc(m.from_email || '')}${m.mobile || m.phone ? ' · ' + esc(m.mobile || m.phone) : ''}</div></td>
+        <td class="small"><b>${esc(m.subject || '(no subject)')}</b><div>${esc(m.summary || '')}</div>${prodText(m.products) ? `<div class="muted">${esc(prodText(m.products))}</div>` : ''}
+          ${att(m).length ? `<div class="muted">${att(m).map(n => `📎 ${esc(n)}`).join(' ')}</div>` : ''}</td>
+        <td>${sapOf(m)}</td>
+        <td class="small">${m.enquiry_ref ? `<div>📋 ${esc(m.enquiry_ref)} · ${esc(ENQ_L[m.enquiry_status] || m.enquiry_status || '')}</div>` : ''}${m.lead_id ? `<div><a href="#/leads?id=${m.lead_id}">Lead</a></div>` : ''}</td>
+        <td class="acts-col">${m.party_id ? mailActs({ ...m, id: m.party_id }) : ''}</td></tr>`).join('')}</table></div>`
+      : `<div class="card empty">${MF.q ? 'No enquiry mail matches your search.' : 'No enquiry mails yet.'}</div>`;
+    $$('#mBody [data-party]').forEach(t => t.onclick = e => { if (!e.target.closest('a,button')) partyModal(+t.dataset.party, viewMail); });
+    $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq));
+    $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail));
+    $$('#mBody [data-oq]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.oq); });
+  };
   const drawPo = async () => {
     $('#mBody').innerHTML = '<div class="card empty">Loading purchase orders…</div>';
-    const r = await api('/api/crm', { action: 'mail_po', q: MF.q });
+    const r = await api('/api/crm', { action: 'mail_po', q: MF.q }); MF.rows = r.rows;
     const att = m => (m.attachments || []).map(a => typeof a === 'string' ? a : a.name).filter(Boolean);
     $('#mBody').innerHTML = r.rows.length ? `<div class="tw flat"><table><colgroup><col style="width:110px"><col style="width:19%"><col><col style="width:17%"><col style="width:14%"></colgroup>
       <tr><th>Received</th><th>Customer</th><th>Purchase order</th><th>Attachments</th><th>In CRM</th></tr>

@@ -422,7 +422,7 @@ export function ensureSchema() {
     await sql`UPDATE crm_config SET data = jsonb_set(jsonb_set(data, '{leadSources}', (data->'leadSources') || '["Vijayalakshmi"]'::jsonb), '{srcVijayalakshmi}', 'true'::jsonb)
       WHERE id = 1 AND jsonb_typeof(data->'leadSources') = 'array' AND NOT (data->'leadSources') ? 'Vijayalakshmi' AND NOT data ? 'srcVijayalakshmi'`;
     // mail enquiries recorded with source "Other" (came through a B2B portal such as BildMart): source Email, "Via <portal>" in the detail
-    await sql`UPDATE crm_enquiries e SET source = 'Email', source_detail = left('Via ' || p.via_portal || ' · ' || COALESCE(e.source_detail, ''), 160)
+    if ((await sql`SELECT to_regclass('crm_enquiries') AS t`)[0]?.t) await sql`UPDATE crm_enquiries e SET source = 'Email', source_detail = left('Via ' || p.via_portal || ' · ' || COALESCE(e.source_detail, ''), 160)
       FROM crm_mail_party p WHERE p.enquiry_id = e.id AND e.source = 'Other' AND e.created_by IN ('MAIL', 'import') AND COALESCE(e.source_detail, '') LIKE 'Mail:%'`;
     await sql`CREATE INDEX IF NOT EXISTS crm_party_domain ON crm_mail_party(domain)`;
     // Enquiries: actual purchase requests (separate from leads, which are the marketing database of prospects)
@@ -524,7 +524,6 @@ export function ensureSchema() {
       run_id TEXT, data JSONB, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS category TEXT`;
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS ip TEXT`;
-    await sql`ALTER TABLE crm_wa_contacts ADD COLUMN IF NOT EXISTS src TEXT`;
     await sql`UPDATE crm_config SET data = jsonb_set(data, '{gadsKey}', to_jsonb(${crypto.randomBytes(15).toString('base64url')}::text)) WHERE id = 1 AND NOT (data ? 'gadsKey')`;
     await presetWatiOwners(sql);
     const [m2] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_web_getquote', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
@@ -546,6 +545,7 @@ export function ensureSchema() {
       category TEXT, conv TEXT NOT NULL DEFAULT '', msgs INT NOT NULL DEFAULT 0, operator TEXT, ad TEXT,
       how TEXT, note TEXT, decided_by TEXT, decided_at TIMESTAMPTZ, lead_id INT,
       first_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    await sql`ALTER TABLE crm_wa_contacts ADD COLUMN IF NOT EXISTS src TEXT`;
     // One-time change (Nov 2026): feedback discount Rs.50 -> Rs.100 per ton. Runs once; later edits in Admin → Settings stay.
     const [mig] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_discount_100', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (mig) await sql`UPDATE crm_config SET data = jsonb_set(data, '{discountPerTon}', '100'::jsonb) WHERE id = 1 AND (data->>'discountPerTon')::numeric = 50`;
