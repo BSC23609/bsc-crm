@@ -1299,20 +1299,26 @@ const inr2 = v => '₹' + (Number(v) || 0).toLocaleString('en-IN', { minimumFrac
 // SAP Sales Order paste file: the item lines in the exact column order of BSC's SO Contents tab
 // (Item No. · Item Description · Free Text · Form · Quantity · Nos · RATE · Freight · In Stock · Tax Code · Unit Price).
 // Sheet 1 has NO header so the whole block pastes straight into the SO grid; sheet 2 is the same with headers for checking.
-const SAP_SO_COLS = ['Item No.', 'Item Description', 'Free Text', 'Form', 'Quantity', 'Nos', 'RATE', 'Freight', 'In Stock', 'Tax Code', 'Unit Price'];
+// BSC SAP Sales Order Contents grid, all columns in screen order, and the values SAP puts in a blank row (from SAP_SO_fields.xlsx, Dec 2026)
+const SAP_SO_ALL = ["Item No.", "Item Description", "Free Text", "Form", "Quantity", "Nos", "RATE", "Freight", "In Stock", "Tax Code", "Unit Price", "Freight 1", "Freight 1 Cost", "Freight 1 (LC)", "Freight 1 Tax Code", "Freight 1 Tax (LC)", "Freight 2", "Freight 2 Cost", "Freight 2 (LC)", "Freight 2 Tax Code", "Freight 2 Tax (LC)", "Freight 3", "Freight 3 Cost", "Freight 3 (LC)", "Freight 3 Tax Code", "Freight 3 Tax (LC)", "Item Description Received", "Length", "Address", "Production Required Quantity", "Process Unit", "Exceed Prod Qty Required", "Allow Procmnt. Doc.", "Production Required", "Arrived Date", "Assessable Value (INR)", "Attachemnt 1", "Attachment 2", "Avb Qty", "Bal Qty", "Base DocEntry", "BaseLine", "Batch Number", "BatchNo", "BI-M DATE", "Bi-Monthly", "Blanket Agreement No.", "ChalnNo", "CNDNDATE", "Coating", "COGS Distr. Rule", "CoilNo", "Container Packing Number", "Country/Region of Origin", "CreditNoteAddonLineNum", "CustCode", "CustName", "Customer PartNo", "DC Quantity", "Dia", "Distr. Rule", "Distribute Freight", "Distributor Charges", "Dn2", "DN2D", "DnReceived", "DnReceivedd", "EL", "Freight4 OtherCharges", "Grade", "Item", "Grade_Diff", "Head Freight1", "Head Freight2", "Head Freight3", "Head Freight4", "Head Freight5", "Head Freight6", "Head Freight7", "Head Freight8", "Head Freight9", "Heat No", "Invoice Doc Number", "Invoice DocEntry Number", "Item Grade", "ItemGroup", "Items per Unit", "JBCode", "Job Work DocNumber", "Length", "Length", "Length1", "Line Level Remarks", "Loc.", "M1 DATE", "M2 DATE", "M3 DATE", "Material Price PMT", "Mill", "MillCode", "MillName", "Monthly 1", "Monthly 2", "Monthly 3", "Monthly Discount", "Mother Coil", "MOU", "MOU Number", "No of Packets", "No of Pices/Packet", "Old_Material", "Packing Slip Number", "PcPerPkt", "Pcs", "PKTS", "Plant", "Price", "Price after Discount", "Price Discount", "QTRLY DATE", "Quantity", "Quarterly", "Quarterly", "Quaterly Discount", "Rate Master Flag", "Reason", "Rebate-Quarterly", "Rebate -Half yearly", "Rebate As Per Invoice", "Rebate Bi-Monthly 1", "Rebate Bimonthly 1", "Rebate Bimonthly 2", "Rebate Bimonthly 3", "Rebate Monthly 2", "Rebate MOnthly 3", "Rebate Monthly1", "Rebate Quarterlt 1", "Rebate Quarterlt 2", "Rebate quarterlt 3", "Rebate Yearly", "Remarks", "Remarks", "Sch Pcs", "Schedule BaseEntry", "Schedule BaseNum", "SchQty", "Series Name", "Shed No", "Source", "Specification", "SpecNo", "Status", "SubBtch", "Tax Rate", "Thick", "Thickness", "Total (LC)", "TransBrokerCost", "Type", "Unit Price", "UnitWt", "UOM", "UoM Code", "UTS", "Vendor Code", "Vendor Name", "VSPCNDATE1", "VSPCNREC_1", "VSPCNREC_2", "VSPCNREC_3", "VSPCNREC_4", "VSPCNREC_5", "Weigh Indicator Line Number", "Weigh Indicator Number", "Weighment Qty", "Weightment Diff", "WheelsIndiaStatus", "WhsCode", "Whse", "Width", "Width", "Yearly", "YEARLY DATE", "YS", "NCO", "WI Process"];
+const SAP_SO_DEFAULT = [null, null, null, null, null, 0, 0, 0, null, null, null, null, 0, null, null, null, null, 0, null, null, null, null, 0, null, null, null, null, null, null, null, "Coil to Slitted Coil", "No", "N", "No", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, null, null, null, null, null, 0, null, null, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, null, null, 0, null, null, null, null, null, null, null, null, null, null, 0, null, null, null, null, null, null, 0, null, "RINL STRL", null, null, null, null, null, null, null, null, null, 0, null, 0, null, null, null, null, 0, null, null, 0, 0, 0, 0, null, null, null, null, null, null, null, null, null, 0, null, null, null, null, null, null, null, null, null, null, null, "PENDING", null, null, null, null, null, 0, null, 0, null, null, null, null, null, null, null, 0, 0, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null];
+const SAP_SO_COLS = SAP_SO_ALL;
 async function sapSoXlsx(q) {
   const lines = (q.lines || []).filter(l => (l.description || '').trim() || l.item_code);
   if (!lines.length) return toast('No item lines to export');
   const net = l => { const r = num(l.rate), d = num(l.disc); return d ? Math.round(r * (1 - d / 100) * 100) / 100 : r; };
-  const row = l => [l.item_code || '', l.description || '', l.ftext || '', l.form || '', l.qty === '' || l.qty == null ? null : num(l.qty), l.nos === '' || l.nos == null ? null : num(l.nos),
-    l.rate === '' || l.rate == null ? null : num(l.rate), null, null, null, l.rate === '' || l.rate == null ? null : net(l)];
+  // every column of the SO grid: SAP's blank-row values, with our line in Item No. … Unit Price (columns 1–11; Freight / In Stock / Tax Code keep SAP's)
+  const row = l => { const r = SAP_SO_DEFAULT.slice(), has = v => v !== '' && v != null;
+    r[0] = l.item_code || ''; r[1] = l.description || ''; r[2] = l.ftext || ''; r[3] = l.form || '';
+    r[4] = has(l.qty) ? num(l.qty) : null; r[5] = has(l.nos) ? num(l.nos) : 0; r[6] = has(l.rate) ? num(l.rate) : 0; r[10] = has(l.rate) ? net(l) : null;
+    return r; };
   const X = await excel(), wb = new X.Workbook();
   const fmtRow = (r, ws) => { r.getCell(5).numFmt = '0.000'; r.getCell(6).numFmt = '0'; r.getCell(7).numFmt = '0.00'; r.getCell(11).numFmt = '0.00'; };
   const ws = wb.addWorksheet('Paste into SAP');
   lines.forEach((l, i) => { const r = ws.getRow(i + 1); r.values = row(l); fmtRow(r); });
-  [14, 44, 12, 12, 11, 7, 11, 9, 9, 10, 11].forEach((w, i) => ws.getColumn(i + 1).width = w);
+  SAP_SO_COLS.forEach((h, i) => ws.getColumn(i + 1).width = [14, 44, 12, 12, 11, 7, 11, 9, 9, 10, 11][i] || Math.max(9, Math.min(22, String(h).length + 2)));
   const ck = wb.addWorksheet('Check (with headers)', { views: [{ state: 'frozen', ySplit: 2 }] });
-  ck.mergeCells(1, 1, 1, SAP_SO_COLS.length);
+  ck.mergeCells(1, 1, 1, 11);
   ck.getCell(1, 1).value = `${q.ref || 'Quotation'} — ${q.company || ''} — SAP Sales Order lines`; ck.getCell(1, 1).font = { bold: true, size: 13, color: { argb: 'FF0A2B66' } };
   const hr = ck.getRow(2); hr.values = SAP_SO_COLS; hr.height = 24;
   hr.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0A2B66' } }; c.alignment = { vertical: 'middle' }; });
@@ -1320,12 +1326,12 @@ async function sapSoXlsx(q) {
     r.eachCell({ includeEmpty: true }, (c, n) => { if (n > SAP_SO_COLS.length) return; if (i % 2) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F6F8' } };
       c.border = { bottom: { style: 'hair', color: { argb: 'FFD9DEE6' } } }; });
     if (!l.item_code) { const c = r.getCell(1); c.value = 'NOT IN SAP'; c.font = { bold: true, color: { argb: 'FFB42318' } }; } });
-  [14, 44, 12, 12, 11, 7, 11, 9, 9, 10, 11].forEach((w, i) => ck.getColumn(i + 1).width = w);
+  SAP_SO_COLS.forEach((h, i) => ck.getColumn(i + 1).width = [14, 44, 12, 12, 11, 7, 11, 9, 9, 10, 11][i] || Math.max(9, Math.min(22, String(h).length + 2)));
   const buf = await wb.xlsx.writeBuffer();
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
   a.download = `${(q.ref || 'quotation').replace(/[^\w.-]+/g, '-')} SAP SO lines.xlsx`; document.body.appendChild(a); a.click(); a.remove();
   const miss = lines.filter(l => !l.item_code).length;
-  toast(miss ? `Downloaded — ${miss} line${miss === 1 ? ' is' : 's are'} not linked to a SAP item (Item No. empty); pick the SAP item before pasting.` : 'Downloaded — in SAP click Item No. on row 1 and paste (Ctrl+V)', 7000);
+  toast(miss ? `Downloaded — ${miss} line${miss === 1 ? ' is' : 's are'} not linked to a SAP item (Item No. empty); pick the SAP item before pasting.` : `Downloaded — all ${SAP_SO_COLS.length} SO columns. In SAP click Item No. on row 1 and paste (Ctrl+V)`, 7000);
 }
 
 async function viewQuotes() {
@@ -1724,7 +1730,7 @@ function quoteEditor(q0) {
     if (big.length && !confirm(`Please check the quantity:\n${big.map(b => `Line ${b.n}: ${num(b.qty).toLocaleString('en-IN')} MT`).join('\n')}\n\nThat is very large for one quotation — was it entered in Kg? Click OK to save as it is, Cancel to correct it.`)) return;
     const body = { action: 'quote_save', id: q.id || null, enquiry_id: q.enquiry_id || null, lead_id: q.lead_id || null, card_code: q.card_code || null,
       create_enquiry: !!q.create_enquiry, source_doc: q.source_doc || null, mail_party_id: q.mail_party_id || null, mail_id: q.mail_id || null, ...readTop(),
-      lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note })) };
+      lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note, ftext: l.ftext, form: l.form, tpc: l.tpc })) };
     const r = await api('/api/crm', body);
     q.id = r.id; q.ref = r.ref; if (r.enquiry_id) q.enquiry_id = r.enquiry_id; q.create_enquiry = false; q.mail_party_id = null;
     return r;
