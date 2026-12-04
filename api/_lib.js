@@ -546,6 +546,8 @@ export function ensureSchema() {
       how TEXT, note TEXT, decided_by TEXT, decided_at TIMESTAMPTZ, lead_id INT,
       first_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`ALTER TABLE crm_wa_contacts ADD COLUMN IF NOT EXISTS src TEXT`;
+    // GSTIN lookups (GST portal via Apify), cached so the same GSTIN is never paid for twice within 90 days
+    await sql`CREATE TABLE IF NOT EXISTS crm_gst_cache (gstin TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     // One-time (Dec 2026): mails that failed with a stale Graph id (moved folder, 404) get 3 fresh tries now that the CRM finds them by message id
     const [m404] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_retry_404', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (m404) await sql`UPDATE crm_mail SET tries = 0 WHERE status = 'error' AND reason LIKE 'Mailbox read failed (404)%'`;

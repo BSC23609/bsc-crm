@@ -1400,6 +1400,39 @@ async function sapSoXlsx(q) {
   toast(miss ? `Downloaded — ${miss} line${miss === 1 ? ' is' : 's are'} not linked to a SAP item (Item No. empty); pick the SAP item before pasting.` : `Downloaded — ${SAP_SO_COLS.length} SO columns with headers. Copy from A1 to the last row and paste into the SO`, 7000);
 }
 
+// GSTIN box -> company name and address. f: { g, company, address, city, state, pincode } = input selectors.
+// Fills empty fields at once; when the form already has different values, offers "Use GST details" to replace them.
+function gstAuto(f) {
+  const gi = $(f.g); if (!gi) return;
+  let box = gi.parentElement.querySelector('.gstinfo');
+  if (!box) { box = document.createElement('div'); box.className = 'small gstinfo'; box.style.marginTop = '3px'; gi.insertAdjacentElement('afterend', box); }
+  let last = '';
+  const run = async () => {
+    const g = gi.value.toUpperCase().replace(/\s+/g, ''); if (gi.value !== g) gi.value = g;
+    if (g.length !== 15) { box.innerHTML = g ? '<span class="muted">15 characters</span>' : ''; last = ''; return; }
+    if (g === last) return; last = g;
+    box.innerHTML = '<span class="muted">⏳ Looking up GSTIN…</span>';
+    let r; try { r = await api('/api/crm', { action: 'gst_lookup', gstin: g }); } catch (e) { box.innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+    if (gi.value.toUpperCase() !== g) return;
+    if (!r.ok) { box.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
+    const x = r.gst, sp = r.sap;
+    const v = { company: (x && (x.legal_name || x.trade_name)) || sp?.name || '', address: (x && x.address) || sp?.address || '', city: (x && x.city) || sp?.city || '',
+      state: (x && x.state) || sp?.state || r.state || '', pincode: (x && x.pincode) || sp?.pincode || '' };
+    const diff = [];
+    for (const k of ['company', 'address', 'city', 'state', 'pincode']) { const el = f[k] && $(f[k]); if (!el || !v[k]) continue;
+      if (!el.value.trim()) { el.value = v[k]; el.dispatchEvent(new Event('input')); } else if (el.value.trim().toLowerCase() !== String(v[k]).toLowerCase()) diff.push(k); }
+    box.innerHTML = [
+      sp ? `<span class="chip ok">In SAP</span> <a href="#/c/${encodeURIComponent(sp.card_code)}">${esc(sp.name)} (${esc(sp.card_code)})</a>` : '',
+      x ? `<span class="chip ${/active/i.test(x.status || '') ? 'ok' : 'bad'}">GST ${esc(x.status || '?')}</span> <b>${esc(x.legal_name || '')}</b>${x.trade_name && x.trade_name !== x.legal_name ? ` · trade name ${esc(x.trade_name)}` : ''}${x.constitution ? ` · ${esc(x.constitution)}` : ''}` : '',
+      !x && !sp ? `<span class="muted">${esc(r.note || 'No details found')} · state ${esc(r.state)}, PAN ${esc(r.pan)}</span>` : '',
+      diff.length ? `<a href="#" class="gstuse">Use GST details for ${diff.join(', ')}</a>` : ''].filter(Boolean).join('<br>');
+    const use = box.querySelector('.gstuse');
+    if (use) use.onclick = e => { e.preventDefault(); diff.forEach(k => { const el = $(f[k]); el.value = v[k]; el.dispatchEvent(new Event('input')); }); use.remove(); };
+  };
+  gi.addEventListener('input', () => { clearTimeout(gi._gt); gi._gt = setTimeout(run, 400); });
+  gi.addEventListener('change', run);
+}
+
 async function viewQuotes() {
   loading();
   const d = await api('/api/crm', { action: 'quote_list' });
@@ -1849,6 +1882,7 @@ function quoteEditor(q0) {
   ['#qGp', '#qG', '#qSt'].forEach(s => $(s).oninput = recalc);
   const bindCh = () => $$('#qCh input, #qCh select').forEach(x => { x.oninput = recalc; x.onchange = recalc; }); bindCh();
   if ($('#qChAdd')) $('#qChAdd').onclick = () => { $('#qCh').insertAdjacentHTML('beforeend', chRow({ label: '', basis: 'mt', rate: '' }, $$('#qCh tr').length)); bindCh(); };
+  if (ed) gstAuto({ g: '#qG', company: '#qC', address: '#qA', city: '#qCi', state: '#qSt', pincode: '#qPi' });
   $('#qShS').onchange = () => { $('#qShB').style.display = $('#qShS').checked ? 'none' : ''; };
   if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'Tonnage' }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
   $$('[data-rev]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.rev); });
@@ -2041,6 +2075,7 @@ async function enquiryModal(id, d, pre = {}) {
     try { const r = await api('/api/crm', { action: 'sap_check', id, company: $('#eC').value, gstin: $('#eG').value, phone: $('#eM').value, email: $('#eE').value, city: $('#eCi').value, pincode: $('#ePi').value });
       if ($('#eSap') && $('#eSap').dataset.k === mk) $('#eSap').innerHTML = sapBox(r); } catch { /* ignore */ } }, 500); };
   ['#eC', '#eG', '#eM', '#eE', '#eCi', '#ePi'].forEach(s => $(s).addEventListener('change', check));
+  if (canEdit()) gstAuto({ g: '#eG', company: '#eC', address: '#eA', city: '#eCi', state: '#eSt', pincode: '#ePi' });
   if (!id && (pre.company || pre.phone)) check();
   if ($('#eOcrIn')) { $('#eOcrIn').onclick = () => $('#eOcrInF').click(); $('#eOcrInF').onchange = () => { const f = $('#eOcrInF').files[0]; if (f) enquiryFromFile(f, d); }; }
   if ($('#eLog')) $('#eLog').onclick = () => activityModal({ enquiry_id: id, card_code: e.card_code, type: 'call', owner_email: e.owner_email }, () => enquiryModal(id, d));
@@ -2182,6 +2217,7 @@ async function leadModal(l, d) {
     try { const r = await api('/api/crm', { action: 'sap_check', lead_id: l.id, company: $('#lc').value, gstin: $('#lg').value, phone: $('#lph').value, email: $('#le').value, city: $('#lci').value, pincode: $('#lpi').value });
       if ($('#lSap') && $('#lSap').dataset.k === lmk) $('#lSap').innerHTML = sapBox({ ...r, open_enquiries: r.open_enquiries, leads: [] }); } catch { /* ignore */ } }, 500); };
   if (!ro) ['#lc', '#lg', '#lph', '#le', '#lci', '#lpi'].forEach(x => $(x).addEventListener('change', lcheck));
+  if (!ro) gstAuto({ g: '#lg', company: '#lc', address: '#lad', city: '#lci', state: '#lstt', pincode: '#lpi' });
   if ($('#lDel')) $('#lDel').onclick = async () => { if (confirm('Delete this lead and its activity?')) { await api('/api/crm', { action: 'lead_delete', id: l.id }); closeModal(); viewLeads(); } };
   if ($('#lGo')) $('#lGo').onclick = async () => {
     try {

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
+import { gstLookup } from './_gst.js';
 import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail, freshGraphId } from './_mail.js';
 import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
@@ -309,6 +310,7 @@ export default route(async (req, res) => {
     delete q.token_hidden;
     return send(res, 200, { quote: { ...q, link: `${appUrl()}/q/${q.token}` }, revisions: revs, rejectReasons: (await loadConfig()).rejectReasons });
   }
+  if (b.action === 'gst_lookup') return send(res, 200, await gstLookup(sql, b.gstin, { online: b.online !== false }));
   if (b.action === 'quote_sap_items') {   // SAP item-master fields the SO copies onto each line (MOU, grade, thickness, width, length)
     const codes = (Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 60)).filter(Boolean).slice(0, 200);
     const rows = codes.length ? await sql`SELECT item_code, data->>'U_MOU' AS mou, data->>'U_Grade' AS grade, data->>'U_Thick' AS thick, data->>'U_Width' AS width,
