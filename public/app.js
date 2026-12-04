@@ -41,11 +41,33 @@ async function api(path, body) {
 let toastT;
 function toast(m, ms = 3200) { const t = $('#toast'); t.textContent = m; t.classList.remove('hidden'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add('hidden'), ms); }
 function modal(html, cls = '') {
+  S.mctx = null; S.mBase = null; setTimeout(() => { if ($('#modalRoot .modal')) S.mBase = JSON.stringify(snapModal()); }, 400);   // what the window held when it opened
   $('#modalRoot').innerHTML = `<div class="modal-bg" id="mbg"><div class="modal ${cls}">${html}</div></div>`;
   $('#mbg').addEventListener('mousedown', e => { if (e.target.id === 'mbg') closeModal(); });
   return $('#modalRoot .modal');
 }
-const closeModal = () => { $('#modalRoot').innerHTML = ''; };
+const closeModal = () => { $('#modalRoot').innerHTML = ''; S.mctx = null; };
+// every box in the open window, as [selector, nth, value, isCheck] — to keep unsaved work across an app update
+function snapModal() {
+  const root = $('#modalRoot .modal'); if (!root) return null;
+  const out = [], n = {};
+  root.querySelectorAll('input, select, textarea').forEach(el => {
+    if (el.type === 'file' || el.type === 'hidden' || el.type === 'password') return;
+    const k = el.id ? '#' + el.id : el.dataset.f ? `[data-f="${el.dataset.f}"]` : el.dataset.c ? `[data-c="${el.dataset.c}"]` : el.classList[0] ? '.' + el.classList[0] : el.tagName.toLowerCase();
+    n[k] = (n[k] || 0) + 1; const chk = el.type === 'checkbox' || el.type === 'radio';
+    out.push([k, n[k] - 1, chk ? el.checked : el.value, chk]);
+  });
+  return out;
+}
+function fillModal(snap) {
+  const root = $('#modalRoot .modal'); if (!root || !snap) return;
+  for (const [k, i, v, chk] of snap) {
+    const el = root.querySelectorAll(k)[i]; if (!el) continue;
+    if (chk) el.checked = v; else el.value = v;
+    el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+}
+const modalDirty = () => { const s = snapModal(); return !!s && S.mBase !== null && JSON.stringify(s) !== S.mBase; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 const loading = () => { if (!S.quiet) $('#main').innerHTML = '<div class="empty">Loading…</div>'; };
 const opts = (list, cur, blank = '') => (blank !== null ? `<option value="">${esc(blank)}</option>` : '') + list.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(v) === String(cur ?? '') ? 'selected' : ''}>${esc(l)}</option>`; }).join('');
@@ -263,6 +285,7 @@ async function start() {
   S.meta = await api('/api/crm', { action: 'meta' });
   route();
   refreshBadges();
+  restoreDraft();
 }
 function changePwModal() {
   modal(`<h2>Change password</h2><div class="f"><label>Current password</label><input id="mOld" type="password"></div>
@@ -320,19 +343,52 @@ window.addEventListener('hashchange', route);
 const APP_V = ((document.querySelector('script[src*="app.js?v="]') || {}).src || '').match(/v=([^&]+)/)?.[1] || '';
 const AUTO_VIEWS = ['', 'leads', 'enq', 'quotes', 'mail', 'followups', 'leadteam', 'kyc', 'feedback'];
 const busy = () => !!$('#modalRoot').children.length || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
-let newVersion = false;
+let newVersion = false, lastAct = Date.now();
+['keydown', 'mousedown', 'input', 'touchstart'].forEach(ev => document.addEventListener(ev, () => { lastAct = Date.now(); }, true));
+// A new version is out: reload by itself. Unsaved work in an open quotation / enquiry / lead window is kept as a draft
+// (in this browser) and the window opens again after the reload with everything typed. Waits until nobody has typed for 15 s.
+const DRAFT_KEY = 'crmDraft';
+function applyUpdate() {
+  if (Date.now() - lastAct < 15000) return false;
+  if ($('#modalRoot .modal')) {
+    const c = S.mctx;
+    if (c) {
+      const d = { at: Date.now(), hash: location.hash, k: c.k, id: c.id ?? null, pre: c.pre || null, l: c.l || null, snap: snapModal() };
+      if (c.k === 'quote') { try { d.q = c.get(); } catch { return false; } }
+      try { localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch { return false; }
+    } else if (modalDirty()) return false;   // some other window with typing in it: leave it, the bar asks to refresh
+  }
+  location.reload(); return true;
+}
+async function restoreDraft() {
+  let d; try { d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); localStorage.removeItem(DRAFT_KEY); } catch { return; }
+  if (!d || Date.now() - d.at > 6 * 3600e3) return;
+  try {
+    if (d.k === 'quote' && d.q) quoteEditor(d.q);
+    else if (d.k === 'enq') {
+      await enquiryModal(d.id, await api('/api/crm', { action: 'enq_list' }), d.pre || {});
+      const need = (d.snap || []).filter(x => x[0] === '.iP').length, add = $('#eAdd');
+      for (let n = $$('#eItems .iP').length; add && n < need; n++) add.click();
+      fillModal(d.snap);
+    } else if (d.k === 'lead' && d.l) { const ld = await api('/api/crm', { action: 'leads' }); await leadModal(ld.rows.find(x => x.id === d.l.id) || d.l, ld); fillModal(d.snap); }
+    else return;
+    toast('The CRM was updated — your unsaved changes are back on screen. Save when ready.', 7000);
+  } catch { /* the record may be gone: nothing to bring back */ }
+}
 setInterval(async () => {
-  if (document.hidden || !S.me || !APP_V || newVersion) return;
+  if (newVersion) { applyUpdate(); return; }
+  if (document.hidden || !S.me || !APP_V || (_vChk++ % 6)) return;
   try {
     const t = await (await fetch('/?v=' + Date.now(), { cache: 'no-store' })).text();
     const v = t.match(/app\.js\?v=([^"&]+)/)?.[1];
     if (v && v !== APP_V) {
       newVersion = true;
-      if (!busy()) return location.reload();
-      document.body.insertAdjacentHTML('afterbegin', `<div id="updBar" style="position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9999;background:#0A2B66;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.2)">The CRM was updated — <a href="#" onclick="location.reload();return false" style="color:#fff;font-weight:700;text-decoration:underline">refresh now</a> (save your work first)</div>`);
+      if (applyUpdate()) return;
+      document.body.insertAdjacentHTML('afterbegin', `<div id="updBar" style="position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9999;background:#0A2B66;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.2)">The CRM was updated — it will refresh by itself when you pause (open quotation / enquiry / lead windows are kept). <a href="#" onclick="location.reload();return false" style="color:#fff;font-weight:700;text-decoration:underline">Refresh now</a></div>`);
     }
   } catch { /* offline: try again later */ }
-}, 60000);
+}, 10000);
+let _vChk = 0;   // the version itself is fetched once a minute; the 10 s tick only retries a pending update
 setInterval(async () => {
   if (document.hidden || !S.me || busy()) return;
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?'); const p0 = path.split('/')[0];
@@ -1700,6 +1756,7 @@ function quoteEditor(q0) {
   const readLines = () => $$('#qL tr').forEach(tr => { const l = q.lines[+tr.dataset.li]; tr.querySelectorAll('[data-f]').forEach(x => {
     const f = x.dataset.f, v = x.value.trim();
     l[f] = !NUMF.includes(f) || v === '' ? x.value : String(Number(f === 'qty' ? qtyText(v) : v.replace(/[,\s]/g, '')) || 0); }); });
+  S.mctx = { k: 'quote', get: () => { readLines(); Object.assign(q, readTop()); return q; } };
   const recalc = () => {
     readLines(); Object.assign(q, readTop());
     const t = quoteTotals(q);
@@ -1946,7 +2003,8 @@ async function enquiryModal(id, d, pre = {}) {
   if ($('#eLink')) $('#eLink').onclick = () => { linkCode = $('#eLink').dataset.code; toast('Will link ' + linkCode + ' when you save'); stageUi(); };
   if ($('#eLink2')) $('#eLink2').onclick = () => { linkCode = $('#eCode').value.trim(); if (linkCode) { toast('Will link ' + linkCode + ' when you save'); stageUi(); } };
   const bindRows = () => $$('.iX').forEach(b => b.onclick = () => { if ($$('.irow').length > 1) b.closest('tr').remove(); });
-  $('#eAdd').onclick = () => { $('#eItems').insertAdjacentHTML('beforeend', itemRow({})); bindRows(); }; bindRows();
+  S.mctx = { k: 'enq', id: id || null, pre: pre._ocr ? {} : pre };   // reopened after an app update with the typed values
+  if ($('#eAdd')) $('#eAdd').onclick = () => { $('#eItems').insertAdjacentHTML('beforeend', itemRow({})); bindRows(); }; bindRows();
   let tmr = null; const mk = $('#eSap').dataset.k;   // results only land in the form that asked for them
   const check = () => { clearTimeout(tmr); tmr = setTimeout(async () => {
     if (!$('#eC') || $('#eSap')?.dataset.k !== mk) return;
@@ -2085,6 +2143,7 @@ async function leadModal(l, d) {
   bindTimeline($('#modalRoot'), viewLeads, acts);
   if (l.id) leadFiles(l.id);
   if ($('#lAct')) $('#lAct').onclick = () => activityModal({ lead_id: l.id, type: 'call' }, () => { viewLeads(); });
+  S.mctx = { k: 'lead', l };
   if ($('#lKyc')) $('#lKyc').onclick = () => inviteKyc({ company: l.company, phone: l.phone, email: l.email, contact_person: l.contact, lead_id: l.id });
   if ($('#lEnq')) $('#lEnq').onclick = async () => { const ed = await api('/api/crm', { action: 'enq_list' });
     enquiryModal(null, ed, { company: l.company, contact: l.contact, designation: l.designation, phone: l.phone, email: l.email, gstin: l.gstin, address: l.address, city: l.city, state: l.state, pincode: l.pincode,
