@@ -1864,7 +1864,7 @@ async function enquiryModal(id, d, pre = {}) {
       <span class="small muted" style="font-weight:400">drawings, BOM, PO, photos — PDF, images, Excel, Word (up to 15 MB each)</span></label><div id="eFiles" class="small muted">${id ? 'Loading…' : ''}</div></div>
     <h3>Owner &amp; status</h3>
     <div class="fg"><div class="f"><label>Source *</label><select id="eO">${opts(sourceOpts(staffOpts, e.owner_email), e.owner_email || S.me.key, null)}</select></div>
-      <div class="f"><label>Transfer to</label><select id="eT2">${transferOpts(staffOpts.filter(x => x[0] !== e.owner_email))}</select></div>
+      <div class="f"><label>Owner</label><select id="eT2">${transferOpts(staffOpts.filter(x => x[0] !== e.owner_email))}</select></div>
       <div class="f"><label>Transfer note</label><input id="eTn" placeholder="why / what to do"></div>
       <div class="f"><label>Stage</label>${e.status === 'bp_created' ? `<div style="padding:9px 0"><span class="chip ok">BP created</span> <a href="#/c/${encodeURIComponent(e.card_code)}" target="_blank">${esc(e.card_code)}</a></div><input type="hidden" id="eS" value="order_received">`
         : `<select id="eS">${opts(d.pick.map(x => [x, ENQ_L[x]]), e.status, null)}</select>`}</div></div>
@@ -2271,7 +2271,7 @@ function transferOpts(list) {
   const used = new Set(), first = n => norm(n).split(/[\s.]+/)[0];
   const groups = TRANSFER_GROUPS.map(([g, names]) => [g, list.filter(([k, l]) => names.includes(first(l)) && !used.has(k) && used.add(k))]).filter(x => x[1].length);
   const o = r => `<option value="${esc(r[0])}">${esc(r[1])}</option>`;
-  return `<option value="">— keep with owner —</option>` + groups.map(([g, r]) => `<optgroup label="${esc(g)}">${r.map(o).join('')}</optgroup>`).join('')
+  return `<option value="">— keep with source —</option>` + groups.map(([g, r]) => `<optgroup label="${esc(g)}">${r.map(o).join('')}</optgroup>`).join('')
     + `<optgroup label="Other staff">${list.filter(r => !used.has(r[0])).map(o).join('')}</optgroup>`;
 }
 function inviteKyc(pre) {
