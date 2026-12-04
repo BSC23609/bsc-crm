@@ -21,7 +21,7 @@ const dmy = s => {
 };
 // word wrap by an average glyph width (DejaVu Sans Condensed ≈ 0.52 em, bold ≈ 0.56 em)
 const wrap = (t, size, width, bold) => {
-  const max = Math.max(8, Math.floor(width / (size * (bold ? 0.53 : 0.48))));
+  const max = Math.max(8, Math.floor(width / (size * (bold ? 0.6 : 0.56))));
   const out = []; let line = '';
   for (const w of String(t || '').split(/\s+/).filter(Boolean)) {
     if ((line + ' ' + w).trim().length > max && line) { out.push(line); line = w; } else line = (line + ' ' + w).trim();

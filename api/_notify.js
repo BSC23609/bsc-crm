@@ -12,6 +12,7 @@ import { loadConfig } from './_lib.js';
 export const TEMPLATES = {
   ar: ['WATI_AR_TEMPLATE', 'bsc_payment_reminder', 'Payment reminder (Receivables) — text only, used until the PDF one is approved', '{{company}} {{amount}} {{bills}}'],
   arimg: ['WATI_AR_IMG_TEMPLATE', 'bsc_overdue_statement_image1', 'Payment reminder with statement picture (Image header) — sent first', 'header {{statement}} (image) · body {{company}} {{amount}} {{bills}} · sample image: /s/sample.png'],
+  arduimg: ['WATI_AR_DUE_IMG_TEMPLATE', 'bsc_payment_due_image', 'Payment reminder when nothing is overdue yet — with statement picture (Image header), sent first', 'header {{statement}} (image) · body {{company}} {{amount}} {{bills}} {{due}} · sample image: /s/sample.png'],
   ardue: ['WATI_AR_DUE_TEMPLATE', 'bsc_payment_due', 'Payment reminder when nothing is overdue yet (bills due today / later) — text only', '{{company}} {{amount}} {{bills}} {{due}} {{link}}'],
   arpdf: ['WATI_AR_PDF_TEMPLATE', 'bsc_payment_statement', 'Payment reminder with PDF statement (Document header)', 'header {{statement}} · body {{company}} {{amount}} {{bills}}'],
   feedback: ['WATI_FEEDBACK_TEMPLATE', 'bsc_feedback_request', 'Feedback request', '{{company}} {{invoice}} {{link}}'],
@@ -372,8 +373,18 @@ export function reminderText(g) {
 // then the PDF template (document header), then the text-only reminder — whichever WATI has approved.
 export async function sendReminderWhatsApp(phone, g, pdfUrl) {
   const body = { company: g.company, amount: inr(g.amount), bills: g.bills.length };
-  // nothing overdue yet: the overdue templates' wording would be wrong, so use the "due" template (text, with the statement link)
-  if (g.mode === 'due') return watiTemplate(phone, await tplName('ardue'), { ...body, due: dmy(g.bills[0]?.due_date), link: pdfUrl || appUrl() }, 'crm_ar');
+  // nothing overdue yet: the overdue templates' wording would be wrong, so use the "due" templates —
+  // the statement PICTURE one first (same picture as the overdue reminder, titled "Statement of outstanding bills"), else the text one with the link
+  if (g.mode === 'due') {
+    const due = dmy(g.bills[0]?.due_date), nI = await tplName('arduimg');
+    if (pdfUrl) {
+      const i = await watiTemplate(phone, nI, { statement: pdfUrl.replace(/\.pdf$/i, '.png'), ...body, due }, 'crm_ar');
+      if (i.ok || /flagged the number as invalid|No valid mobile|not set up/.test(i.message || '')) return { ...i, pdf: i.ok, img: i.ok };
+      const t = await watiTemplate(phone, await tplName('ardue'), { ...body, due, link: pdfUrl }, 'crm_ar');
+      return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} as text with the statement link — WATI refused picture template "${nI}": ${String(i.message || '').replace(/^WhatsApp failed: /, '').slice(0, 110)}` : t.message };
+    }
+    return watiTemplate(phone, await tplName('ardue'), { ...body, due, link: appUrl() }, 'crm_ar');
+  }
   if (pdfUrl) {
     const hard = m => /flagged the number as invalid|No valid mobile|not set up/.test(m || '');
     const nI = await tplName('arimg'), nP = await tplName('arpdf'), why = x => String(x.message || '').replace(/^WhatsApp failed: /, '').slice(0, 110);
