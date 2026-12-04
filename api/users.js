@@ -16,7 +16,7 @@ export default route(async (req, res) => {
   const sql = getSql();
 
   if (b.action === 'list') {
-    const users = await sql`SELECT id, email, name, role, slp_code, active, created_at, emp_code, mobile, designation, dept, must_change FROM crm_users ORDER BY active DESC, name, email`;
+    const users = await sql`SELECT id, email, name, role, slp_code, active, created_at, emp_code, mobile, designation, landline, dept, must_change FROM crm_users ORDER BY active DESC, name, email`;
     const slps = await sql`SELECT slp_code, MAX(slp_name) AS slp_name, COUNT(*)::int AS customers FROM crm_customers
                            WHERE slp_code IS NOT NULL GROUP BY slp_code ORDER BY MAX(slp_name)`;
     return send(res, 200, { users, slps });
@@ -69,6 +69,8 @@ export default route(async (req, res) => {
     await sql`UPDATE crm_users SET name = ${clean(b.name, 80)}, role = ${ROLES.includes(b.role) ? b.role : 'sales'},
               slp_code = ${b.slp_code ? Number(b.slp_code) : null}, active = ${b.active !== false} WHERE id = ${id}`;
     if (mobile !== undefined) await sql`UPDATE crm_users SET mobile = ${mobile} WHERE id = ${id}`;
+    if (b.designation !== undefined) await sql`UPDATE crm_users SET designation = ${clean(b.designation, 80) || null} WHERE id = ${id}`;
+    if (b.landline !== undefined) await sql`UPDATE crm_users SET landline = ${clean(b.landline, 30) || null} WHERE id = ${id}`;
     await audit(me.email, 'user_update', { id, role: b.role, active: b.active !== false });
     return send(res, 200, { ok: true });
   }

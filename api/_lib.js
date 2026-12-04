@@ -214,6 +214,7 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_users ADD COLUMN IF NOT EXISTS emp_code TEXT`;
     await sql`ALTER TABLE crm_users ADD COLUMN IF NOT EXISTS mobile TEXT`;
     await sql`ALTER TABLE crm_users ADD COLUMN IF NOT EXISTS designation TEXT`;
+    await sql`ALTER TABLE crm_users ADD COLUMN IF NOT EXISTS landline TEXT`;   // desk number for the quotation mail signature
     await sql`ALTER TABLE crm_users ADD COLUMN IF NOT EXISTS dept TEXT`;
     await sql`ALTER TABLE crm_users ADD COLUMN IF NOT EXISTS must_change BOOLEAN NOT NULL DEFAULT false`;
     await sql`ALTER TABLE crm_users ADD COLUMN IF NOT EXISTS reset_hash TEXT`;
@@ -507,6 +508,14 @@ export function ensureSchema() {
     // SAP-style print: other charges (cutting / loading / transport…), shipping address, PO / LC no, per-quote commercial terms
     await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS charges JSONB NOT NULL DEFAULT '[]'`;
     await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS extra JSONB NOT NULL DEFAULT '{}'`;
+    // the customer mail a quotation answers: it is sent as a reply in that mail thread
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS mail_id TEXT`;
+    // Varsha's signature details (Dec 2026), set once; an admin can change them afterwards in Admin → Users
+    const [vf] = await sql`SELECT 1 FROM crm_config WHERE id = 1 AND data ? 'sigVarsha'`;
+    if (!vf) {
+      await sql`UPDATE crm_users SET mobile = '9500680900', designation = 'Senior Sales Executive', landline = '044 6791 7809' WHERE active AND name ILIKE 'varsha%'`;
+      await sql`UPDATE crm_config SET data = jsonb_set(data, '{sigVarsha}', 'true'::jsonb) WHERE id = 1`;
+    }
     // SAP item master (OITM), pushed on the daily full run — used for quotation lines
     await sql`CREATE TABLE IF NOT EXISTS crm_items (
       item_code TEXT PRIMARY KEY, name TEXT NOT NULL, frgn_name TEXT, group_name TEXT, uom TEXT, hsn TEXT,

@@ -246,6 +246,12 @@ async function graphReply(graphId, m) {
   r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(draft.id)}`, { method: 'PATCH', headers: H, signal: AbortSignal.timeout(30000),
     body: JSON.stringify({ toRecipients: gList(m.to), ccRecipients: gList(m.cc), ...(m.subject ? { subject: m.subject } : {}), body: { contentType: 'HTML', content: m.html + '<br>' + quoted } }) });
   if (!r.ok) throw await gFail(r, 'reply');
+  for (const a of m.attachments || []) {
+    r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(draft.id)}/attachments`, { method: 'POST', headers: H, signal: AbortSignal.timeout(30000),
+      body: JSON.stringify({ '@odata.type': '#microsoft.graph.fileAttachment', name: a.filename, contentType: a.contentType || 'application/octet-stream',
+        contentBytes: Buffer.from(a.content).toString('base64'), ...(a.cid ? { contentId: a.cid, isInline: true } : {}) }) });
+    if (!r.ok) throw await gFail(r, 'attachment');
+  }
   r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(draft.id)}/send`, { method: 'POST', headers: H, signal: AbortSignal.timeout(30000) });
   if (!(r.status === 202 || r.ok)) throw await gFail(r, 'send');
 }
@@ -282,18 +288,28 @@ export async function sendPlainEmail({ to, cc, subject, text, replyTo, thread })
   if (!list.length) return { ok: false, message: 'No valid email address' };
   const ccl = String(cc || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#1E1D1D">${esc(text).replace(/\n/g, '<br>')}</div>`;
+  return sendThreaded({ list, ccl, subject, text, html, replyTo, thread });
+}
+// Send as a reply in the customer's own mail thread when we know their mail (Outlook reply via Microsoft 365,
+// else SMTP with In-Reply-To / References); a normal new mail otherwise.
+async function sendThreaded({ list, ccl = [], subject, text, html, replyTo, thread, attachments = [] }) {
   try {
     const from = env('SMTP_FROM', 'info@bharatsteels.in');
     let gErr = null;
     if (thread?.graph_id && graphReady()) {
-      try { await graphReply(thread.graph_id, { to: list, cc: ccl, subject, html }); return { ok: true, threaded: true, message: 'Replied in the same mail thread to ' + list.join(', ') }; }
+      try { await graphReply(thread.graph_id, { to: list, cc: ccl, subject, html, attachments }); return { ok: true, threaded: true, message: 'Replied in the same mail thread to ' + list.join(', ') }; }
       catch (e) { gErr = e; }
     }
     // SMTP (or Graph sendMail) with In-Reply-To / References, so the customer's mail app still files it in the same thread
     const hdr = thread?.id ? { inReplyTo: thread.id, references: thread.id } : {};
-    await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: replyTo || from, to: list, ...(ccl.length ? { cc: ccl } : {}), subject, text, html, ...hdr });
+    await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: replyTo || from, to: list, ...(ccl.length ? { cc: ccl } : {}), subject, text, html, ...hdr,
+      ...(attachments.length ? { attachments } : {}) });
     return { ok: true, threaded: !!thread?.id, message: (thread?.id ? 'Sent as a reply to the customer\'s mail, to ' : 'Email sent to ') + list.join(', ') + (gErr ? ` (Outlook thread reply failed: ${String(gErr.message).slice(0, 120)})` : '') };
-  } catch (e) { _tx = null; return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 300) }; }
+  } catch (e) {
+    _tx = null;
+    const hint = /535|auth/i.test(e.message) && !/Mail\.Send/.test(e.message) ? ' (check SMTP_USER / SMTP_PASS)' : '';
+    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 300) + hint };
+  }
 }
 // g: { company, amount, overdue, bills:[{bill_no,bill_date,due_date,days,amount}] }
 export function reminderText(g) {
@@ -430,10 +446,14 @@ export async function sendQuoteWhatsApp(phone, f) {
   return watiTemplate(phone, await tplName('quote'),
     { name: f.name || 'Sir / Madam', ref: f.ref, total: inr(f.total), valid: dmy(f.valid), link: f.link }, 'crm_quote');
 }
-export async function sendQuoteEmail({ to, q, pdf, link, ownerName, logoUrl }) {
+// sig: { name, designation, mobile, landline } of the person handling the quotation; thread: the customer's mail it answers
+const fmtMob = m => { const d = String(m || '').replace(/\D/g, '').slice(-10); return d.length === 10 ? `${d.slice(0, 5)} ${d.slice(5)}` : String(m || ''); };
+export async function sendQuoteEmail({ to, q, pdf, link, ownerName, sig = {}, thread, logoUrl }) {
   if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 3);
   if (!list.length) return { ok: false, message: 'No valid email address' };
+  const name = sig.name || ownerName || 'Sales team';
+  const phones = [sig.mobile && fmtMob(sig.mobile), sig.landline].filter(Boolean);
   const lines = (q.lines || []).slice(0, 12).map(l => `<tr><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(l.description)}</td>
     <td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;text-align:right">${esc(String(l.qty))} ${esc(l.uom || '')}</td>
     <td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;text-align:right">${inr(l.rate)}</td></tr>`).join('');
@@ -450,20 +470,13 @@ export async function sendQuoteEmail({ to, q, pdf, link, ownerName, logoUrl }) {
     <tr style="background:#0A2B66;color:#ffffff"><th align="left" style="padding:7px 8px">Item</th><th align="right" style="padding:7px 8px">Qty</th><th align="right" style="padding:7px 8px">Rate</th></tr>
     ${lines}</table></td></tr>
   <tr><td style="padding:16px 28px 24px;font-size:14px;line-height:1.55">The full quotation with GST, terms and conditions is attached as a PDF${link ? `, and can also be viewed <a href="${esc(link)}" style="color:#01578C">here</a>` : ''}.<br><br>
-    To confirm the order or for any clarification, reply to this email, call 044 6791 7800 or WhatsApp <a href="https://wa.me/919500680093" style="color:#01578C">+91 95006 80093</a>.<br><br>
-    Regards,<br><b>${esc(ownerName || 'Sales team')}</b><br>Bharat Steel (Chennai) Pvt. Ltd.</td></tr>
-  <tr><td style="background:#F4F6F8;padding:14px 28px;font-size:11.5px;color:#5b6475;line-height:1.5">No.147, Survey No. 133, Thirunilai Village, Ponneri Taluk, Chennai - 600103 · 044 6791 7800 · info@bharatsteels.in · www.bharatsteels.in</td></tr>
+    To confirm the order or for any clarification, reply to this email${phones.length ? ' or call ' + phones.map(esc).join(' / ') : ''}.<br><br>
+    Regards,<br><b>${esc(name)}</b>${sig.designation ? `<br>${esc(sig.designation)}` : ''}<br>Bharat Steel (Chennai) Pvt. Ltd.
+    ${sig.mobile ? `<br>Mobile: ${esc(fmtMob(sig.mobile))}` : ''}${sig.landline ? `<br>Landline: ${esc(sig.landline)}` : ''}</td></tr>
+  <tr><td style="background:#F4F6F8;padding:14px 28px;font-size:11.5px;color:#5b6475;line-height:1.5">No.147, Survey No. 133, Thirunilai Village, Ponneri Taluk, Chennai - 600103 · info@bharatsteels.in · www.bharatsteels.in</td></tr>
 </table></td></tr></table></body></html>`;
-  const text = `Dear ${q.contact || 'Sir / Madam'},\n\nPlease find attached our quotation ${q.ref} for ${q.company}, total ${inr(q.total)} incl. GST, valid till ${dmy(q.valid_until)}.${link ? '\nView: ' + link : ''}\n\nRegards,\n${ownerName || 'Sales team'}\nBharat Steel (Chennai) Pvt. Ltd.`;
-  try {
-    const from = env('SMTP_FROM', 'info@bharatsteels.in');
-    await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: from, to: list,
-      subject: `Quotation ${q.ref} – Bharat Steel (Chennai) Pvt. Ltd.`, text, html,
-      attachments: pdf ? [{ filename: `${q.ref} - ${String(q.company).replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf`, content: pdf, contentType: 'application/pdf' }] : [] });
-    return { ok: true, message: 'Email sent to ' + list.join(', ') };
-  } catch (e) {
-    _tx = null;
-    const hint = /535|auth/i.test(e.message) && !/Mail\.Send/.test(e.message) ? ' (check SMTP_USER / SMTP_PASS)' : '';
-    return { ok: false, message: 'Email failed: ' + String(e.message).slice(0, 300) + hint };
-  }
+  const text = `Dear ${q.contact || 'Sir / Madam'},\n\nPlease find attached our quotation ${q.ref} for ${q.company}, total ${inr(q.total)} incl. GST, valid till ${dmy(q.valid_until)}.${link ? '\nView: ' + link : ''}\n\nTo confirm the order or for any clarification, reply to this email${phones.length ? ' or call ' + phones.join(' / ') : ''}.\n\nRegards,\n${name}${sig.designation ? '\n' + sig.designation : ''}\nBharat Steel (Chennai) Pvt. Ltd.${sig.mobile ? '\nMobile: ' + fmtMob(sig.mobile) : ''}${sig.landline ? '\nLandline: ' + sig.landline : ''}`;
+  const subject = thread?.subject ? (/^re:/i.test(thread.subject) ? thread.subject : 'Re: ' + thread.subject) : `Quotation ${q.ref} – Bharat Steel (Chennai) Pvt. Ltd.`;
+  return sendThreaded({ list, subject, text, html, thread,
+    attachments: pdf ? [{ filename: `${q.ref} - ${String(q.company).replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf`, content: pdf, contentType: 'application/pdf' }] : [] });
 }

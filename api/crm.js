@@ -551,14 +551,19 @@ export default route(async (req, res) => {
     const [p] = await sql`SELECT * FROM crm_mail_party WHERE id = ${Number(b.id)}`;
     if (!p) throw fail(404, 'Not found');
     const cfg = await loadConfig();
-    if (p.quote_id && !b.again) { const [q] = await sql`SELECT id, ref, status FROM crm_quotes WHERE id = ${p.quote_id}`; if (q) return send(res, 200, { existing: q }); }
-    let d;
-    if (p.enquiry_id) d = await draftFromEnquiry(sql, cfg, p.enquiry_id);
-    if (!d) {
+    // only the customer's latest mail counts: its items, and the quotation is sent back as a reply to it (older mails are ignored)
+    const [cur] = await sql`SELECT id, extracted FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
+    if (p.quote_id && !b.again) {
+      const [q] = await sql`SELECT id, ref, status, mail_id FROM crm_quotes WHERE id = ${p.quote_id}`;
+      if (q && (!cur || !q.mail_id || q.mail_id === cur.id)) return send(res, 200, { existing: q });   // a newer mail since → new quotation
+    }
+    const products = cur ? (cur.extracted?.products || []).map(x => ({ item: clean(x.item, 80), grade: clean(x.grade, 40), size: clean(x.size, 80), qty: clean(x.qty, 20), unit: clean(x.unit, 12) })).filter(x => x.item) : (p.products || []);
+    let d = p.enquiry_id ? await draftFromEnquiry(sql, cfg, p.enquiry_id) : null;   // customer details from the enquiry; its items may hold older mails too
+    {
       let sapC = null;
       if (p.card_code) [sapC] = await sql`SELECT card_code, name, gstin, city, state, phone, email FROM crm_customers WHERE card_code = ${p.card_code}`;
       const lines = [];
-      for (const it of (p.products || []).slice(0, 40)) {
+      for (const it of products.slice(0, 40)) {
         const text = [it.item, it.grade, it.size].filter(Boolean).join(' ');
         if (!text) continue;
         const m = await matchItems(text, 3);
@@ -572,12 +577,14 @@ export default route(async (req, res) => {
           nos: pcs, qty: pcs != null ? 0 : qty, rate: best ? priceOf(best) || 0 : 0, disc: 0, src: [text, it.qty && `${it.qty} ${it.unit || ''}`].filter(Boolean).join(' · '), matches: m });
       }
       const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
-      d = { company: sapC?.name || p.company || p.contact || '', contact: p.contact || '', phone: phoneDigits(p.mobile || p.phone) || sapC?.phone || '', email: p.email || sapC?.email || '',
+      if (d) d.lines = lines.length ? lines : [{ uom: 'MT', qty: 0, rate: 0 }];
+      else d = { company: sapC?.name || p.company || p.contact || '', contact: p.contact || '', phone: phoneDigits(p.mobile || p.phone) || sapC?.phone || '', email: p.email || sapC?.email || '',
         gstin: String(p.gstin || sapC?.gstin || '').toUpperCase(), address: p.address || '', city: p.city || sapC?.city || '', state: p.state || sapC?.state || '', pincode: p.pincode || '',
         card_code: sapC?.card_code || null, quote_date: today, lines, freight: 0, gst_pct: cfg.quote.gstPct, terms: '', delivery: cfg.quote.delivery || '', payment: cfg.quote.payment || '',
         notes: '', owner_email: me.email, source_doc: { name: 'Mail to info@bharatsteels.in', doc_type: 'email' }, create_enquiry: true };
     }
-    d.mail_party_id = p.id;
+    if (!d.lines?.length) d.lines = [{ uom: 'MT', qty: 0, rate: 0 }];
+    d.mail_party_id = p.id; d.mail_id = cur?.id || null;
     return send(res, 200, { draft: { ...d, ...computeQuote(cfg, d), lines: d.lines.map(l => ({ ...l, ...computeQuote(cfg, { lines: [l] }).lines[0], matches: l.matches })) } });
   }
   if (b.action === 'mail_regret') {   // we can't supply: polite regret mail + enquiry recorded as rejected with the reason
@@ -676,7 +683,11 @@ export default route(async (req, res) => {
       if (!b.id && !b.enquiry_id && b.create_enquiry) b.enquiry_id = await enquiryFromQuote(sql, me, b);
       const r = await saveQuote(sql, cfg, me, b);
       await quoteLead(sql, me, r.id).catch(() => null);
-      if (Number(b.mail_party_id)) await sql`UPDATE crm_mail_party SET quote_id = ${r.id}, enquiry_id = COALESCE(${b.enquiry_id || null}::int, enquiry_id), updated_at = now() WHERE id = ${Number(b.mail_party_id)}`;
+      if (Number(b.mail_party_id)) {
+        await sql`UPDATE crm_mail_party SET quote_id = ${r.id}, enquiry_id = COALESCE(${b.enquiry_id || null}::int, enquiry_id), updated_at = now() WHERE id = ${Number(b.mail_party_id)}`;
+        const [ml] = b.mail_id ? await sql`SELECT id FROM crm_mail WHERE id = ${String(b.mail_id)} AND party_id = ${Number(b.mail_party_id)}` : [];
+        if (ml) await sql`UPDATE crm_quotes SET mail_id = ${ml.id} WHERE id = ${r.id}`;
+      }
       return send(res, 200, { ok: true, ...r, enquiry_id: b.enquiry_id || null });
     } catch (e) { return send(res, 400, { error: e.message }); }
   }

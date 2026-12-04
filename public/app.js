@@ -775,9 +775,8 @@ We regret to inform you that we are unable to offer for this requirement at pres
 We value your interest in Bharat Steel (Chennai) Pvt. Ltd. and look forward to serving you for your future requirements.
 
 Regards,
-${S.me.name || ''}
-Bharat Steel (Chennai) Pvt. Ltd.
-044 6791 7800 | info@bharatsteels.in`;
+${[S.me.name, S.me.designation].filter(Boolean).join('\n')}
+Bharat Steel (Chennai) Pvt. Ltd.${S.me.mobile ? '\nMobile: ' + S.me.mobile.replace(/^(\d{5})(\d{5})$/, '$1 $2') : ''}${S.me.landline ? '\nLandline: ' + S.me.landline : ''}`;
   modal(`<h2>🙏 Regret — ${esc(p.company || p.contact || p.email)}</h2>
     ${p.regret ? `<div class="banner warn">A regret was already recorded on ${fdt(p.regret.at)} by ${esc(p.regret.by_name || p.regret.by || '')} (${esc(p.regret.reason)}).</div>` : ''}
     ${req ? `<p class="small muted" style="margin-top:-6px">Requirement: ${esc(req)}</p>` : ''}
@@ -1589,7 +1588,7 @@ function quoteEditor(q0) {
     const big = bigQty();
     if (big.length && !confirm(`Please check the quantity:\n${big.map(b => `Line ${b.n}: ${num(b.qty).toLocaleString('en-IN')} MT`).join('\n')}\n\nThat is very large for one quotation — was it entered in Kg? Click OK to save as it is, Cancel to correct it.`)) return;
     const body = { action: 'quote_save', id: q.id || null, enquiry_id: q.enquiry_id || null, lead_id: q.lead_id || null, card_code: q.card_code || null,
-      create_enquiry: !!q.create_enquiry, source_doc: q.source_doc || null, mail_party_id: q.mail_party_id || null, ...readTop(),
+      create_enquiry: !!q.create_enquiry, source_doc: q.source_doc || null, mail_party_id: q.mail_party_id || null, mail_id: q.mail_id || null, ...readTop(),
       lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note })) };
     const r = await api('/api/crm', body);
     q.id = r.id; q.ref = r.ref; if (r.enquiry_id) q.enquiry_id = r.enquiry_id; q.create_enquiry = false; q.mail_party_id = null;
@@ -2338,15 +2337,15 @@ async function viewAdmin() {
     const inp = (x, k, v, w) => `<input data-u="${x.id}" data-k="${k}" value="${esc(v || '')}" style="width:${w};border:1px solid var(--line);border-radius:6px;padding:5px">`;
     $('#adb').innerHTML = `<div class="card"><h2>Users <span class="sp"></span><button class="btn sm sec" id="uImp">Import staff (paste from Excel)</button><button class="btn sm" id="uNew">+ Add user</button></h2>
       <p class="small muted">Staff sign in with their <b>email, employee code or mobile</b>. New and reset accounts get the common starting password and must choose their own at first sign-in; "Forgot password" sends a code to the mobile by WhatsApp. People who open the CRM from the group portal are signed in automatically.</p>
-      <div class="tw"><table><tr><th>Emp No</th><th>Name</th><th>Designation / Dept</th><th>Mobile (WhatsApp)</th><th>Email</th><th>Role</th><th>SAP sales employee</th><th>Active</th><th></th></tr>${u.users.map(x => `<tr>
-        <td class="nowrap b">${esc(x.emp_code || '—')}</td><td>${inp(x, 'name', x.name, '170px')}</td><td class="small">${esc(x.designation || '')}<div class="muted">${esc(x.dept || '')}</div></td>
-        <td>${inp(x, 'mobile', x.mobile, '120px')}</td><td class="small">${esc(x.email || '—')}</td>
+      <div class="tw"><table><tr><th>Emp No</th><th>Name</th><th>Designation / Dept</th><th>Mobile (WhatsApp) / Landline</th><th>Email</th><th>Role</th><th>SAP sales employee</th><th>Active</th><th></th></tr>${u.users.map(x => `<tr>
+        <td class="nowrap b">${esc(x.emp_code || '—')}</td><td>${inp(x, 'name', x.name, '170px')}</td><td class="small">${inp(x, 'designation', x.designation, '150px')}<div class="muted">${esc(x.dept || '')}</div></td>
+        <td>${inp(x, 'mobile', x.mobile, '110px')}<div style="margin-top:3px">${inp(x, 'landline', x.landline, '110px').replace('<input', '<input placeholder="Landline"')}</div></td><td class="small">${esc(x.email || '—')}</td>
         <td><select data-u="${x.id}" data-k="role">${opts([['admin', 'Admin'], ['sales', 'Sales'], ['viewer', 'Viewer']], x.role, null)}</select></td><td><select data-u="${x.id}" data-k="slp_code">${opts(slpOpts, x.slp_code, '—')}</select></td>
         <td><input type="checkbox" data-u="${x.id}" data-k="active" ${x.active ? 'checked' : ''}>${x.must_change ? '<div class="small muted nowrap">not signed in yet</div>' : ''}</td><td class="nowrap"><button class="btn sm sec" data-reset="${x.id}">Reset password</button> ${x.id !== S.me.id ? `<button class="btn sm danger" data-udel="${x.id}">Delete</button>` : ''}</td></tr>`).join('')}</table></div>
       <p class="small muted">Roles: <b>Admin</b> everything incl. users and settings · <b>Sales</b> view everything, log activity, manage leads, review ledger forms and feedback · <b>Viewer</b> read only (bank account numbers hidden).</p></div>`;
     $$('[data-u]').forEach(el => el.onchange = async () => {
       const id = +el.dataset.u, g = k => $(`[data-u="${id}"][data-k="${k}"]`);
-      try { await api('/api/users', { action: 'update', id, name: g('name').value, mobile: g('mobile').value, role: g('role').value, slp_code: g('slp_code').value, active: g('active').checked }); toast('Saved'); } catch (e) { toast(e.message); viewAdmin(); }
+      try { await api('/api/users', { action: 'update', id, name: g('name').value, mobile: g('mobile').value, designation: g('designation').value, landline: g('landline').value, role: g('role').value, slp_code: g('slp_code').value, active: g('active').checked }); toast('Saved'); } catch (e) { toast(e.message); viewAdmin(); }
     });
     $$('[data-reset]').forEach(b => b.onclick = async () => { if (!confirm('Reset this user to the common starting password? They will have to choose a new one at sign-in.')) return; const r = await api('/api/users', { action: 'reset_password', id: +b.dataset.reset }); modal(`<h2>Password reset</h2><p>They can now sign in with <code style="font-size:16px">${esc(r.password)}</code> and will be asked to choose their own. Or they can use "Forgot password" for a WhatsApp code.</p><div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`); viewAdmin(); });
     $$('[data-udel]').forEach(b => b.onclick = async () => { if (confirm('Delete this user?')) { await api('/api/users', { action: 'delete', id: +b.dataset.udel }); viewAdmin(); } });

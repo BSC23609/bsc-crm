@@ -166,10 +166,10 @@ export async function reviseQuote(sql, me, id) {
   const ref = `${q.base_ref}-R${n}`;
   const [r] = await sql`INSERT INTO crm_quotes (ref, base_ref, rev, parent_id, enquiry_id, lead_id, card_code, company, contact, phone, email, gstin, address, city, state, pincode,
       quote_date, valid_until, status, lines, subtotal, freight, freight_note, gst_pct, gst_mode, cgst, sgst, igst, round_off, total, total_qty, terms, notes, delivery, payment,
-      owner_email, created_by, token, source_doc, charges, extra)
+      owner_email, created_by, token, source_doc, charges, extra, mail_id)
     SELECT ${ref}, base_ref, ${n}, id, enquiry_id, lead_id, card_code, company, contact, phone, email, gstin, address, city, state, pincode,
       CURRENT_DATE, valid_until, 'draft', lines, subtotal, freight, freight_note, gst_pct, gst_mode, cgst, sgst, igst, round_off, total, total_qty, terms, notes, delivery, payment,
-      owner_email, ${me.email}, ${randomToken(18)}, source_doc, charges, extra FROM crm_quotes WHERE id = ${id} RETURNING id`;
+      owner_email, ${me.email}, ${randomToken(18)}, source_doc, charges, extra, mail_id FROM crm_quotes WHERE id = ${id} RETURNING id`;
   if (['draft', 'sent'].includes(q.status)) await sql`UPDATE crm_quotes SET status = 'superseded', updated_at = now() WHERE id = ${id}`;
   await audit(me.email, 'quote_revise', { from: q.ref, to: ref });
   return { id: r.id, ref };
@@ -195,15 +195,32 @@ export async function loadQuote(sql, where) {
     : await sql`SELECT q.*, e.ref AS enquiry_ref FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id WHERE q.id = ${where.id}`;
   const q = rows[0];
   if (!q) return null;
-  const [u] = q.owner_email ? await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${q.owner_email}` : [];
+  const [u] = q.owner_email ? await sql`SELECT name, mobile, designation, landline FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${q.owner_email}` : [];
   q.owner_name = u?.name || '';
   q.owner_mobile = u?.mobile || '';
-  // "Handled by" on the quotation (defaults to the owner): their name and mobile go on the PDF and in the mail
+  // "Handled by" on the quotation (defaults to the owner): their name and mobile go on the PDF; name, designation, mobile, landline in the mail
   const hk = q.extra && q.extra.handler;
-  const [h] = hk && hk !== q.owner_email ? await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${hk}` : [];
+  const [h] = hk && hk !== q.owner_email ? await sql`SELECT name, mobile, designation, landline FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${hk}` : [];
+  const hu = h || u || {};
   q.handler_name = h ? (h.name || hk) : q.owner_name;
   q.handler_mobile = h ? (h.mobile || '') : q.owner_mobile;
+  q.handler_designation = hu.designation || '';
+  q.handler_landline = hu.landline || '';
   return q;
+}
+
+// The customer mail a quotation answers (so it goes back in the same mail thread): the mail it was made from (any revision),
+// else the latest mail of the Mail-tab party linked to this quotation or its enquiry, else the latest mail from the recipient (90 days)
+export async function quoteThread(sql, q, toEmail) {
+  const pick = async id => id ? (await sql`SELECT id, graph_id, subject FROM crm_mail WHERE id = ${id}`)[0] || null : null;
+  const [m] = await sql`SELECT mail_id FROM crm_quotes WHERE (id = ${q.id} OR (base_ref = ${q.base_ref || ''} AND base_ref <> '')) AND mail_id IS NOT NULL ORDER BY (id = ${q.id}) DESC, id DESC LIMIT 1`;
+  let t = await pick(m?.mail_id);
+  if (!t) [t] = await sql`SELECT ml.id, ml.graph_id, ml.subject FROM crm_mail ml JOIN crm_mail_party p ON p.id = ml.party_id
+      WHERE ml.status <> 'error' AND (p.quote_id IN (SELECT id FROM crm_quotes WHERE base_ref = ${q.base_ref || ''} OR id = ${q.id}) OR (${q.enquiry_id || 0}::int > 0 AND p.enquiry_id = ${q.enquiry_id || 0}))
+      ORDER BY ml.received_at DESC LIMIT 1`;
+  const em = String(toEmail || '').split(/[;,\s]+/)[0].toLowerCase();
+  if (!t && em) [t] = await sql`SELECT id, graph_id, subject FROM crm_mail WHERE lower(from_email) = ${em} AND status <> 'error' AND received_at > now() - interval '90 days' ORDER BY received_at DESC LIMIT 1`;
+  return t || null;
 }
 export async function quotePdfFor(sql, cfg, where) {
   const q = await loadQuote(sql, where);
@@ -224,7 +241,9 @@ export async function sendQuote(sql, cfg, me, id, opt) {
     if (!to.email) out.push({ via: 'email', ok: false, message: 'No email address' });
     else {
       const pdf = await quotePdf(cfg, { ...q, status: q.status === 'draft' ? 'sent' : q.status }, { ownerName: q.handler_name, ownerMobile: q.handler_mobile });
-      out.push({ via: 'email', ...(await sendQuoteEmail({ to: to.email, q, pdf, link, ownerName: q.handler_name, logoUrl: `${appUrl()}/img/bsc-logo.png` })) });
+      const thread = await quoteThread(sql, q, to.email).catch(() => null);
+      out.push({ via: 'email', ...(await sendQuoteEmail({ to: to.email, q, pdf, link, ownerName: q.handler_name, thread, logoUrl: `${appUrl()}/img/bsc-logo.png`,
+        sig: { name: q.handler_name, designation: q.handler_designation, mobile: q.handler_mobile, landline: q.handler_landline } })) });
     }
   }
   if (opt.send_wa) {
