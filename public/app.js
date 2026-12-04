@@ -959,11 +959,21 @@ async function viewMail() {
     $('#mBody').innerHTML = `<div class="row"><div class="card" style="flex:1"><h2>What the mails were</h2><table>${d.cats.map(c => `<tr><td>${c.k.startsWith('skipped:') ? `<span class="muted">Filtered: ${esc(c.k.slice(9))}</span>` : catChip(c.k)}<div class="ibar" style="width:${100 * c.n / mx}%"></div></td><td class="n">${c.n}</td></tr>`).join('')}</table>
       <p class="small muted">Claude usage so far: ${(k.tokens / 1e6).toFixed(2)} M tokens.</p></div></div>
       <div class="toolbar"><div class="seg">${[['customer', 'From customers'], ['read', 'Read, not customers'], ['skipped', 'Filtered out'], ['error', 'Errors'], ['all', 'All']].map(([f, l]) => `<button data-lf="${f}" class="${MF.logF === f ? 'on' : ''}">${l}</button>`).join('')}</div><span class="muted small">latest 500</span></div>
-      <div class="tw flat"><table><colgroup><col style="width:120px"><col style="width:22%"><col><col style="width:18%"></colgroup><tr><th>Received</th><th>From</th><th>Subject</th><th>Result</th></tr>${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdt(m.received_at)}</td>
+      <div class="tw flat"><table><colgroup><col style="width:120px"><col style="width:22%"><col><col style="width:18%"><col style="width:170px"></colgroup><tr><th>Received</th><th>From</th><th>Subject</th><th>Result</th><th></th></tr>${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdt(m.received_at)}</td>
         <td>${esc(m.from_name || '')}<div class="small muted">${esc(m.from_email || '')}</div></td><td><b>${esc(m.subject || '(no subject)')}</b><div class="small">${esc(m.summary || '')}</div></td>
         <td>${m.status === 'skipped' ? `<span class="chip">Filtered</span><div class="small muted">${esc(m.reason)}</div>` : m.status === 'error' ? `<span class="chip bad">Error</span><div class="small muted">${esc(m.reason)}</div>` : catChip(m.category)}
-          ${m.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(m.card_code)}">${esc(m.card_code)}</a></div>` : ''}</td></tr>`).join('')}</table>${r.rows.length ? '' : '<div class="empty">Nothing here.</div>'}</div>`;
+          ${m.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(m.card_code)}">${esc(m.card_code)}</a></div>` : ''}</td>
+        <td>${isAdmin() ? `<button class="btn sm sec" data-rr="${esc(m.id)}" title="Claude reads this mail again (nothing is filtered out)">↻ Read again</button>${m.category !== 'customer_enquiry' ? `<button class="btn sm" data-rre="${esc(m.id)}" title="Read again and put it in Enquiries as a customer enquiry">➕ Make enquiry</button>` : ''}` : ''}</td></tr>`).join('')}</table>${r.rows.length ? '' : '<div class="empty">Nothing here.</div>'}</div>`;
     $$('[data-lf]').forEach(b => b.onclick = () => { MF.logF = b.dataset.lf; drawLog(); });
+    const reread = async (btn, enquiry) => {
+      const all = $$('#mBody [data-rr],#mBody [data-rre]'); all.forEach(x => x.disabled = true); btn.textContent = 'Reading… (up to 1 min)';
+      try { const x = await api('/api/crm', { action: 'mail_reread', id: btn.dataset.rr || btn.dataset.rre, enquiry });
+        toast(x.category === 'customer_enquiry' ? `Added to Enquiries${x.enquiries ? ' — new enquiry created' : ''}: ${x.summary || ''}` : `Read again: ${x.status === 'skipped' ? 'filtered — ' + x.reason : (x.category || '').replace(/_/g, ' ')}${x.summary ? ' — ' + x.summary : ''}`, 7000);
+      } catch (e) { toast(e.message, 6000); }
+      drawLog();
+    };
+    $$('#mBody [data-rr]').forEach(b => b.onclick = e => { e.stopPropagation(); reread(b, false); });
+    $$('#mBody [data-rre]').forEach(b => b.onclick = e => { e.stopPropagation(); reread(b, true); });
     $$('#mBody [data-party]').forEach(t => t.onclick = () => partyModal(+t.dataset.party, viewMail));
   };
   draw();

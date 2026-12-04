@@ -263,7 +263,7 @@ async function upsertParty(sql, M, sh, mail, x) {
 }
 
 /* ---------------- one email ---------------- */
-async function handle(sql, M, m, stats) {
+async function handle(sql, M, m, stats, opt = {}) {
   const id = m.internetMessageId || m.id;
   const [seen] = await sql`SELECT status FROM crm_mail WHERE id = ${id}`;
   if (seen && seen.status !== 'error') return;
@@ -277,7 +277,7 @@ async function handle(sql, M, m, stats) {
     ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, reason = EXCLUDED.reason, category = EXCLUDED.category, is_customer = EXCLUDED.is_customer, extracted = EXCLUDED.extracted,
       party_id = EXCLUDED.party_id, card_code = EXCLUDED.card_code, tokens = crm_mail.tokens + EXCLUDED.tokens, attachments = EXCLUDED.attachments, snippet = EXCLUDED.snippet
     WHERE crm_mail.status = 'error'`;
-  const skip = prefilter(m);
+  const skip = opt.force ? null : prefilter(m);   // a mail an admin asked to read again is never filtered out
   if (skip) { stats.skipped++; return save('skipped', skip); }
 
   // attachment names first (cheap) so Claude knows what is attached
@@ -309,6 +309,7 @@ async function handle(sql, M, m, stats) {
       } catch (e) { if (e.transient) throw e; }
     }
   }
+  if (opt.enquiry) { x.is_customer = true; x.category = 'customer_enquiry'; }   // admin: "this is an enquiry"
   const category = CATEGORIES.includes(x.category) ? x.category : 'other';
   x.category = category;
   const attList = atts.map(a => ({ name: a.name, size: a.size, read: !!readable.find(r => r.id === a.id && r.read) }));
@@ -328,6 +329,21 @@ async function handle(sql, M, m, stats) {
     } catch (err) { stats.enqErrors = (stats.enqErrors || 0) + 1; }
   }
   return save('done', null, { category, customer: true, x: { ...x, documents_seen: x.documents_seen || [] }, party, card, tokens, atts: attList });
+}
+
+/* ---------------- read one mail again (admin, from the Mail log) ---------------- */
+// opt.enquiry: treat it as a customer enquiry whatever Claude decides (it then goes to Enquiries and the Enquiries screen)
+export async function rereadMail(id, opt = {}) {
+  const sql = getSql(), r = mailReady();
+  if (!r.graph || !r.ai) throw new Error('Mailbox / Claude not connected');
+  const [row] = await sql`SELECT id, graph_id FROM crm_mail WHERE id = ${String(id)}`;
+  if (!row?.graph_id) throw new Error('Mail not found');
+  const m = await graph(`/users/${encodeURIComponent(G().mailbox)}/messages/${encodeURIComponent(row.graph_id)}?$select=${SELECT}`, { Prefer: 'outlook.body-content-type="text"' });
+  await sql`UPDATE crm_mail SET status = 'error', tries = 0 WHERE id = ${row.id}`;   // lets handle() overwrite the earlier result
+  const stats = { listed: 1, skipped: 0, read: 0, customers: 0, errors: 0, tokens: 0 };
+  await handle(sql, await loadMatcher(sql), m, stats, { force: true, enquiry: !!opt.enquiry });
+  const [d] = await sql`SELECT status, reason, category, is_customer, extracted->>'summary' AS summary FROM crm_mail WHERE id = ${row.id}`;
+  return { ok: true, ...d, enquiries: stats.enquiries || 0 };
 }
 
 /* ---------------- run ---------------- */

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
-import { runMailSync, mailStatus, sapCheck, mailFiles } from './_mail.js';
+import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail } from './_mail.js';
 import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
@@ -544,6 +544,10 @@ export default route(async (req, res) => {
     }
     await audit(me.email, 'test_send', { kind, results: results.map(r => ({ via: r.via, to: r.to, ok: r.ok, message: r.message })) });
     return send(res, 200, { results });
+  }
+  if (b.action === 'mail_reread') {
+    if (!isAdmin(me)) throw fail(403, 'Admins only');
+    return send(res, 200, await rereadMail(b.id, { enquiry: !!b.enquiry }));
   }
   if (b.action === 'mail_sync') {
     if (!isAdmin(me)) throw fail(403, 'Admins only');
