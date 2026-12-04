@@ -309,6 +309,12 @@ export default route(async (req, res) => {
     delete q.token_hidden;
     return send(res, 200, { quote: { ...q, link: `${appUrl()}/q/${q.token}` }, revisions: revs, rejectReasons: (await loadConfig()).rejectReasons });
   }
+  if (b.action === 'quote_sap_items') {   // SAP item-master fields the SO copies onto each line (MOU, grade, thickness, width, length)
+    const codes = (Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 60)).filter(Boolean).slice(0, 200);
+    const rows = codes.length ? await sql`SELECT item_code, data->>'U_MOU' AS mou, data->>'U_Grade' AS grade, data->>'U_Thick' AS thick, data->>'U_Width' AS width,
+        data->>'U_Length1' AS length, data->>'U_FormType' AS form_type FROM crm_items WHERE item_code = ANY(${codes}::text[])` : [];
+    return send(res, 200, { items: Object.fromEntries(rows.map(r => [r.item_code, r])) });
+  }
   if (b.action === 'quote_calc') {   // live totals while editing
     return send(res, 200, computeQuote(await loadConfig(), b));
   }

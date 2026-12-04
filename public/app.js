@@ -1363,10 +1363,25 @@ async function sapSoXlsx(q) {
   const lines = (q.lines || []).filter(l => (l.description || '').trim() || l.item_code);
   if (!lines.length) return toast('No item lines to export');
   const net = l => { const r = num(l.rate), d = num(l.disc); return d ? Math.round(r * (1 - d / 100) * 100) / 100 : r; };
-  // every column of the SO grid: SAP's blank-row values, with our line in Item No. … Unit Price (columns 1–11; Freight / In Stock / Tax Code keep SAP's)
-  const row = l => { const r = SAP_SO_DEFAULT.slice(), has = v => v !== '' && v != null;
-    r[0] = l.item_code || ''; r[1] = l.description || ''; r[2] = l.ftext || ''; r[3] = l.form || '';
+  // Filled the way BSC's own SOs are filled (checked against 300 recent SO lines, Dec 2026):
+  //   Tax Code CSGST18 in Tamil Nadu / IGST18 outside; Whse 11 (Chennai Warehouse); MOU, Item Grade, Thickness, Width, Length from the SAP item master;
+  //   Form only from SAP's own list. Every other column keeps the value SAP puts in a blank row.
+  const codes = [...new Set(lines.map(l => l.item_code).filter(Boolean))];
+  const IT = codes.length ? (await api('/api/crm', { action: 'quote_sap_items', codes })).items : {};
+  const gst = num(q.gst_pct ?? 18), tn = /tamil|^\s*tn\s*$/i.test(q.state || '') || /^33/.test(q.gstin || '') || (!q.state && !q.gstin);
+  const taxCode = (tn ? 'CSGST' : 'IGST') + (Number.isInteger(gst) ? gst : String(gst));
+  const at = h => SAP_SO_COLS.reduce((a, x, i) => (x === h ? a.concat(i) : a), []);
+  const put = (r, h, v) => at(h).forEach(i => { r[i] = v; });
+  const n0 = v => v == null || v === '' || !num(v) ? null : num(v);
+  const MOUS = ['JSW H.R.COIL', 'OTHERS', 'RINL ROUNDS', 'RINL STRL', 'RINL TMT', 'SAIL H.R.PLATE', 'SAIL HR COIL', 'SAIL P.M.PLATE', 'SAIL STRUCTURAL', 'SAIL TMT', 'TATA', 'TENDER', 'TMT-EQR', 'NMDC'];
+  const row = l => { const r = SAP_SO_DEFAULT.slice(), has = v => v !== '' && v != null, it = IT[l.item_code] || {};
+    r[0] = l.item_code || ''; r[1] = l.description || ''; r[2] = l.ftext || ''; r[3] = QFORMS.includes(l.form) ? l.form : '';
     r[4] = has(l.qty) ? num(l.qty) : null; r[5] = has(l.nos) ? num(l.nos) : 0; r[6] = has(l.rate) ? num(l.rate) : 0; r[10] = has(l.rate) ? net(l) : null;
+    r[9] = taxCode; put(r, 'WhsCode', '11');
+    put(r, 'MOU', MOUS.includes(String(it.mou || '').trim()) ? String(it.mou).trim() : '');
+    put(r, 'Item Grade', it.grade || ''); put(r, 'Thickness', n0(it.thick)); put(r, 'Width', n0(it.width));
+    const cut = String(l.ftext || '').match(/^\s*x?\s*(\d{3,5})\b/i);   // free text "X6300" = cut length
+    put(r, 'Length', cut ? Number(cut[1]) : n0(it.length));
     return r; };
   const X = await excel(), wb = new X.Workbook();
   // one sheet: SAP's column headers on row 1, the lines underneath — select from A1 and paste; SAP checks the headers, then pastes the values
