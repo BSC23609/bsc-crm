@@ -49,11 +49,12 @@ async function arPreview(codes) {
     WHERE section = 'invoices' AND card_code = ANY(${codes}::text[]) AND data->>'DocStatus' = 'O'`;
   const items = codes.map(code => {
     const inv = ar.rows.filter(r => r.card_code === code);
-    const due = inv.filter(r => r.days > 0 && r.amount > 0).sort((x, y) => y.days - x.days);
+    let due = inv.filter(r => r.days > 0 && r.amount > 0).sort((x, y) => y.days - x.days), mode = 'overdue';
+    if (!due.length) { due = inv.filter(r => r.amount > 0).sort((x, y) => String(x.due_date).localeCompare(String(y.due_date))); mode = 'due'; }   // nothing overdue: all open bills
     const amount = due.reduce((a, r) => a + r.amount, 0);
     const mine = open.filter(r => r.card_code === code).map(r => ({ amt: (Number(r.data.DocTotal) || 0) - (Number(r.data.PaidToDate) || 0), days: Number(r.days) })).filter(r => r.amt > 0.5);
     const sapOverdue = mine.length ? mine.filter(r => r.days > 0).reduce((a, r) => a + r.amt, 0) : null;
-    return { code, company: inv[0]?.name || code, amount, notDue: inv.filter(r => r.days <= 0).reduce((a, r) => a + r.amount, 0),
+    return { code, company: inv[0]?.name || code, amount, mode, notDue: mode === 'due' ? 0 : inv.filter(r => r.days <= 0).reduce((a, r) => a + r.amount, 0),
       bills: due.map(r => ({ bill_no: r.bill_no, bill_date: r.bill_date, due_date: r.due_date, days: r.days, amount: r.amount })),
       sapOverdue, differs: sapOverdue != null && Math.abs(sapOverdue - amount) > 1 };
   });
@@ -116,21 +117,22 @@ export default route(async (req, res) => {
       const one = async code => {
         const inv = ar.rows.filter(r => r.card_code === code);
         if (!inv.length) return { code, ok: false, message: 'No open bills any more' };
-        // Reminders are about overdue bills only (unpaid and past the due date); bills not yet due are left out.
-        const due = inv.filter(r => r.days > 0 && r.amount > 0).sort((x, y) => y.days - x.days);
-        const g = { company: inv[0].name, amount: due.reduce((a, r) => a + r.amount, 0), bills: due, maxDays: due.length ? due[0].days : 0 };
-        if (g.amount <= 0) return { code, company: g.company, ok: false, message: 'Nothing overdue — no reminder sent' };
+        // Overdue bills (unpaid, past the due date) when there are any; otherwise every open bill, worded as "outstanding, due on …" (mode 'due').
+        let due = inv.filter(r => r.days > 0 && r.amount > 0).sort((x, y) => y.days - x.days), mode = 'overdue';
+        if (!due.length) { due = inv.filter(r => r.amount > 0).sort((x, y) => String(x.due_date).localeCompare(String(y.due_date))); mode = 'due'; }
+        const g = { company: inv[0].name, amount: due.reduce((a, r) => a + r.amount, 0), bills: due, maxDays: due.length ? due[0].days : 0, mode };
+        if (g.amount <= 0) return { code, company: g.company, ok: false, message: 'Nothing outstanding — no reminder sent' };
         const exp = b.expect && Number(b.expect[code]);
         if (exp && Math.abs(exp - g.amount) > 1) return { code, company: g.company, ok: false, changed: true, amount: g.amount,
-          message: `Not sent — the overdue amount in SAP changed to ${Math.round(g.amount).toLocaleString('en-IN')} since you checked. Check again and send.` };
+          message: `Not sent — the ${mode === 'due' ? 'outstanding' : 'overdue'} amount in SAP changed to ${Math.round(g.amount).toLocaleString('en-IN')} since you checked. Check again and send.` };
         const t = targets[code] || {};
         const phones = Array.isArray(t.phones) ? uniqPhones(t.phones) : uniqPhones([...sapPhones(inv), ...(saved[code]?.phones || [])]);
         const emails = Array.isArray(t.emails) ? uniqEmails(t.emails) : uniqEmails([...sapEmails(inv), ...(saved[code]?.emails || [])]);
         const phone = phones.join(', '), email = emails.join(', ');
         // statement of overdue bills: a snapshot + unguessable link (WhatsApp document header) and the same PDF for the email
         const token = crypto.randomBytes(18).toString('base64url');
-        const snap = { ref: `ST-${code}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`, code, company: g.company, amount: g.amount,
-          notDue: inv.filter(r => r.days <= 0).reduce((a, r) => a + r.amount, 0), at: new Date().toISOString(),
+        const snap = { ref: `ST-${code}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`, code, company: g.company, amount: g.amount, mode,
+          notDue: mode === 'due' ? 0 : inv.filter(r => r.days <= 0).reduce((a, r) => a + r.amount, 0), at: new Date().toISOString(),
           bills: due.map(r => ({ bill_no: r.bill_no, bill_date: r.bill_date, due_date: r.due_date, days: r.days, amount: r.amount })) };
         await sql`INSERT INTO crm_ar_statements (token, card_code, company, data, created_by) VALUES (${token}, ${code}, ${g.company}, ${JSON.stringify(snap)}::jsonb, ${me.email || me.key || null})`;
         const pdfUrl = `${appUrl()}/s/${token}.pdf`;

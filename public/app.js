@@ -547,7 +547,7 @@ function arChCell(g, ch, d) {
   const wa = ch === 'wa', rm = ((wa ? d.remWa : d.remEm) || {})[g.code];
   const extra = (d.contacts && d.contacts[g.code] && d.contacts[g.code][wa ? 'phones' : 'emails'] || []).length;
   const has = wa ? g.inv.some(r => arTen(r.mobile) || arTen(r.phone)) : g.inv.some(r => /@/.test(r.email || ''));
-  const btn = canEdit() ? `<button class="btn sm ${has || extra ? '' : 'sec'}" data-arsend="${esc(g.code)}|${ch}" ${!g.over ? 'disabled title="Nothing overdue"' : ''} title="${has || extra ? '' : wa ? 'No mobile in SAP — add numbers in the dialog' : 'No email in SAP — add emails in the dialog'}">${wa ? '💬 Send message' : '✉️ Send mail'}</button>` : '';
+  const btn = canEdit() ? `<button class="btn sm ${has || extra ? '' : 'sec'}" data-arsend="${esc(g.code)}|${ch}" title="${has || extra ? '' : wa ? 'No mobile in SAP — add numbers in the dialog' : 'No email in SAP — add emails in the dialog'}">${wa ? '💬 Send message' : '✉️ Send mail'}</button>` : '';
   const tag = extra ? `<span class="chip" title="Extra ${wa ? 'numbers' : 'emails'} saved">+${extra} saved</span>` : '';
   const last = rm ? `<span style="color:${rm.ok ? 'var(--muted)' : 'var(--bad)'}" data-tip="${esc(`${fdt(rm.sent_at)} by ${rm.sent_by || ''}<br>To: ${rm.sent_to || ''}<br>${rm.message || ''}`)}">${rm.ok ? 'Sent' : '⚠️ Failed'} ${fdate(rm.sent_at)}</span>` : '';
   const below = [last, tag].filter(Boolean).join(' ');
@@ -560,11 +560,11 @@ function arPromptHtml(pv, what) {
   return `<div class="card" style="margin:10px 0 0;padding:12px 14px;border:2px solid var(--brand,#0A2B66)">
     <b>Confirm — amount checked in SAP just now</b>
     <div class="small muted">SAP receivables read ${fdt(pv.checkedAt)}${pv.sapSyncedAt ? ` · SAP invoices last synced ${fdt(pv.sapSyncedAt)}${pv.sapStale ? ' <span style="color:var(--bad)">(sync late)</span>' : ''}` : ''}</div>
-    ${many ? `<div class="tw" style="max-height:220px;margin-top:8px"><table class="small"><tr><th>Company</th><th class="n">Bills</th><th class="n">Overdue (SAP)</th></tr>
+    ${many ? `<div class="tw" style="max-height:220px;margin-top:8px"><table class="small"><tr><th>Company</th><th class="n">Bills</th><th class="n">Amount (SAP)</th></tr>
         ${pv.items.map(x => `<tr><td>${esc(x.company)}${x.differs ? ` <span style="color:var(--bad)">⚠️ SAP open invoices: ${inr(x.sapOverdue)}</span>` : ''}</td><td class="n">${x.bills.length}</td><td class="n" style="${x.amount ? '' : 'color:var(--muted)'}">${x.amount ? inr(x.amount) : 'nothing overdue — skipped'}</td></tr>`).join('')}
-        </table></div><div style="margin-top:8px;font-size:15px">Total overdue <b style="color:var(--bad)">${inr(tot)}</b> · ${pv.items.filter(x => x.amount > 0).length} compan${pv.items.filter(x => x.amount > 0).length === 1 ? 'y' : 'ies'}</div>`
-      : (x => `<div style="margin-top:8px;font-size:16px">Overdue <b style="color:var(--bad)">${inr(x.amount)}</b> · ${x.bills.length} bill(s)${x.notDue ? ` <span class="small muted">(not yet due ${inr(x.notDue)} — not included)</span>` : ''}</div>
-        ${x.bills.length ? `<table class="small" style="margin-top:6px"><tr><th>Bill no.</th><th>Due date</th><th class="n">Days overdue</th><th class="n">Amount</th></tr>${x.bills.map(i => `<tr><td>${esc(i.bill_no)}</td><td>${fdate(i.due_date)}</td><td class="n">${i.days}</td><td class="n">${inr(i.amount)}</td></tr>`).join('')}</table>` : '<div class="banner warn" style="margin:6px 0 0">Nothing is overdue in SAP now — no reminder will be sent.</div>'}
+        </table></div><div style="margin-top:8px;font-size:15px">Total <b style="color:var(--bad)">${inr(tot)}</b> · ${pv.items.filter(x => x.amount > 0).length} compan${pv.items.filter(x => x.amount > 0).length === 1 ? 'y' : 'ies'}</div>`
+      : (x => `<div style="margin-top:8px;font-size:16px">${x.mode === 'due' ? 'Outstanding (nothing overdue yet)' : 'Overdue'} <b style="color:var(--bad)">${inr(x.amount)}</b> · ${x.bills.length} bill(s)${x.notDue ? ` <span class="small muted">(not yet due ${inr(x.notDue)} — not included)</span>` : ''}</div>
+        ${x.bills.length ? `<table class="small" style="margin-top:6px"><tr><th>Bill no.</th><th>Due date</th><th class="n">${x.mode === 'due' ? 'Due in (days)' : 'Days overdue'}</th><th class="n">Amount</th></tr>${x.bills.map(i => `<tr><td>${esc(i.bill_no)}</td><td>${fdate(i.due_date)}</td><td class="n">${x.mode === 'due' ? (i.days === 0 ? 'today' : i.days < 0 ? -i.days : i.days + ' late') : i.days}</td><td class="n">${inr(i.amount)}</td></tr>`).join('')}</table>` : '<div class="banner warn" style="margin:6px 0 0">Nothing is overdue in SAP now — no reminder will be sent.</div>'}
         ${x.differs ? `<div class="banner warn" style="margin:8px 0 0">⚠️ SAP open invoices show ${inr(x.sapOverdue)} overdue — a payment may have been booked after the receivables report. Check in SAP before sending.</div>` : ''}`)(pv.items[0])}
     <div class="small" style="margin-top:8px">${what}</div>
     <div class="small muted" style="margin-top:4px">📄 A PDF statement of these bills on our letterhead goes with the message (WhatsApp document and email attachment).</div></div>`;
@@ -580,7 +580,8 @@ function remindOneModal(g, ch, contacts, done) {
   const due = g.inv.filter(i => i.days > 0);
   modal(`<h2>${wa ? '💬 WhatsApp' : '✉️ Mail'} payment reminder</h2>
     <div class="card" style="margin:0 0 10px;padding:12px 14px"><b>${esc(g.name)}</b> <span class="muted small">${esc(g.code)}</span>
-      <div style="margin-top:4px">Overdue <b style="color:var(--bad)">${inr(g.over)}</b> · ${due.length} bill(s) past due${g.amt > g.over ? ` <span class="muted small">(not yet due ${inrShort(g.amt - g.over)} — not included)</span>` : ''}</div></div>
+      ${g.over > 0 ? `<div style="margin-top:4px">Overdue <b style="color:var(--bad)">${inr(g.over)}</b> · ${due.length} bill(s) past due${g.amt > g.over ? ` <span class="muted small">(not yet due ${inrShort(g.amt - g.over)} — not included)</span>` : ''}</div>`
+        : `<div style="margin-top:4px">Nothing overdue — the reminder lists all open bills: outstanding <b>${inr(g.amt)}</b> · ${g.inv.filter(i => num(i.amount) > 0).length} bill(s), worded as <i>due on …</i></div>`}</div>
     ${ready ? '' : `<div class="banner warn">${wa ? 'WhatsApp (WATI) is not set up yet.' : 'Email (SMTP) is not set up yet.'}</div>`}
     <div class="f"><label>${wa ? 'Send to these numbers' : 'Send to these emails'}</label>
       ${sap.length || kept.length ? [...sap.map(x => [x, 'from SAP']), ...kept.map(x => [x, 'saved earlier'])].map(([x, why]) => `<label style="display:block;font-weight:500;color:var(--ink);margin:3px 0"><input type="checkbox" data-to="${esc(x)}" checked> ${esc(x)} <span class="muted small">${why}</span></label>`).join('')
@@ -590,7 +591,7 @@ function remindOneModal(g, ch, contacts, done) {
       <div class="small muted" id="oN"></div></div>
     <label style="display:block;font-weight:500;color:var(--ink);margin:2px 0 6px"><input type="checkbox" id="oSave" checked> Remember the extra ${wa ? 'numbers' : 'emails'} for this customer (used again next time and by "Send reminders")</label>
     <div class="err" id="oErr"></div><div id="oOut"></div>
-    <div class="acts"><button class="btn sec" onclick="closeModal()">Close</button><button class="btn" id="oGo" ${ready && g.over > 0 ? '' : 'disabled'}>Send ${wa ? 'WhatsApp' : 'mail'}</button></div>`);
+    <div class="acts"><button class="btn sec" onclick="closeModal()">Close</button><button class="btn" id="oGo" ${ready && g.amt > 0 ? '' : 'disabled'}>Send ${wa ? 'WhatsApp' : 'mail'}</button></div>`);
   const pick = () => {
     const extra = wa ? arPhones([$('#oX').value]) : arEmails([$('#oX').value]);
     const ticked = $$('[data-to]').filter(c => c.checked).map(c => c.dataset.to);
@@ -640,7 +641,7 @@ function remindModal(groups, pre, done) {
     <p class="small muted" style="margin-top:-8px">Sends each company a WhatsApp message (to the SAP number and any extra numbers saved for it) and an email from info@bharatsteels.in with the company name, the <b>overdue</b> amount and the bills past their due date. Bills not yet due are left out. Before anything is sent, the overdue amount is checked in SAP and shown for you to confirm.</p>
     ${one ? `<div class="card" style="margin:0 0 10px;padding:12px 14px"><b>${esc(one.name)}</b> <span class="muted small">${esc(one.code)}</span>
         <div style="margin-top:4px">Overdue <b style="color:var(--bad)">${inr(one.over)}</b> · ${one.inv.filter(i => i.days > 0).length} bill(s) past due${one.amt > one.over ? ` <span class="muted small">(not yet due ${inrShort(one.amt - one.over)} — not included)</span>` : ''}</div>
-        ${one.over ? '' : '<div class="banner warn" style="margin:8px 0 0">Nothing is overdue for this company, so no reminder will be sent.</div>'}
+        ${one.over ? '' : '<div class="banner" style="margin:8px 0 0">Nothing is overdue for this company — the reminder will list all its open bills as outstanding, with their due dates.</div>'}
         <div class="small muted" style="margin-top:4px">💬 ${esc(one.mobile || 'no mobile')} · ✉️ ${esc(one.email || 'no email')}</div></div>`
       : `<div class="toolbar" style="margin:0 0 6px"><input type="search" id="rq" placeholder="Search company"><button class="btn sm sec" id="rAll">Select all shown</button><button class="btn sm sec" id="rNone">Clear</button><span class="sp"></span><b id="rCount"></b></div>
         <div class="tw" style="max-height:340px"><table id="rList"></table></div>`}
@@ -654,14 +655,14 @@ function remindModal(groups, pre, done) {
     const q = norm($('#rq').value).trim();
     const shown = groups.filter(g => !q || norm(g.name).includes(q) || norm(g.code).includes(q));
     $('#rList').innerHTML = `<tr><th></th><th>Company</th><th class="n">Overdue</th><th class="n">Outstanding</th><th class="n">Max days</th><th>Mobile / email</th></tr>` + shown.map(g => `<tr>
-      <td><input type="checkbox" data-rc="${esc(g.code)}" ${sel.has(g.code) ? 'checked' : ''} ${(g.mobile || g.email || g.extra) && g.over > 0 ? '' : 'disabled'}></td>
+      <td><input type="checkbox" data-rc="${esc(g.code)}" ${sel.has(g.code) ? 'checked' : ''} ${(g.mobile || g.email || g.extra) && g.amt > 0 ? '' : 'disabled'}></td>
       <td><b>${esc(g.name)}</b><div class="small muted">${esc(g.code)} · ${esc(g.exe || '')}</div></td><td class="n" style="${g.over ? 'color:var(--bad);font-weight:600' : ''}">${g.over ? inrShort(g.over) : '—'}</td><td class="n muted">${inrShort(g.amt)}</td><td class="n">${arDays(g.days)}</td>
       <td class="small">${g.mobile ? '💬 ' + esc(g.mobile) : '<span class="muted">no mobile</span>'}${g.extra ? ` <span class="chip">+${g.extra} saved</span>` : ''}<br>${g.email ? '✉️ ' + esc(g.email) : '<span class="muted">no email</span>'}</td></tr>`).join('');
     $$('[data-rc]').forEach(c => c.onchange = () => { c.checked ? sel.add(c.dataset.rc) : sel.delete(c.dataset.rc); count(); });
-    $('#rAll').onclick = () => { shown.forEach(g => { if ((g.mobile || g.email || g.extra) && g.over > 0) sel.add(g.code); }); list(); };
+    $('#rAll').onclick = () => { shown.forEach(g => { if ((g.mobile || g.email || g.extra) && g.amt > 0) sel.add(g.code); }); list(); };
     count();
   };
-  const count = () => { if (!one) { const t = groups.filter(g => sel.has(g.code)).reduce((a, g) => a + g.over, 0); $('#rCount').textContent = `${sel.size} selected · ${inrShort(t)} overdue`; } };
+  const count = () => { if (!one) { const t = groups.filter(g => sel.has(g.code)).reduce((a, g) => a + (g.over > 0 ? g.over : g.amt), 0); $('#rCount').textContent = `${sel.size} selected · ${inrShort(t)}`; } };
   if (!one) { $('#rq').oninput = list; $('#rNone').onclick = () => { sel.clear(); list(); }; list(); }
   $('#rGo').onclick = async () => {
     const wa = $('#rWA').checked, em = $('#rEM').checked;

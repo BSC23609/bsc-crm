@@ -12,6 +12,7 @@ import { loadConfig } from './_lib.js';
 export const TEMPLATES = {
   ar: ['WATI_AR_TEMPLATE', 'bsc_payment_reminder', 'Payment reminder (Receivables) — text only, used until the PDF one is approved', '{{company}} {{amount}} {{bills}}'],
   arimg: ['WATI_AR_IMG_TEMPLATE', 'bsc_overdue_statement_image', 'Payment reminder with statement picture (Image header) — sent first', 'header {{statement}} (image) · body {{company}} {{amount}} {{bills}} · sample image: /s/sample.png'],
+  ardue: ['WATI_AR_DUE_TEMPLATE', 'bsc_payment_due', 'Payment reminder when nothing is overdue yet (bills due today / later) — text only', '{{company}} {{amount}} {{bills}} {{due}} {{link}}'],
   arpdf: ['WATI_AR_PDF_TEMPLATE', 'bsc_payment_statement', 'Payment reminder with PDF statement (Document header)', 'header {{statement}} · body {{company}} {{amount}} {{bills}}'],
   feedback: ['WATI_FEEDBACK_TEMPLATE', 'bsc_feedback_request', 'Feedback request', '{{company}} {{invoice}} {{link}}'],
   enq: ['WATI_ENQ_TEMPLATE', 'bsc_enquiry_assigned', 'Enquiry assigned / transferred (to staff)', '{{name}} {{ref}} {{company}} {{details}} {{by}}'],
@@ -349,13 +350,17 @@ async function sendThreaded({ list, ccl = [], subject, text, html, replyTo, thre
   }
 }
 // g: { company, amount, overdue, bills:[{bill_no,bill_date,due_date,days,amount}] }
+const dueWhen = b => b.days === 0 ? 'today' : b.days < 0 ? `in ${-b.days} day${b.days === -1 ? '' : 's'}` : `${b.days} days overdue`;
 export function reminderText(g) {
+  if (g.mode === 'due') return `Dear ${g.company}, this is a gentle reminder from Bharat Steel (Chennai) Pvt. Ltd. An amount of ${inr(g.amount)} is outstanding in your account with us against ${g.bills.length} bill(s), the first due on ${dmy(g.bills[0]?.due_date)}. Kindly arrange the payment on or before the due date. Please ignore this message if already paid. For queries call 044 6791 7800.`;
   return `Dear ${g.company}, this is a gentle reminder from Bharat Steel (Chennai) Pvt. Ltd. An amount of ${inr(g.amount)} is overdue in your account with us against ${g.bills.length} bill(s) past the due date. Kindly arrange the payment at the earliest. Please ignore this message if already paid. For queries call 044 6791 7800.`;
 }
 // With a statement link: the statement PICTURE template first (image header {{statement}} = /s/<token>.png),
 // then the PDF template (document header), then the text-only reminder — whichever WATI has approved.
 export async function sendReminderWhatsApp(phone, g, pdfUrl) {
   const body = { company: g.company, amount: inr(g.amount), bills: g.bills.length };
+  // nothing overdue yet: the overdue templates' wording would be wrong, so use the "due" template (text, with the statement link)
+  if (g.mode === 'due') return watiTemplate(phone, await tplName('ardue'), { ...body, due: dmy(g.bills[0]?.due_date), link: pdfUrl || appUrl() }, 'crm_ar');
   if (pdfUrl) {
     const hard = m => /flagged the number as invalid|No valid mobile|not set up/.test(m || '');
     const nI = await tplName('arimg'), nP = await tplName('arpdf'), why = x => String(x.message || '').replace(/^WhatsApp failed: /, '').slice(0, 110);
@@ -373,7 +378,7 @@ export async function sendReminderEmail(to, g, logoUrl, pdf) {
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   if (!list.length) return { ok: false, message: 'No valid email address' };
   const rows = g.bills.map(b => `<tr><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(b.bill_no)}</td><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(dmy(b.bill_date))}</td>
-    <td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(dmy(b.due_date))}</td><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;text-align:right;${b.days > 0 ? 'color:#B42318;font-weight:bold' : ''}">${b.days > 0 ? b.days : '-'}</td>
+    <td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(dmy(b.due_date))}</td><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;text-align:right;${b.days > 0 ? 'color:#B42318;font-weight:bold' : ''}">${g.mode === 'due' ? dueWhen(b) : b.days > 0 ? b.days : '-'}</td>
     <td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;text-align:right">${inr(b.amount)}</td></tr>`).join('');
   const html = `<!doctype html><html><body style="margin:0;background:#F4F6F8;font-family:Arial,Helvetica,sans-serif;color:#1E1D1D">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F4F6F8;padding:24px 0"><tr><td align="center">
@@ -382,23 +387,23 @@ export async function sendReminderEmail(to, g, logoUrl, pdf) {
   <tr><td style="padding:22px 28px 6px"><img src="${esc(logoUrl)}" alt="Bharat Steel (Chennai) Pvt. Ltd." height="44" style="display:block;height:44px"></td></tr>
   <tr><td style="padding:10px 28px 0;font-size:15px;line-height:1.55">
     <p style="margin:0 0 12px">Dear <b>${esc(g.company)}</b>,</p>
-    <p style="margin:0 0 12px">This is a gentle reminder that an amount of <b style="color:#B42318">${inr(g.amount)}</b> is overdue in your account with Bharat Steel (Chennai) Pvt. Ltd. The bills past their due date are listed below.</p>
+    <p style="margin:0 0 12px">This is a gentle reminder that an amount of <b style="color:#B42318">${inr(g.amount)}</b> ${g.mode === 'due' ? 'is outstanding in your account with Bharat Steel (Chennai) Pvt. Ltd. The open bills and their due dates are listed below.' : 'is overdue in your account with Bharat Steel (Chennai) Pvt. Ltd. The bills past their due date are listed below.'}</p>
   </td></tr>
   <tr><td style="padding:4px 28px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;border-collapse:collapse">
-    <tr style="background:#0A2B66;color:#ffffff"><th align="left" style="padding:7px 8px">Bill no.</th><th align="left" style="padding:7px 8px">Bill date</th><th align="left" style="padding:7px 8px">Due date</th><th align="right" style="padding:7px 8px">Days overdue</th><th align="right" style="padding:7px 8px">Outstanding</th></tr>
+    <tr style="background:#0A2B66;color:#ffffff"><th align="left" style="padding:7px 8px">Bill no.</th><th align="left" style="padding:7px 8px">Bill date</th><th align="left" style="padding:7px 8px">Due date</th><th align="right" style="padding:7px 8px">${g.mode === 'due' ? 'Due' : 'Days overdue'}</th><th align="right" style="padding:7px 8px">Outstanding</th></tr>
     ${rows}
-    <tr><td colspan="4" style="padding:8px;font-weight:bold;border-top:2px solid #0A2B66">Total overdue</td><td style="padding:8px;text-align:right;font-weight:bold;border-top:2px solid #0A2B66">${inr(g.amount)}</td></tr>
+    <tr><td colspan="4" style="padding:8px;font-weight:bold;border-top:2px solid #0A2B66">${g.mode === 'due' ? 'Total outstanding' : 'Total overdue'}</td><td style="padding:8px;text-align:right;font-weight:bold;border-top:2px solid #0A2B66">${inr(g.amount)}</td></tr>
   </table></td></tr>
-  <tr><td style="padding:16px 28px 24px;font-size:14px;line-height:1.55">Kindly arrange the payment at the earliest and share the payment details by reply to this email. Please ignore this reminder if the payment has already been made.<br><br>For any clarification call 044 6791 7800 or WhatsApp <a href="https://wa.me/919500680093" style="color:#01578C">+91 95006 80093</a>.<br><br>Regards,<br><b>Accounts – Bharat Steel (Chennai) Pvt. Ltd.</b></td></tr>
+  <tr><td style="padding:16px 28px 24px;font-size:14px;line-height:1.55">${g.mode === 'due' ? 'Kindly arrange the payment on or before the due date' : 'Kindly arrange the payment at the earliest'} and share the payment details by reply to this email. Please ignore this reminder if the payment has already been made.<br><br>For any clarification call 044 6791 7800 or WhatsApp <a href="https://wa.me/919500680093" style="color:#01578C">+91 95006 80093</a>.<br><br>Regards,<br><b>Accounts – Bharat Steel (Chennai) Pvt. Ltd.</b></td></tr>
   <tr><td style="background:#F4F6F8;padding:14px 28px;font-size:11.5px;color:#5b6475;line-height:1.5">No.147, Survey No. 133, Thirunilai Village, Ponneri Taluk, Chennai - 600103 · 044 6791 7800 · info@bharatsteels.in · www.bharatsteels.in</td></tr>
 </table></td></tr></table></body></html>`;
-  const text = `${reminderText(g)}\n\n${g.bills.map(b => `${b.bill_no}  dt ${dmy(b.bill_date)}  due ${dmy(b.due_date)}  ${inr(b.amount)}${b.days > 0 ? `  (${b.days} days overdue)` : ''}`).join('\n')}\n\nRegards,\nAccounts – Bharat Steel (Chennai) Pvt. Ltd.`;
+  const text = `${reminderText(g)}\n\n${g.bills.map(b => `${b.bill_no}  dt ${dmy(b.bill_date)}  due ${dmy(b.due_date)}  ${inr(b.amount)}${g.mode === 'due' ? `  (due ${dueWhen(b)})` : b.days > 0 ? `  (${b.days} days overdue)` : ''}`).join('\n')}\n\nRegards,\nAccounts – Bharat Steel (Chennai) Pvt. Ltd.`;
   try {
     const from = env('SMTP_FROM', 'info@bharatsteels.in');
     const cc = env('AR_REMINDER_CC');
     await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: env('AR_REMINDER_REPLY_TO', from), to: list, ...(cc ? { cc } : {}),
-      subject: `Payment reminder – ${inr(g.amount)} overdue | ${g.company}`, text, html,
-      attachments: pdf ? [{ filename: `Statement of overdue bills - ${String(g.company).replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf`, content: pdf, contentType: 'application/pdf' }] : [] });
+      subject: `Payment reminder – ${inr(g.amount)} ${g.mode === 'due' ? 'outstanding' : 'overdue'} | ${g.company}`, text, html,
+      attachments: pdf ? [{ filename: `Statement of ${g.mode === 'due' ? 'outstanding' : 'overdue'} bills - ${String(g.company).replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf`, content: pdf, contentType: 'application/pdf' }] : [] });
     return { ok: true, message: 'Email sent to ' + list.join(', ') + (pdf ? ' (statement PDF attached)' : '') };
   } catch (e) {
     _tx = null;

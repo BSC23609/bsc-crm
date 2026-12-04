@@ -48,14 +48,14 @@ export function arStatementPng(cfg, s) {
   let y = Math.max(130, hy + 6);
   hr(y, NAVY, 3); y += 42;
 
-  T('STATEMENT OF OVERDUE BILLS', L, y, { b: 1, s: 28, c: NAVY });
+  T(s.mode === 'due' ? 'STATEMENT OF OUTSTANDING BILLS' : 'STATEMENT OF OVERDUE BILLS', L, y, { b: 1, s: 28, c: NAVY });
   T(dmy(s.at), R, y, { s: 20, a: 'right', c: MUTED }); y += 48;
   T(`Dear ${s.company},`, L, y, { b: 1, s: 23 }); y += 40;
-  y = para(`This is a gentle reminder that an amount of ${inr0(s.amount)} is overdue in your account with ${(C.companyName ? titleCase(C.companyName) : 'Bharat Steel (Chennai) Pvt. Ltd.').replace(/\.$/, '')}. The bills past their due date are listed below.`, y, { s: 22 });
+  y = para(`This is a gentle reminder that an amount of ${inr0(s.amount)} is ${s.mode === 'due' ? 'outstanding' : 'overdue'} in your account with ${(C.companyName ? titleCase(C.companyName) : 'Bharat Steel (Chennai) Pvt. Ltd.').replace(/\.$/, '')}. ${s.mode === 'due' ? 'The open bills and their due dates are listed below.' : 'The bills past their due date are listed below.'}`, y, { s: 22 });
   y += 14;
 
   // bills table
-  const cols = [['Bill no.', 0.17, 'left'], ['Bill date', 0.2, 'left'], ['Due date', 0.2, 'left'], ['Days overdue', 0.19, 'right'], ['Outstanding', 0.24, 'right']].map(([h, f, a]) => [h, IW * f, a]);
+  const cols = [['Bill no.', 0.17, 'left'], ['Bill date', 0.2, 'left'], ['Due date', 0.2, 'left'], [s.mode === 'due' ? 'Due' : 'Days overdue', 0.19, 'right'], ['Outstanding', 0.24, 'right']].map(([h, f, a]) => [h, IW * f, a]);
   const cell = (v, i, x, yy, o) => T(v, cols[i][2] === 'right' ? x + cols[i][1] - 14 : x + 14, yy, { ...o, a: cols[i][2] });
   el.push(`<rect x="${L}" y="${y}" width="${IW}" height="46" fill="${NAVY}"/>`);
   { let x = L; cols.forEach(([h, w], i) => { cell(h, i, x, y + 30, { b: 1, s: 19, c: '#FFFFFF' }); x += w; }); }
@@ -63,16 +63,16 @@ export function arStatementPng(cfg, s) {
   s.bills.forEach((bl, n) => {
     if (n % 2) el.push(`<rect x="${L}" y="${y}" width="${IW}" height="44" fill="#FAFBFD"/>`);
     let x = L;
-    [[bl.bill_no], [dmy(bl.bill_date)], [dmy(bl.due_date)], [bl.days, { b: 1, c: RED }], [inr0(bl.amount)]].forEach(([v, o = {}], i) => { cell(v, i, x, y + 29, { s: 20, ...o }); x += cols[i][1]; });
+    [[bl.bill_no], [dmy(bl.bill_date)], [dmy(bl.due_date)], s.mode === 'due' ? [bl.days === 0 ? 'today' : bl.days < 0 ? `in ${-bl.days}d` : `${bl.days}d late`] : [bl.days, { b: 1, c: RED }], [inr0(bl.amount)]].forEach(([v, o = {}], i) => { cell(v, i, x, y + 29, { s: 20, ...o }); x += cols[i][1]; });
     y += 44; hr(y, '#E3E8F0', 1.2);
   });
   el.push(`<rect x="${L}" y="${y}" width="${IW}" height="52" fill="${SHADE}"/>`);
-  T('Total overdue', L + 14, y + 34, { b: 1, s: 22 });
+  T(s.mode === 'due' ? 'Total outstanding' : 'Total overdue', L + 14, y + 34, { b: 1, s: 22 });
   T(inr0(s.amount), R - 14, y + 34, { b: 1, s: 24, a: 'right', c: RED });
   y += 84;
   y = para(inWords(s.amount), y, { s: 18, c: MUTED });
   if (s.notDue > 0) y = para(`Bills not yet due (not included above): ${inr0(s.notDue)}`, y + 4, { s: 18, c: MUTED });
-  y = para('Kindly arrange the payment at the earliest. Please ignore this reminder if the payment has already been made.', y + 14, { s: 21 });
+  y = para((s.mode === 'due' ? 'Kindly arrange the payment on or before the due date.' : 'Kindly arrange the payment at the earliest.') + ' Please ignore this reminder if the payment has already been made.', y + 14, { s: 21 });
   y += 10;
 
   // bank details + sign-off
