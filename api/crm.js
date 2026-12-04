@@ -776,6 +776,16 @@ export default route(async (req, res) => {
   if (b.action === 'quote_send') {
     try { return send(res, 200, await sendQuote(sql, await loadConfig(), me, Number(b.id), b)); } catch (e) { return send(res, 400, { error: e.message }); }
   }
+  if (b.action === 'quote_delete') {   // admin: remove a wrong / test quotation for good
+    if (!isAdmin(me)) throw fail(403, 'Only an admin can delete a quotation');
+    const [q] = await sql`SELECT id, ref, company FROM crm_quotes WHERE id = ${Number(b.id)}`;
+    if (!q) return send(res, 200, { ok: true });
+    await sql`UPDATE crm_mail_party SET quote_id = NULL WHERE quote_id = ${q.id}`;
+    await sql`UPDATE crm_quotes SET parent_id = NULL WHERE parent_id = ${q.id}`;
+    await sql`DELETE FROM crm_quotes WHERE id = ${q.id}`;
+    await audit(me.email, 'quote_delete', { ref: q.ref, company: q.company });
+    return send(res, 200, { ok: true, ref: q.ref });
+  }
   if (b.action === 'quote_status') {
     try { await setQuoteStatus(sql, me, Number(b.id), String(b.status), b.reason); return send(res, 200, { ok: true }); } catch (e) { return send(res, 400, { error: e.message }); }
   }
