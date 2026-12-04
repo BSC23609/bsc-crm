@@ -21,6 +21,8 @@ export function gstMode(cfg, { state, gstin }) {
   return String(state).trim().toLowerCase() === String(cfg.quote.homeState || '').toLowerCase() ? 'intra' : 'inter';
 }
 
+export const PLATE_SHEET = /\b(plates?|sheets?|plt|chequered)\b/i;   // no cutting charge on these
+export const CUTTING = /\bcut/i;
 const MT_UNIT = /^(mt|mts|ton|tons|tonne|tonnes|tonnage)$/i;
 // lines: [{item_code, description, hsn, uom, qty, rate, disc}] -> amounts, subtotal, GST, round-off, total
 export function computeQuote(cfg, q) {
@@ -36,9 +38,11 @@ export function computeQuote(cfg, q) {
   // other charges (cutting / loading / transport…), all taxable. Old quotations only had one freight figure.
   // a charge is per MT (rate × total MT of the quotation) or a lump sum; saved before Dec 2026 = lump sum
   const mtQty = r2(lines.reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? l.qty / 1000 : l.qty), 0) * 1000) / 1000;   // all charges on the total quantity of all lines (Kg lines in tonnes)
+  // cutting charges: plates and sheets are not charged for cutting, so their tonnage is left out
+  const cutQty = r2(lines.filter(l => !PLATE_SHEET.test(`${l.description || ''} ${l.item_code || ''}`)).reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? l.qty / 1000 : l.qty), 0) * 1000) / 1000;
   let charges = (Array.isArray(q.charges) ? q.charges : []).map(c => {
-    const basis = c.basis === 'mt' ? 'mt' : 'lump', rate = r2(Math.max(0, Number(c.rate) || 0));
-    return basis === 'mt' ? { label: clean(c.label, 60), basis, rate, qty: mtQty, amount: r2(rate * mtQty) } : { label: clean(c.label, 60), basis, amount: r2(Math.max(0, Number(c.amount) || 0)) };
+    const basis = c.basis === 'mt' ? 'mt' : 'lump', rate = r2(Math.max(0, Number(c.rate) || 0)), cq = CUTTING.test(c.label || '') ? cutQty : mtQty;
+    return basis === 'mt' ? { label: clean(c.label, 60), basis, rate, qty: cq, amount: r2(rate * cq) } : { label: clean(c.label, 60), basis, amount: r2(Math.max(0, Number(c.amount) || 0)) };
   }).filter(c => c.label && c.amount);
   if (!Array.isArray(q.charges) && Number(q.freight) > 0) charges = [{ label: q.freight_note ? `Transport charges (${clean(q.freight_note, 60)})` : 'Transport charges', amount: r2(Number(q.freight)) }];
   const freight = r2(charges.reduce((a, c) => a + c.amount, 0));

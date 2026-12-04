@@ -1468,14 +1468,17 @@ function quoteTotals(q) {
   const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
   const lines = q.lines.map(l => ({ ...l, amount: r2((Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - Math.min(100, Number(l.disc) || 0) / 100)) }));
   const mtq = q.lines.reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? (Number(l.qty) || 0) / 1000 : Number(l.qty) || 0), 0);   // charges on the total quantity of all lines (Kg lines in tonnes)
-  const charges = (q.charges || []).map(c => c.basis === 'mt' ? { label: c.label, basis: 'mt', rate: Number(c.rate) || 0, amount: r2((Number(c.rate) || 0) * mtq) } : { label: c.label, basis: 'lump', amount: r2(c.amount) })
+  // cutting charges: plates and sheets are not charged for cutting, so their tonnage is left out
+  const cutq = q.lines.filter(l => !/\b(plates?|sheets?|plt|chequered)\b/i.test(`${l.description || ''} ${l.item_code || ''}`)).reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? (Number(l.qty) || 0) / 1000 : Number(l.qty) || 0), 0);
+  const cq = c => /\bcut/i.test(c.label || '') ? cutq : mtq;
+  const charges = (q.charges || []).map(c => c.basis === 'mt' ? { label: c.label, basis: 'mt', rate: Number(c.rate) || 0, qty: cq(c), amount: r2((Number(c.rate) || 0) * cq(c)) } : { label: c.label, basis: 'lump', amount: r2(c.amount) })
     .filter(c => c.label && c.amount > 0);
   const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0)), freight = r2(charges.reduce((a, c) => a + c.amount, 0)), pct = q.gst_pct === '' || q.gst_pct == null ? 18 : Number(q.gst_pct);
   const g = String(q.gstin || '').trim();
   const intra = /^\d{2}/.test(g) ? g.slice(0, 2) === '33' : !q.state || /^tamil\s*nadu$/i.test(String(q.state).trim());
   const gst = r2((subtotal + freight) * pct / 100), cg = intra ? r2(gst / 2) : 0, exact = r2(subtotal + freight + (intra ? cg + r2(gst - cg) : gst)), total = QDEF.roundOff ? Math.round(exact) : exact;
   return { lines, charges, subtotal, freight, pct, intra, gst, cgst: intra ? r2(gst / 2) : 0, sgst: intra ? r2(gst - r2(gst / 2)) : 0, igst: intra ? 0 : gst, round: r2(total - exact), total,
-    qty: mtq };
+    qty: mtq, cutq };
 }
 
 // Print a PDF without leaving the app: load it in a hidden frame and open the print dialog; if the browser blocks that, open it in a new tab.
@@ -1662,7 +1665,9 @@ function quoteEditor(q0) {
     $$('#qL tr').forEach(tr => { const a = t.lines[+tr.dataset.li]; tr.querySelector('[data-amt]').textContent = inr2(a?.amount); });
     $$('#qCh tr').forEach(tr => { const basis = tr.querySelector('[data-c="basis"]').value, v = Number(tr.querySelector('[data-c="val"]').value) || 0, o = tr.querySelector('[data-camt]');
       tr.querySelector('[data-c="val"]').placeholder = basis === 'mt' ? '₹ per MT' : '₹ total';
-      o.innerHTML = basis === 'mt' ? (v ? `${inr2(v)} × ${num(t.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 })} MT = <b>${inr2(v * t.qty)}</b>` : `<span class="muted">× ${num(t.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 })} MT</span>`) : (v ? `<b>${inr2(v)}</b>` : ''); });
+      const cut = /\bcut/i.test(tr.querySelector('[data-c="label"]')?.value || ''), mq = cut ? t.cutq : t.qty, fm = x => num(x).toLocaleString('en-IN', { maximumFractionDigits: 3 });
+      const why = cut && t.cutq !== t.qty ? ` <span class="muted" title="Plates and sheets have no cutting charge">(plates / sheets left out)</span>` : '';
+      o.innerHTML = basis === 'mt' ? (v ? `${inr2(v)} × ${fm(mq)} MT = <b>${inr2(v * mq)}</b>${why}` : `<span class="muted">× ${fm(mq)} MT</span>${why}`) : (v ? `<b>${inr2(v)}</b>` : ''); });
     const row = (k, v, b) => `<div style="display:flex;justify-content:space-between;padding:3px 0;${b ? 'font-weight:700;font-size:15px;border-top:2px solid #0A2B66;margin-top:4px;padding-top:6px' : ''}"><span class="${b ? '' : 'muted'}">${k}</span><span>${v}</span></div>`;
     $('#qTot').innerHTML = row('Sub total', inr2(t.subtotal)) + t.charges.map(c => row(esc(c.label), inr2(c.amount))).join('')
       + (t.intra ? row(`CGST ${t.pct / 2}%`, inr2(t.cgst)) + row(`SGST ${t.pct / 2}%`, inr2(t.sgst)) : row(`IGST ${t.pct}%`, inr2(t.igst)))
