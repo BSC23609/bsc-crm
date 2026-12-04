@@ -1515,22 +1515,22 @@ function quoteEditor(q0) {
       m.free != null ? `free stock ${num(m.free).toLocaleString('en-IN')} ${m.uom || ''}` : ''].filter(Boolean).join(' · '); };
   const lineRow = (l, i) => `<tr data-li="${i}">
       <td class="small muted">${i + 1}</td>
-      <td style="min-width:240px;position:relative"><input data-f="description" value="${esc(l.description || '')}" placeholder="${ed ? 'Type to search SAP items (e.g. HR plate 10 E350)' : ''}" autocomplete="off" style="width:100%">
+      <td style="position:relative"><input data-f="description" value="${esc(l.description || '')}" placeholder="${ed ? 'Type to search SAP items (e.g. HR plate 10 E350)' : ''}" autocomplete="off" style="width:100%">
         <div class="small muted">${l.item_code ? `SAP ${esc(l.item_code)}` : (l.description ? '<span class="err">not linked to a SAP item</span>' : '')}${l.src && l.src !== l.description ? ` · asked: “${esc(l.src)}”` : ''}</div>
         ${ed && !l.item_code && (l.matches || []).length ? `<div class="small">Did you mean: ${(l.matches || []).slice(0, 3).map((m, k) => `<a href="#" data-pick="${k}">${esc(m.name)}</a>`).join(' · ')}</div>` : ''}
         <div class="small" style="color:#01578C">${esc(hint(l))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
-      <td><input data-f="ftext" value="${esc(l.ftext || '')}" placeholder="X6300" style="width:76px" title="Free text, as in SAP — e.g. the cut length X6300"></td>
-      <td><select data-f="form" style="width:118px">${(() => { const o = ['', ...QFORMS]; if (l.form && !o.includes(l.form)) o.push(l.form);
+      <td><input data-f="ftext" value="${esc(l.ftext || '')}" placeholder="X6300" style="width:64px" title="Free text, as in SAP — e.g. the cut length X6300"></td>
+      <td><select data-f="form" style="width:96px">${(() => { const o = ['', ...QFORMS]; if (l.form && !o.includes(l.form)) o.push(l.form);
         return o.map(x => `<option ${x === (l.form || '') ? 'selected' : ''} value="${esc(x)}">${esc(x || '—')}</option>`).join(''); })()}</select></td>
       <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces"></td>
-      <td class="r"><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><input data-f="tpc" type="text" value="${esc(l.tpc ?? '')}" style="width:96px;text-align:right" title="Tonnage per piece — type it (free text). A number here converts Nos ⇄ Qty."></td>
-      <td><input data-f="qty" type="text" inputmode="decimal" value="${esc(q3(l.qty))}" style="width:86px;text-align:right" title="Quantity in tonnes, 3 decimals — 1.700 = 1.7 MT"></td>
-      <td><select data-f="uom" style="width:96px">${(() => { const u = showUnit(l.uom), o = ['Tonnage', 'Kg'];
+      <td class="r"><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><input data-f="tpc" type="text" value="${esc(l.tpc ?? '')}" style="width:64px;text-align:right" title="Tonnage per piece — type it (free text). A number here converts Nos ⇄ Qty."></td>
+      <td><input data-f="qty" type="text" inputmode="decimal" value="${esc(q3(l.qty))}" style="width:74px;text-align:right" title="Quantity in tonnes, 3 decimals — 1.700 = 1.7 MT"></td>
+      <td><select data-f="uom" style="width:92px">${(() => { const u = showUnit(l.uom), o = ['Tonnage', 'Kg'];
         if (!o.some(x => x.toLowerCase() === String(u).toLowerCase())) o.push(u);   // keep an older unit (Nos, Mtr…) visible on old quotes
         return o.map(x => `<option ${x.toLowerCase() === String(u).toLowerCase() ? 'selected' : ''}>${esc(x)}</option>`).join(''); })()}</select></td>
-      <td><input data-f="rate" type="text" inputmode="decimal" value="${esc(l.rate || '')}" style="width:100px;text-align:right"></td>
-      <td><input data-f="disc" type="number" step="0.01" min="0" max="100" value="${esc(l.disc || '')}" style="width:54px;text-align:right"></td>
+      <td><input data-f="rate" type="text" inputmode="decimal" value="${esc(l.rate || '')}" style="width:84px;text-align:right"></td>
+      <td><input data-f="disc" type="number" step="0.01" min="0" max="100" value="${esc(l.disc || '')}" style="width:44px;text-align:right"></td>
       <td class="r b nowrap" data-amt style="min-width:110px">${inr2(0)}</td>
       <td>${ed ? `<button class="btn sm sec" data-del="${i}" title="Remove line">✕</button>` : ''}</td></tr>`;
   const st = q.status || 'draft';
