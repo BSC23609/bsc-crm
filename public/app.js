@@ -1529,7 +1529,7 @@ const WT = {
 };
 const IS808 = { ISMB: WT.ISMB, ISMC: WT.ISMC };
 // "Form" column, as in the SAP sales order
-const QFORMS = ['Cut to Length', 'Coil', 'Slitting', 'Sheet', 'Plate', 'As per drawing'];
+const QFORMS = ['Bend', 'Std/Full Length', 'Cut Length', 'Coil', 'Sheet/Plate', 'Cut to Length'];   // same list as SAP
 // Tonnage per piece the way SAP works it out: item size + the Free text length (e.g. "HR COIL 5MMX1250" + "X6300"
 // → 5 × 1250 × 6300 mm × 7.85 = 0.309 MT; section kg/m × length). Null when the size is not readable.
 function sapPieceMt(desc, ftext) {
