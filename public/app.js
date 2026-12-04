@@ -1296,6 +1296,38 @@ const QT_L = { draft: 'Draft', sent: 'Sent', accepted: 'Accepted', rejected: 'Re
 const QT_C = { draft: '', sent: 'info', accepted: 'ok', rejected: 'bad', expired: 'warn', superseded: '' };
 let QF = { stage: 'open', owner: '', q: '' };
 const inr2 = v => '₹' + (Number(v) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// SAP Sales Order paste file: the item lines in the exact column order of BSC's SO Contents tab
+// (Item No. · Item Description · Free Text · Form · Quantity · Nos · RATE · Freight · In Stock · Tax Code · Unit Price).
+// Sheet 1 has NO header so the whole block pastes straight into the SO grid; sheet 2 is the same with headers for checking.
+const SAP_SO_COLS = ['Item No.', 'Item Description', 'Free Text', 'Form', 'Quantity', 'Nos', 'RATE', 'Freight', 'In Stock', 'Tax Code', 'Unit Price'];
+async function sapSoXlsx(q) {
+  const lines = (q.lines || []).filter(l => (l.description || '').trim() || l.item_code);
+  if (!lines.length) return toast('No item lines to export');
+  const net = l => { const r = num(l.rate), d = num(l.disc); return d ? Math.round(r * (1 - d / 100) * 100) / 100 : r; };
+  const row = l => [l.item_code || '', l.description || '', l.ftext || '', l.form || '', l.qty === '' || l.qty == null ? null : num(l.qty), l.nos === '' || l.nos == null ? null : num(l.nos),
+    l.rate === '' || l.rate == null ? null : num(l.rate), null, null, null, l.rate === '' || l.rate == null ? null : net(l)];
+  const X = await excel(), wb = new X.Workbook();
+  const fmtRow = (r, ws) => { r.getCell(5).numFmt = '0.000'; r.getCell(6).numFmt = '0'; r.getCell(7).numFmt = '0.00'; r.getCell(11).numFmt = '0.00'; };
+  const ws = wb.addWorksheet('Paste into SAP');
+  lines.forEach((l, i) => { const r = ws.getRow(i + 1); r.values = row(l); fmtRow(r); });
+  [14, 44, 12, 12, 11, 7, 11, 9, 9, 10, 11].forEach((w, i) => ws.getColumn(i + 1).width = w);
+  const ck = wb.addWorksheet('Check (with headers)', { views: [{ state: 'frozen', ySplit: 2 }] });
+  ck.mergeCells(1, 1, 1, SAP_SO_COLS.length);
+  ck.getCell(1, 1).value = `${q.ref || 'Quotation'} — ${q.company || ''} — SAP Sales Order lines`; ck.getCell(1, 1).font = { bold: true, size: 13, color: { argb: 'FF0A2B66' } };
+  const hr = ck.getRow(2); hr.values = SAP_SO_COLS; hr.height = 24;
+  hr.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0A2B66' } }; c.alignment = { vertical: 'middle' }; });
+  lines.forEach((l, i) => { const r = ck.getRow(i + 3); r.values = row(l); fmtRow(r);
+    r.eachCell({ includeEmpty: true }, (c, n) => { if (n > SAP_SO_COLS.length) return; if (i % 2) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F6F8' } };
+      c.border = { bottom: { style: 'hair', color: { argb: 'FFD9DEE6' } } }; });
+    if (!l.item_code) { const c = r.getCell(1); c.value = 'NOT IN SAP'; c.font = { bold: true, color: { argb: 'FFB42318' } }; } });
+  [14, 44, 12, 12, 11, 7, 11, 9, 9, 10, 11].forEach((w, i) => ck.getColumn(i + 1).width = w);
+  const buf = await wb.xlsx.writeBuffer();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  a.download = `${(q.ref || 'quotation').replace(/[^\w.-]+/g, '-')} SAP SO lines.xlsx`; document.body.appendChild(a); a.click(); a.remove();
+  const miss = lines.filter(l => !l.item_code).length;
+  toast(miss ? `Downloaded — ${miss} line${miss === 1 ? ' is' : 's are'} not linked to a SAP item (Item No. empty); pick the SAP item before pasting.` : 'Downloaded — in SAP click Item No. on row 1 and paste (Ctrl+V)', 7000);
+}
+
 async function viewQuotes() {
   loading();
   const d = await api('/api/crm', { action: 'quote_list' });
@@ -1597,6 +1629,7 @@ function quoteEditor(q0) {
       ${q.id && canEdit() && ['sent', 'expired'].includes(st) ? '<button class="btn sec" id="qRej">Rejected…</button><button class="btn sec" id="qAcc">✓ Accepted (order received)</button>' : ''}
       <span class="sp"></span>
       <button class="btn sec" id="qView" title="Save and view the quotation PDF here, then send it">👁 View</button>
+      <button class="btn sec" id="qSo" title="Excel of the item lines in your SAP Sales Order column order — copy and paste into the SO">⤓ SAP SO Excel</button>
       ${q.id ? `<a class="btn sec" href="${esc(q.link)}" target="_blank" rel="noopener">Open PDF</a>` : ''}
       <button class="btn sec" id="qPrint">🖨 Print</button>
       <button class="btn sec" onclick="closeModal()">Close</button>
@@ -1708,6 +1741,7 @@ function quoteEditor(q0) {
     } catch (e) { $('#qErr').textContent = e.message; }
     btn.disabled = false; btn.textContent = '🖨 Print';
   };
+  $('#qSo').onclick = async () => { try { if (ed) { const r = await save(); if (!r) return; } readLines(); await sapSoXlsx(q); } catch (e) { $('#qErr').textContent = e.message; } };
   // View: save (so the PDF matches the screen), then show the PDF inside the CRM with Send / Print / Back to edit
   $('#qView').onclick = async () => {
     const btn = $('#qView'); btn.disabled = true; btn.textContent = 'Preparing…'; $('#qErr').textContent = '';
@@ -1743,11 +1777,13 @@ async function quoteViewModal(id, ed = canEdit()) {
     <div class="acts">
       <button class="btn sec" id="qvBack">← Back to edit</button><span class="sp"></span>
       <a class="btn sec" href="${esc(q.link)}" target="_blank" rel="noopener">Open in new tab</a>
+      <button class="btn sec" id="qvSo">⤓ SAP SO Excel</button>
       <button class="btn sec" id="qvPrint">🖨 Print</button>
       <button class="btn sec" onclick="closeModal()">Close</button>
       ${ed ? '<button class="btn" id="qvSend">Send…</button>' : ''}
     </div>`, 'wide xwide');
   $('#qvBack').onclick = () => openQuote(id);
+  $('#qvSo').onclick = () => sapSoXlsx(q).catch(e => { $('#qvErr').textContent = e.message; });
   $('#qvPrint').onclick = () => printPdf('/q/' + q.token + '?print=' + Date.now(), q.link);
   if ($('#qvSend')) $('#qvSend').onclick = () => sendQuoteModal(id);
 }
