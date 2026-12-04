@@ -1232,7 +1232,7 @@ async function viewEnquiries() {
     <div class="toolbar"><input type="search" id="eq" placeholder="Search ref, company, contact, phone, product" value="${esc(EF.q)}">
       <select id="es">${opts([['open', 'Open (received / quote shared)'], ['all', 'All stages'], ...d.statuses.map(x => [x, ENQ_L[x]])], EF.status, null)}</select>
       <select id="eo">${opts([[S.me.key, 'My enquiries'], ...S.meta.staff.filter(x => x.email !== S.me.key).map(x => [x.email, x.name || x.email])], EF.owner, 'All owners')}</select>
-      <select id="esr">${opts(d.sources, EF.source, 'All sources')}</select>
+      <select id="esr">${opts(d.sources, EF.source, 'All mediums')}</select>
       <span class="sp"></span>${isAdmin() ? '<button class="btn sec" id="eImp" title="Record past enquiries from mail, website, Google Ads and WhatsApp">⤓ Import past enquiries</button>' : ''}${canEdit() ? '<button class="btn sec" id="eOcr" title="Read a PDF or photo of the customer\'s requirement (RFQ, BOM, PO, handwritten note, WhatsApp screenshot)">📄 From PDF / photo</button><input type="file" id="eOcrF" accept="application/pdf,image/*" hidden><button class="btn" id="eNew">+ New enquiry</button>' : ''}<button class="btn sec" id="eX">Export Excel</button></div>
     <div class="tw" id="eT"></div>`;
   let shown = [];
@@ -1241,7 +1241,7 @@ async function viewEnquiries() {
     shown = rows0.filter(e => (EF.status === 'all' || (EF.status === 'open' ? ENQ_OPEN.includes(e.status) : e.status === EF.status))
       && (!EF.owner || e.owner_email === EF.owner) && (!EF.source || e.source === EF.source)
       && (!q || [e.ref, e.company, e.contact, e.phone, e.city, e.gstin, itemsText(e.items), e.sap_name].some(v => norm(v).includes(q))));
-    $('#eT').innerHTML = shown.length ? `<table><tr><th>Ref / date</th><th>Name</th><th>Mobile</th><th>Email</th><th>Requirement</th><th>Source</th><th>Owner</th><th>Transferred to</th><th>Stage</th><th>Next follow-up</th></tr>
+    $('#eT').innerHTML = shown.length ? `<table><tr><th>Ref / date</th><th>Name</th><th>Mobile</th><th>Email</th><th>Requirement</th><th>Medium</th><th>Source</th><th>Owner</th><th>Stage</th><th>Next follow-up</th></tr>
       ${shown.map(e => { const od = e.next_follow && new Date(e.next_follow) < new Date(); return `<tr class="click" data-enq="${e.id}">
         <td class="nowrap"><b>${esc(e.ref)}</b><div class="small muted">${fdate(e.enq_date)}</div></td>
         <td><b>${esc(e.company)}</b><div class="small muted">${esc([e.contact, e.city].filter(Boolean).join(' · '))}</div>
@@ -1279,8 +1279,8 @@ async function viewEnquiries() {
     { h: 'Ref', k: 'ref', w: 13 }, { h: 'Date', k: 'enq_date', fmt: 'date', w: 12 }, { h: 'Company', k: 'company', w: 32 }, { h: 'Contact', k: 'contact', w: 18 },
     { h: 'Mobile', k: 'phone', w: 13 }, { h: 'Email', k: 'email', w: 24 }, { h: 'City', k: 'city', w: 13 }, { h: 'GSTIN', k: 'gstin', w: 17 },
     { h: 'SAP', v: r => r.sap_status === 'existing' ? 'Existing ' + r.card_code : r.sap_status === 'possible' ? 'Check ' + r.suggest_code : 'New', w: 16 },
-    { h: 'Requirement', v: r => itemsText(r.items), w: 44 }, { h: 'Qty (MT)', k: 'total_qty', fmt: 'num', total: true, w: 10 }, { h: 'Source', k: 'source', w: 18 },
-    { h: 'Owner', v: r => staffName(r.first_owner || r.owner_email), w: 20 }, { h: 'Transferred to', v: r => r.transfers ? staffName(r.owner_email) : '', w: 20 }, { h: 'Stage', v: r => ENQ_L[r.status], w: 16 }, { h: 'Quote (₹)', k: 'quote_value', fmt: 'inr', w: 14 },
+    { h: 'Requirement', v: r => itemsText(r.items), w: 44 }, { h: 'Qty (MT)', k: 'total_qty', fmt: 'num', total: true, w: 10 }, { h: 'Medium', k: 'source', w: 18 },
+    { h: 'Source', v: r => staffName(r.first_owner || r.owner_email), w: 20 }, { h: 'Owner', v: r => r.transfers ? staffName(r.owner_email) : '', w: 20 }, { h: 'Stage', v: r => ENQ_L[r.status], w: 16 }, { h: 'Quote (₹)', k: 'quote_value', fmt: 'inr', w: 14 },
     { h: 'Rejection reason', v: r => [r.lost_reason, r.reject_note].filter(Boolean).join(' – '), w: 24 }, { h: 'PO ref', k: 'po_ref', w: 14 }, { h: 'Order date', k: 'order_at', fmt: 'date', w: 12 },
     { h: 'BP created', k: 'bp_at', fmt: 'date', w: 12 }, { h: 'SAP code', k: 'card_code', w: 11 }, { h: 'Next follow-up', v: r => r.next_follow ? fdt(r.next_follow) : '', w: 18 }], shown,
     `Bharat Steel (Chennai) Pvt. Ltd. — Enquiries — ${fdate(today())}`);
@@ -1857,7 +1857,7 @@ async function enquiryModal(id, d, pre = {}) {
     <div class="fg"><div class="f"><label>Enquiry date</label><input type="date" id="eDt" value="${esc(d10(e.enq_date))}"></div>
       <div class="f"><label>Required by</label><input type="date" id="eRb" value="${esc(d10(e.required_by))}"></div>
       <div class="f"><label>Delivery location</label><input id="eDl" value="${esc(e.delivery_at || '')}"></div>
-      <div class="f"><label>Source *</label><select id="eSo">${opts(d.sources, e.source || '', '—')}</select></div>
+      <div class="f"><label>Medium *</label><select id="eSo">${opts(d.sources, e.source || '', '—')}</select></div>
       <div class="f"><label>Source detail</label><input id="eSd" value="${esc(e.source_detail || '')}" placeholder="campaign / referred by / portal"></div></div>
     <div class="f"><label>Remarks</label><textarea id="eR" rows="2">${esc(e.remarks || '')}</textarea></div>
     <div class="f"><label style="display:flex;align-items:center;gap:8px">Attachments ${ed ? '<label class="btn sm sec" style="cursor:pointer;font-weight:500">📎 Add files<input type="file" id="eFile" multiple hidden></label>' : ''}
