@@ -198,8 +198,8 @@ export async function sendOtpWhatsApp(phone, code) {
 // The template as WATI has it (cached 10 min): its {{variables}}, header first then body, so our values can be matched
 // to whatever names (or numbers {{1}} {{2}}) the template was created with.
 const _tpl = new Map(); let _tplList = null, _tplAt = 0;
-async function watiTplList() {
-  if (_tplList && Date.now() - _tplAt < 600000) return _tplList;
+async function watiTplList(fresh = false) {
+  if (!fresh && _tplList && Date.now() - _tplAt < 600000) return _tplList;
   const token = env('WATI_TOKEN'), all = [];
   for (let page = 1; page <= 10; page++) {
     const r = await fetch(`${watiBase()}/api/v1/getMessageTemplates?pageSize=100&pageNumber=${page}`, {
@@ -217,10 +217,12 @@ async function watiTplVars(name) {
   const hit = _tpl.get(name); if (hit && Date.now() - hit.at < 600000) return hit.v;
   let v = null;
   try {
-    const list = await watiTplList();
+    let list = await watiTplList();
     let t = list.find(x => x.elementName === name);
+    if (!t) { list = await watiTplList(true); t = list.find(x => x.elementName === name); }   // template created after the list was cached
     if (!t && name.length >= 12) {
-      const ok = list.filter(x => /approved/i.test(String(x.status || '')));
+      // a renamed copy of OUR template (e.g. "…_image1" for "…_image") — never a different, shorter template such as bsc_payment_due for bsc_payment_due_image
+      const ok = list.filter(x => /approved/i.test(String(x.status || '')) && String(x.elementName || '').length >= name.length);
       for (let n = name.length - 1; n >= 12 && !t; n--) { const c = ok.filter(x => String(x.elementName || '').startsWith(name.slice(0, n))); if (c.length === 1) t = c[0]; else if (c.length > 1) break; }
     }
     if (t) {
@@ -230,7 +232,7 @@ async function watiTplVars(name) {
       v = { name: t.elementName, status: String(t.status || ''), vars: all };
     }
   } catch { /* use our names as they are */ }
-  _tpl.set(name, { at: Date.now(), v }); return v;
+  _tpl.set(name, { at: v ? Date.now() : Date.now() - 540000, v }); return v;   // a miss is retried after a minute
 }
 // our values under the template's own variable names: same names → as they are; otherwise in order (header, then body)
 async function fitParams(template, params) {
@@ -253,8 +255,9 @@ export async function watiTemplate(phone, template, params, tag = 'crm') {
       signal: AbortSignal.timeout(15000)
     });
     const text = await r.text(); let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
-    if (!r.ok) return { ok: false, message: `WhatsApp failed: WATI HTTP ${r.status}${r.status === 401 ? ' (WATI_TOKEN wrong or expired)' : ''} ${text.slice(0, 120)}` };
-    if (d.result === false || d.result === 'false' || d.validWhatsAppNumber === false) return { ok: false, message: 'WhatsApp failed: ' + waWhy(d, text, to) };
+    const tinfo = async () => { const i = await watiTplVars(template); return i ? ` [template "${i.name}" is ${i.status || 'unknown status'} in WATI, variables: ${i.vars.join(', ') || 'none'}]` : ` [template "${template}" not found in WATI]`; };
+    if (!r.ok) return { ok: false, message: `WhatsApp failed: WATI HTTP ${r.status}${r.status === 401 ? ' (WATI_TOKEN wrong or expired)' : ''} ${text.slice(0, 120)}${await tinfo()}` };
+    if (d.result === false || d.result === 'false' || d.validWhatsAppNumber === false) return { ok: false, message: 'WhatsApp failed: ' + waWhy(d, text, to) + (await tinfo()) };
     return { ok: true, message: 'WhatsApp sent to +' + to };
   } catch (e) { return { ok: false, message: 'WhatsApp failed: ' + e.message }; }
 }

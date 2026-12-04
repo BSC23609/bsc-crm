@@ -626,7 +626,7 @@ function remindOneModal(g, ch, contacts, done) {
         $('#oGo').remove();
         $('#oOut').innerHTML = y.message ? `<div class="banner bad">${esc(y.message)}</div>`
           : `<div class="banner ${m && m.ok ? (wa && m.sent < m.total ? 'warn' : 'ok') : 'bad'}" style="margin:8px 0">${m && m.ok ? (wa ? `${inr(y.amount)} reminder sent to ${m.sent} of ${m.total} number${m.total === 1 ? '' : 's'}` : `${inr(y.amount)} reminder mailed`) : 'Not sent'}</div>
-             <div class="small">${esc(m ? m.message : '').split(' · ').map(l => `<div>${/: sent/.test(l) ? '✓' : wa ? '✗' : ''} ${l}</div>`).join('')}</div>
+             <div class="small">${esc(m ? m.message : '').split(' · ').map(l => `<div>${/:\s*(WhatsApp )?sent/i.test(l) ? '✓' : wa ? '✗' : ''} ${l}</div>`).join('')}</div>
              ${y.statement ? `<div class="small" style="margin-top:6px">📄 <a href="${esc(y.statement)}" target="_blank" rel="noopener">View the statement PDF that was sent</a></div>` : ''}`;
         done && done();
       } catch (e) { $('#oErr').textContent = e.message; $('#oOk').disabled = false; $('#oOk').textContent = 'Confirm & send'; }
