@@ -50,6 +50,26 @@ async function graph(path, extraHeaders = {}) {
   }
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Files worth reading in a mail: PDF / image attachments, plus photos pasted into the body (inline images over ~25 KB —
+// smaller ones are logos and signature icons). Returns [{ name, type, data (base64) }] when withData.
+const INLINE_MIN = 25000;
+export async function mailFiles(graphId, { withData = true, max = 5 } = {}) {
+  const box = encodeURIComponent(G().mailbox);
+  const a = await graph(`/users/${box}/messages/${encodeURIComponent(graphId)}/attachments?$select=id,name,contentType,size,isInline`);
+  const list = (a.value || []).filter(x => x['@odata.type'] === '#microsoft.graph.fileAttachment')
+    .map(x => ({ id: x.id, name: x.name || 'file', inline: !!x.isInline, size: x.size || 0, type: String(x.contentType || '').toLowerCase() }))
+    .map(x => ({ ...x, type: ATT_TYPES[x.type] ? x.type : (extType(x.name) || x.type) }))
+    .filter(x => ATT_TYPES[x.type] && x.size <= 4.5e6 && (!x.inline || (ATT_TYPES[x.type] === 'image' && x.size >= INLINE_MIN)))
+    .slice(0, max);
+  if (!withData) return list;
+  const out = [];
+  for (const f of list) {
+    try { const d = await graph(`/users/${box}/messages/${encodeURIComponent(graphId)}/attachments/${encodeURIComponent(f.id)}`);
+      if (d.contentBytes) out.push({ ...f, type: f.type === 'image/jpg' ? 'image/jpeg' : f.type, data: d.contentBytes }); } catch { /* skip that file */ }
+  }
+  return out;
+}
 const SELECT = 'id,internetMessageId,receivedDateTime,from,sender,toRecipients,ccRecipients,subject,body,hasAttachments,isDraft,internetMessageHeaders';
 
 /* ---------------- quick filter (no AI) ---------------- */
@@ -262,10 +282,11 @@ async function handle(sql, M, m, stats) {
 
   // attachment names first (cheap) so Claude knows what is attached
   let atts = [];
-  if (m.hasAttachments) {
+  if (m.hasAttachments || /<img[^>]+src=["']?cid:/i.test(m.body?.content || '')) {
     try {
       const a = await graph(`/users/${encodeURIComponent(G().mailbox)}/messages/${encodeURIComponent(m.id)}/attachments?$select=id,name,contentType,size,isInline`);
-      atts = (a.value || []).filter(x => !x.isInline && x['@odata.type'] === '#microsoft.graph.fileAttachment').map(x => ({ id: x.id, name: x.name, type: (x.contentType || '').toLowerCase(), size: x.size }));
+      atts = (a.value || []).filter(x => x['@odata.type'] === '#microsoft.graph.fileAttachment' && (!x.isInline || ((x.size || 0) >= INLINE_MIN && /^image\//i.test(x.contentType || ''))))
+        .map(x => ({ id: x.id, name: x.name, type: (x.contentType || '').toLowerCase(), size: x.size, inline: !!x.isInline }));   // photos pasted in the body count too
     } catch { /* names are optional */ }
   }
   const head = `From: ${fromName} <${from}>\nTo: ${(m.toRecipients || []).map(r => r.emailAddress?.address).join(', ')}\nDate: ${m.receivedDateTime}\nSubject: ${m.subject || ''}\n`
@@ -273,7 +294,7 @@ async function handle(sql, M, m, stats) {
   let { x, tokens } = await claude([{ type: 'text', text: head + bodyText.slice(0, 14000) }]);
 
   // second look with the PDFs / images when the mail is from a customer and the files are likely useful
-  const readable = atts.map(a => ({ ...a, type: ATT_TYPES[a.type] ? a.type : extType(a.name) })).filter(a => ATT_TYPES[a.type] && a.size <= 4.5e6).slice(0, 3);
+  const readable = atts.map(a => ({ ...a, type: ATT_TYPES[a.type] ? a.type : extType(a.name) })).filter(a => ATT_TYPES[a.type] && a.size <= 4.5e6).slice(0, 4);
   if (x.is_customer && readable.length && x.attachments_worth_reading !== false) {
     const blocks = [];
     for (const a of readable) {

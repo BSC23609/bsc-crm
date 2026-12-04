@@ -4,7 +4,8 @@ import crypto from 'node:crypto';
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
-import { runMailSync, mailStatus, sapCheck } from './_mail.js';
+import { runMailSync, mailStatus, sapCheck, mailFiles } from './_mail.js';
+import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
 import { autoEnquiry, toItems, enqSource, mailSource, ensureLead } from './_autoenq.js';
@@ -552,7 +553,7 @@ export default route(async (req, res) => {
     if (!p) throw fail(404, 'Not found');
     const cfg = await loadConfig();
     // only the customer's latest mail counts: its items, and the quotation is sent back as a reply to it (older mails are ignored)
-    const [cur] = await sql`SELECT id, extracted FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
+    const [cur] = await sql`SELECT id, graph_id, extracted, has_attachments, attachments FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
     if (p.quote_id && !b.again) {
       const [q] = await sql`SELECT id, ref, status, mail_id FROM crm_quotes WHERE id = ${p.quote_id}`;
       if (q && (!cur || !q.mail_id || q.mail_id === cur.id)) return send(res, 200, { existing: q });   // a newer mail since → new quotation
@@ -583,8 +584,19 @@ export default route(async (req, res) => {
         card_code: sapC?.card_code || null, quote_date: today, lines, freight: 0, gst_pct: cfg.quote.gstPct, terms: '', delivery: cfg.quote.delivery || '', payment: cfg.quote.payment || '',
         notes: '', owner_email: me.email, source_doc: { name: 'Mail to info@bharatsteels.in', doc_type: 'email' }, create_enquiry: true };
     }
+    // PDFs / photos attached to that mail or pasted in its body: read each like an uploaded RFQ (sizes, weights) — these lines replace the ones from the mail text
+    const read = [];
+    if (cur?.graph_id && b.files !== false) {
+      const files = await mailFiles(cur.graph_id).catch(e => { read.push({ error: e.message }); return []; });
+      const got = await Promise.all(files.slice(0, 4).map(f => ocrDocument({ data: f.data, type: f.type, name: f.name })
+        .then(x => ({ name: f.name, inline: f.inline, lines: x.lines || [] })).catch(e => ({ name: f.name, inline: f.inline, lines: [], error: /No items/.test(e.message) ? 'no steel items' : e.message }))));
+      read.push(...got);
+      const fl = got.flatMap(g => g.lines.map(l => ({ ...l, src: [l.src, g.name].filter(Boolean).join(' · ') })));
+      if (fl.length) d.lines = fl.slice(0, 60);
+    }
     if (!d.lines?.length) d.lines = [{ uom: 'MT', qty: 0, rate: 0 }];
     d.mail_party_id = p.id; d.mail_id = cur?.id || null;
+    d._files = read.map(r => ({ name: r.name, inline: r.inline, lines: r.lines?.length || 0, error: r.error || null }));
     return send(res, 200, { draft: { ...d, ...computeQuote(cfg, d), lines: d.lines.map(l => ({ ...l, ...computeQuote(cfg, { lines: [l] }).lines[0], matches: l.matches })) } });
   }
   if (b.action === 'mail_regret') {   // we can't supply: polite regret mail + enquiry recorded as rejected with the reason
@@ -650,6 +662,30 @@ export default route(async (req, res) => {
       owner_email: me.email, source_doc: { name: clean(f.name, 120), type: f.type, doc_type: x.doc_type, doc_ref: x.doc_ref } };
     return send(res, 200, { draft: { ...d, ...computeQuote(cfg, d), lines: x.lines.map(l => ({ ...l, ...computeQuote(cfg, { lines: [l] }).lines[0], matches: l.matches })) },
       sap: { status: chk.status, code: chk.code || chk.suggest || null, name: chk.name || null } });
+  }
+  if (b.action === 'quote_from_file') {   // a file on a lead (customer's WhatsApp photo / PDF, or one the team attached) read into a quotation for that lead
+    const [f] = await sql`SELECT * FROM crm_files WHERE id = ${Number(b.file_id)} AND kind IN ('lead', 'wa')`;
+    const [l] = await sql`SELECT * FROM crm_leads WHERE id = ${Number(b.lead_id)}`;
+    if (!f || !l) return send(res, 404, { error: 'File or lead not found' });
+    const type = String(f.content_type || '').toLowerCase();
+    if (!/^(application\/pdf|image\/(jpeg|png|webp))$/.test(type)) return send(res, 400, { error: 'Only a PDF, JPG, PNG or WEBP can be read into a quotation' });
+    let buf;
+    try {
+      if (!f.pathname || blobAccess() === 'public') buf = Buffer.from(await (await fetch(f.url, { signal: AbortSignal.timeout(30000) })).arrayBuffer());
+      else { const r = await blobGet(f.pathname, { access: 'private' }); if (!r || r.statusCode !== 200) throw new Error('not in storage'); buf = Buffer.from(await new Response(r.stream).arrayBuffer()); }
+    } catch (e) { return send(res, 400, { error: 'Could not open the file: ' + e.message }); }
+    if (buf.length > 4.5e6) return send(res, 400, { error: 'File is too large to read (over 4.5 MB)' });
+    const cfg = await loadConfig();
+    let x; try { x = await ocrDocument({ data: buf.toString('base64'), type, name: f.name }); } catch (e) { return send(res, 400, { error: e.message }); }
+    const cu = x.customer || {};
+    const [enq] = await sql`SELECT id FROM crm_enquiries WHERE lead_id = ${l.id} AND status IN ('received', 'quoted') ORDER BY id DESC LIMIT 1`;
+    const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+    const d = { company: l.company || cu.company || '', contact: l.contact || cu.contact || '', phone: phoneDigits(l.phone) || phoneDigits(cu.phone) || '', email: l.email || cu.email || '',
+      gstin: String(l.gstin || cu.gstin || '').toUpperCase(), address: l.address || cu.address || '', city: l.city || cu.city || '', state: l.state || cu.state || '', pincode: l.pincode || cu.pincode || '',
+      card_code: l.card_code || null, lead_id: l.id, enquiry_id: enq?.id || null, create_enquiry: !enq, quote_date: today, lines: x.lines, freight: 0, gst_pct: cfg.quote.gstPct, terms: '',
+      delivery: x.delivery || cfg.quote.delivery || '', payment: x.payment || cfg.quote.payment || '', notes: [x.doc_ref && `Your ref: ${x.doc_ref}`, x.remarks].filter(Boolean).join('\n'),
+      owner_email: l.owner_email || me.email, source_doc: { name: clean(f.name, 120), type, doc_type: x.doc_type, doc_ref: x.doc_ref } };
+    return send(res, 200, { draft: { ...d, ...computeQuote(cfg, d), lines: x.lines.map(ln => ({ ...ln, ...computeQuote(cfg, { lines: [ln] }).lines[0], matches: ln.matches })) } });
   }
   if (b.action === 'enq_ocr') {   // read a customer's PDF / photo (RFQ, BOM, PO, handwritten note, WhatsApp screenshot) into a new enquiry
     const f = b.file || {};

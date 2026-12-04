@@ -748,15 +748,18 @@ function mailList(mails) {
 }
 // Mail enquiry → quotation (lines matched to the SAP item master) or a regret mail
 async function quoteFromMail(id, again) {
-  toast('Matching the mail requirement to SAP items…');
+  modal(`<h2>Reading the mail…</h2><p class="muted">Claude is reading the customer's latest mail, its PDF / photo attachments and any photos pasted in the mail, and matching each item to the SAP item master. This can take up to a minute.</p><div class="empty">⏳</div>`);
   try {
     const r = await api('/api/crm', { action: 'mail_quote_draft', id, again: !!again });
     if (r.existing) {
+      closeModal();
       if (confirm(`${r.existing.ref} (${QT_L[r.existing.status] || r.existing.status}) was already made from this mail.\n\nOK = open ${r.existing.ref}\nCancel = make a new quotation`)) return openQuote(r.existing.id);
       return quoteFromMail(id, true);
     }
+    const fs = r.draft._files || [];
     quoteEditor(r.draft);
-  } catch (e) { toast(e.message, 5000); }
+    if (fs.length) toast('Read: ' + fs.map(f => f.error && !f.name ? f.error : `${f.inline ? 'photo in mail' : f.name} — ${f.error ? f.error : f.lines + ' item(s)'}`).join(' · '), 8000);
+  } catch (e) { closeModal(); toast(e.message, 5000); }
 }
 const REGRET_WHY = { 'MOQ not met': 'the quantity is below our minimum order quantity', 'Product not available': 'this material is currently not available with us',
   'Grade / size not available': 'the required grade / size is currently not available with us', 'Price not matching': 'we are unable to match the expected price',
@@ -1888,9 +1891,15 @@ async function leadFiles(id) {
       ${isImg(f) ? `<a href="/api/files?id=${f.id}" target="_blank" rel="noopener"><img src="/api/files?id=${f.id}" alt="" loading="lazy" style="width:100%;height:110px;object-fit:cover;border-radius:4px;background:#f2f4f7"></a>` : ''}
       <div class="small" style="word-break:break-all"><a href="/api/files?id=${f.id}" target="_blank" rel="noopener">${esc(f.name)}</a></div>
       <div class="small muted">${f.kind === 'wa' ? '💬 sent on WhatsApp' : esc(f.by_name || f.uploaded_by || '')} · ${fdt(f.created_at)}${f.size ? ' · ' + size(f.size) : ''}
-        ${f.uploaded_by === S.me.key || isAdmin() ? ` · <a href="#" data-fdel="${f.id}">delete</a>` : ''}</div></div>`).join('')}</div>`
+        ${f.uploaded_by === S.me.key || isAdmin() ? ` · <a href="#" data-fdel="${f.id}">delete</a>` : ''}</div>
+      ${canEdit() && /^(application\/pdf|image\/(jpeg|png|webp))$/.test(f.content_type || '') ? `<button class="btn sm sec" style="margin-top:4px" data-fq="${f.id}">📄 Make quotation</button>` : ''}</div>`).join('')}</div>`
     : '<div class="small muted">No files yet.</div>')
     + (d.storage.ready ? '' : '<div class="small" style="color:var(--bad,#b42318);margin-top:4px">File storage is not connected in Vercel yet (Storage → Blob), so files cannot be added.</div>');
+  $$('[data-fq]').forEach(bt => bt.onclick = async () => {
+    modal(`<h2>Reading the file…</h2><p class="muted">Claude is reading the items and matching them to the SAP item master. This can take up to a minute.</p><div class="empty">⏳</div>`);
+    try { const r = await api('/api/crm', { action: 'quote_from_file', file_id: +bt.dataset.fq, lead_id: id }); quoteEditor(r.draft); }
+    catch (e) { modal(`<h2>Could not read the file</h2><p class="err">${esc(e.message)}</p><div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`); }
+  });
   $$('[data-fdel]', box).forEach(a => a.onclick = async e => { e.preventDefault(); if (!confirm('Delete this file?')) return;
     await api('/api/crm', { action: 'lead_file_delete', file_id: +a.dataset.fdel }); leadFiles(id); });
   const inp = $('#lFile');
