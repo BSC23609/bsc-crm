@@ -59,7 +59,7 @@ export function arStatementPdf(cfg, s) {
     y = doc.y + 8;
     doc.font('R').fontSize(10).fillColor(INK).text('This is a gentle reminder that an amount of ', L, y, { width: W, continued: true, lineGap: 2 })
       .font('B').fillColor(RED).text(inr0(s.amount), { continued: true })
-      .font('R').fillColor(INK).text(` is overdue in your account with ${C.companyName ? titleCase(C.companyName) : 'Bharat Steel (Chennai) Pvt. Ltd.'}. The bills past their due date are listed below.`);
+      .font('R').fillColor(INK).text(` is overdue in your account with ${(C.companyName ? titleCase(C.companyName) : 'Bharat Steel (Chennai) Pvt. Ltd.').replace(/\.$/, '')}. The bills past their due date are listed below.`);
     y = doc.y + 12;
 
     const cols = [['Bill no.', 0.16, 'left'], ['Bill date', 0.2, 'left'], ['Due date', 0.2, 'left'], ['Days overdue', 0.2, 'right'], ['Outstanding', 0.24, 'right']].map(([h, f, a]) => [h, W * f, a]);

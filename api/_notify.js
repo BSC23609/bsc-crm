@@ -11,6 +11,7 @@ import { loadConfig } from './_lib.js';
 // WhatsApp template names: Admin → WATI override > Vercel env var > default
 export const TEMPLATES = {
   ar: ['WATI_AR_TEMPLATE', 'bsc_payment_reminder', 'Payment reminder (Receivables) — text only, used until the PDF one is approved', '{{company}} {{amount}} {{bills}}'],
+  arimg: ['WATI_AR_IMG_TEMPLATE', 'bsc_payment_statement_img', 'Payment reminder with statement picture (Image header) — sent first', 'header {{statement}} (image) · body {{company}} {{amount}} {{bills}} · sample image: /s/sample.png'],
   arpdf: ['WATI_AR_PDF_TEMPLATE', 'bsc_payment_statement', 'Payment reminder with PDF statement (Document header)', 'header {{statement}} · body {{company}} {{amount}} {{bills}}'],
   feedback: ['WATI_FEEDBACK_TEMPLATE', 'bsc_feedback_request', 'Feedback request', '{{company}} {{invoice}} {{link}}'],
   enq: ['WATI_ENQ_TEMPLATE', 'bsc_enquiry_assigned', 'Enquiry assigned / transferred (to staff)', '{{name}} {{ref}} {{company}} {{details}} {{by}}'],
@@ -319,15 +320,18 @@ async function sendThreaded({ list, ccl = [], subject, text, html, replyTo, thre
 export function reminderText(g) {
   return `Dear ${g.company}, this is a gentle reminder from Bharat Steel (Chennai) Pvt. Ltd. An amount of ${inr(g.amount)} is overdue in your account with us against ${g.bills.length} bill(s) past the due date. Kindly arrange the payment at the earliest. Please ignore this message if already paid. For queries call 044 6791 7800.`;
 }
-// With a statement link: the PDF template first (document header {{statement}}); while that template is not
-// approved in WATI, fall back to the text-only reminder so customers still get it.
+// With a statement link: the statement PICTURE template first (image header {{statement}} = /s/<token>.png),
+// then the PDF template (document header), then the text-only reminder — whichever WATI has approved.
 export async function sendReminderWhatsApp(phone, g, pdfUrl) {
   const body = { company: g.company, amount: inr(g.amount), bills: g.bills.length };
   if (pdfUrl) {
+    const hard = m => /flagged the number as invalid|No valid mobile|not set up/.test(m || '');
+    const i = await watiTemplate(phone, await tplName('arimg'), { statement: pdfUrl.replace(/\.pdf$/i, '.png'), ...body }, 'crm_ar');
+    if (i.ok || hard(i.message)) return { ...i, pdf: i.ok, img: i.ok };
     const r = await watiTemplate(phone, await tplName('arpdf'), { statement: pdfUrl, ...body }, 'crm_ar');
-    if (r.ok || /flagged the number as invalid|No valid mobile|not set up/.test(r.message || '')) return { ...r, pdf: r.ok };
+    if (r.ok || hard(r.message)) return { ...r, pdf: r.ok, message: r.ok ? `${r.message} (as PDF — picture template: ${String(i.message || '').replace(/^WhatsApp failed: /, '').slice(0, 80)})` : r.message };
     const t = await watiTemplate(phone, await tplName('ar'), body, 'crm_ar');
-    return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} (without PDF — WATI said: ${String(r.message || '').replace(/^WhatsApp failed: /, '').slice(0, 90)})` : t.message };
+    return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} (without statement — WATI said: ${String(i.message || '').replace(/^WhatsApp failed: /, '').slice(0, 90)})` : t.message };
   }
   return watiTemplate(phone, await tplName('ar'), body, 'crm_ar');
 }

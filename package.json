@@ -6,6 +6,7 @@
   "description": "Customer CRM - Bharat Steel (Chennai) Pvt. Ltd. (crm.bharatsteels.in, Vercel + Neon, SAP B1 data pushed every 15 min by a scheduled task)",
   "dependencies": {
     "@neondatabase/serverless": "^1.0.0",
+    "@resvg/resvg-js": "^2.6.2",
     "@vercel/blob": "^2.9.0",
     "@vercel/functions": "^3.11.4",
     "nodemailer": "^6.10.1",

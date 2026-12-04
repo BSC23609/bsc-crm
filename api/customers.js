@@ -140,7 +140,7 @@ export default route(async (req, res) => {
           const rs = [];
           for (const p of phones) rs.push({ p, r: await sendReminderWhatsApp(p, g, pdfUrl) });
           const okN = rs.filter(x => x.r.ok).length;
-          return { ok: okN > 0, sent: okN, total: rs.length, pdf: rs.some(x => x.r.pdf), message: rs.map(x => `${x.p}: ${x.r.ok ? (x.r.pdf ? 'sent with PDF statement' : 'sent without PDF (statement template not approved in WATI yet)') : x.r.message}`).join(' · ') };
+          return { ok: okN > 0, sent: okN, total: rs.length, pdf: rs.some(x => x.r.pdf), message: rs.map(x => `${x.p}: ${x.r.ok ? (x.r.img ? 'sent with statement picture' : x.r.pdf ? 'sent with PDF statement' : 'sent without statement (statement template not approved in WATI yet)') : x.r.message}`).join(' · ') };
         };
         const [wa, em] = await Promise.all([b.whatsapp === false ? null : waOne(), b.email === false ? null : sendReminderEmail(email, g, logo, pdf)]);
         await sql`INSERT INTO crm_ar_reminders (card_code, company, amount, overdue, bills, phone, email, wa_ok, email_ok, detail, sent_by)
