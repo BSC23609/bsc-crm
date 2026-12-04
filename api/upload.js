@@ -5,7 +5,7 @@ import { blobReady, blobMode } from './_blob.js';
 
 // Paths:  kyc/<id>/<draftKey>/<file>  (customer filling the public form)   kyc/<id>/staff/<file>  (signed-in staff)
 //         lead/<id>/staff/<file>  (files the sales team attach to a lead)
-const PATH_RE = /^(kyc|lead)\/(\d{1,9})\/(staff|[A-Za-z0-9_-]{12,40})\/[^/]{1,160}$/;
+const PATH_RE = /^(kyc|lead|enq)\/(\d{1,9})\/(staff|[A-Za-z0-9_-]{12,40})\/[^/]{1,160}$/;
 const LEAD_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/gif', 'text/plain', 'text/csv',
   'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip', 'audio/mpeg', 'audio/ogg', 'audio/mp4', 'video/mp4'];
@@ -15,7 +15,7 @@ async function allowed(req, pathname) {
   const m = PATH_RE.exec(pathname);
   if (!m) throw new Error('Bad file path');
   const [, kind, id, key] = m;
-  if (kind === 'lead' && key !== 'staff') throw new Error('Bad file path');
+  if ((kind === 'lead' || kind === 'enq') && key !== 'staff') throw new Error('Bad file path');
   if (key === 'staff') {
     const me = await currentUser(req);
     if (!canEdit(me)) throw new Error('Please sign in');
@@ -45,7 +45,7 @@ export default route(async (req, res) => {
     onBeforeGenerateToken: async pathname => {
       await allowed(req, pathname);
       return { maximumSizeInBytes: MAX, addRandomSuffix: true,
-               allowedContentTypes: pathname.startsWith('lead/') ? LEAD_TYPES : ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'] };
+               allowedContentTypes: /^(lead|enq)\//.test(pathname) ? LEAD_TYPES : ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'] };
     }
   });
   return send(res, 200, json);

@@ -430,6 +430,28 @@ export default route(async (req, res) => {
       WHERE (f.kind = 'lead' AND f.ref = ${String(l.id)}) OR (${p10} <> '' AND f.kind = 'wa' AND f.ref = ${p10}) ORDER BY f.created_at DESC LIMIT 200`;
     return send(res, 200, { rows, storage: { ready: blobReady(), mode: blobMode(), access: blobAccess() } });
   }
+  /* ---------------- Files on an enquiry (plus its lead's files and the customer's WhatsApp pictures) ---------------- */
+  if (b.action === 'enq_files') {
+    const [e] = await sql`SELECT id, lead_id, phone FROM crm_enquiries WHERE id = ${Number(b.id)}`;
+    if (!e) return send(res, 404, { error: 'Enquiry not found' });
+    const p10 = String(e.phone || '').replace(/\D/g, '').slice(-10);
+    const rows = await sql`SELECT f.id, f.kind, f.doc_type, f.name, f.size, f.content_type, f.uploaded_by, f.created_at, u.name AS by_name
+      FROM crm_files f LEFT JOIN crm_users u ON COALESCE(u.email, 'emp:' || lower(u.emp_code), 'uid:' || u.id) = f.uploaded_by
+      WHERE (f.kind = 'enq' AND f.ref = ${String(e.id)}) OR (${e.lead_id || 0}::int > 0 AND f.kind = 'lead' AND f.ref = ${String(e.lead_id || 0)})
+        OR (${p10} <> '' AND f.kind = 'wa' AND f.ref = ${p10}) ORDER BY f.created_at DESC LIMIT 200`;
+    return send(res, 200, { rows, storage: { ready: blobReady(), mode: blobMode(), access: blobAccess() } });
+  }
+  if (b.action === 'enq_file_add') {
+    if (!canEdit(me)) throw fail(403, 'View-only users cannot add files');
+    const id = Number(b.id);
+    const [e] = await sql`SELECT id FROM crm_enquiries WHERE id = ${id}`;
+    if (!e) return send(res, 404, { error: 'Enquiry not found' });
+    let host = ''; try { host = new URL(b.url).hostname; } catch { /* bad */ }
+    if (!host.endsWith('.blob.vercel-storage.com') || !String(b.pathname || '').startsWith(`enq/${id}/staff/`)) return send(res, 400, { error: 'Bad file location' });
+    const [r] = await sql`INSERT INTO crm_files (kind, ref, doc_type, name, size, content_type, url, pathname, uploaded_by)
+      VALUES ('enq', ${String(id)}, 'file', ${clean(b.name, 160) || 'file'}, ${Math.max(0, Number(b.size) || 0)}, ${clean(b.type, 80) || null}, ${b.url}, ${b.pathname}, ${me.email || me.key}) RETURNING id`;
+    return send(res, 200, { ok: true, id: r.id });
+  }
   if (b.action === 'lead_file_add') {
     if (!canEdit(me)) throw fail(403, 'View-only users cannot add files');
     const id = Number(b.id);
@@ -444,7 +466,7 @@ export default route(async (req, res) => {
     return send(res, 200, { ok: true, id: r.id });
   }
   if (b.action === 'lead_file_delete') {
-    const [f] = await sql`SELECT id, url, pathname, uploaded_by, kind FROM crm_files WHERE id = ${Number(b.file_id)} AND kind IN ('lead', 'wa')`;
+    const [f] = await sql`SELECT id, url, pathname, uploaded_by, kind FROM crm_files WHERE id = ${Number(b.file_id)} AND kind IN ('lead', 'wa', 'enq')`;
     if (!f) return send(res, 200, { ok: true });
     if (f.uploaded_by !== (me.email || me.key) && !isAdmin(me)) throw fail(403, 'Only the person who added it (or an admin) can delete it');
     if (f.pathname) { try { await blobDel(f.url); } catch (e) { console.warn('blob delete failed:', e.message); } }
@@ -676,8 +698,9 @@ export default route(async (req, res) => {
       sap: { status: chk.status, code: chk.code || chk.suggest || null, name: chk.name || null } });
   }
   if (b.action === 'quote_from_file') {   // a file on a lead (customer's WhatsApp photo / PDF, or one the team attached) read into a quotation for that lead
-    const [f] = await sql`SELECT * FROM crm_files WHERE id = ${Number(b.file_id)} AND kind IN ('lead', 'wa')`;
-    const [l] = await sql`SELECT * FROM crm_leads WHERE id = ${Number(b.lead_id)}`;
+    const [f] = await sql`SELECT * FROM crm_files WHERE id = ${Number(b.file_id)} AND kind IN ('lead', 'wa', 'enq')`;
+    const [en] = b.enquiry_id ? await sql`SELECT * FROM crm_enquiries WHERE id = ${Number(b.enquiry_id)}` : [];
+    const [l] = b.lead_id ? await sql`SELECT * FROM crm_leads WHERE id = ${Number(b.lead_id)}` : en ? [{ ...en, id: en.lead_id, owner_email: en.owner_email }] : [];
     if (!f || !l) return send(res, 404, { error: 'File or lead not found' });
     const type = String(f.content_type || '').toLowerCase();
     if (!/^(application\/pdf|image\/(jpeg|png|webp))$/.test(type)) return send(res, 400, { error: 'Only a PDF, JPG, PNG or WEBP can be read into a quotation' });
@@ -690,7 +713,7 @@ export default route(async (req, res) => {
     const cfg = await loadConfig();
     let x; try { x = await ocrDocument({ data: buf.toString('base64'), type, name: f.name }); } catch (e) { return send(res, 400, { error: e.message }); }
     const cu = x.customer || {};
-    const [enq] = await sql`SELECT id FROM crm_enquiries WHERE lead_id = ${l.id} AND status IN ('received', 'quoted') ORDER BY id DESC LIMIT 1`;
+    const [enq] = en ? [en] : l.id ? await sql`SELECT id FROM crm_enquiries WHERE lead_id = ${l.id} AND status IN ('received', 'quoted') ORDER BY id DESC LIMIT 1` : [];
     const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
     const d = { company: l.company || cu.company || '', contact: l.contact || cu.contact || '', phone: phoneDigits(l.phone) || phoneDigits(cu.phone) || '', email: l.email || cu.email || '',
       gstin: String(l.gstin || cu.gstin || '').toUpperCase(), address: l.address || cu.address || '', city: l.city || cu.city || '', state: l.state || cu.state || '', pincode: l.pincode || cu.pincode || '',

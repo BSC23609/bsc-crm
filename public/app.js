@@ -1749,6 +1749,8 @@ async function enquiryModal(id, d, pre = {}) {
       <div class="f"><label>Source *</label><select id="eSo">${opts(d.sources, e.source || '', '—')}</select></div>
       <div class="f"><label>Source detail</label><input id="eSd" value="${esc(e.source_detail || '')}" placeholder="campaign / referred by / portal"></div></div>
     <div class="f"><label>Remarks</label><textarea id="eR" rows="2">${esc(e.remarks || '')}</textarea></div>
+    <div class="f"><label style="display:flex;align-items:center;gap:8px">Attachments ${ed ? '<label class="btn sm sec" style="cursor:pointer;font-weight:500">📎 Add files<input type="file" id="eFile" multiple hidden></label>' : ''}
+      <span class="small muted" style="font-weight:400">drawings, BOM, PO, photos — PDF, images, Excel, Word (up to 15 MB each)</span></label><div id="eFiles" class="small muted">${id ? 'Loading…' : ''}</div></div>
     <h3>Owner &amp; status</h3>
     <div class="fg"><div class="f"><label>Enquiry owner *</label><select id="eO">${opts(staffOpts, e.owner_email || S.me.key, null)}</select></div>
       <div class="f"><label>Transfer to</label><select id="eT2">${opts(staffOpts.filter(x => x[0] !== e.owner_email), '', '— keep with owner —')}</select></div>
@@ -1796,6 +1798,15 @@ async function enquiryModal(id, d, pre = {}) {
   if ($('#eQt')) $('#eQt').onclick = () => quoteFromEnquiry(id);
   if ($('#eDel')) $('#eDel').onclick = async () => { if (!confirm(`Delete enquiry ${e.ref}? This cannot be undone.`)) return; await api('/api/crm', { action: 'enq_delete', id }); closeModal(); route(); };
   if ($('#eKyc')) $('#eKyc').onclick = () => inviteKyc({ company: $('#eC').value, contact_person: $('#eP').value, phone: $('#eM').value, email: $('#eE').value });
+  // attachments: an existing enquiry uploads straight away; a new one keeps the files and uploads them right after it is created
+  const pendingFiles = [];
+  if (id) fileBox('enq', id, '#eFiles', '#eFile');
+  else if ($('#eFile')) $('#eFile').onchange = () => {
+    pendingFiles.push(...$('#eFile').files); $('#eFile').value = '';
+    const drawP = () => { $('#eFiles').innerHTML = pendingFiles.map((f, k) => `<span class="chip" style="margin:2px 4px 2px 0">📎 ${esc(f.name)} <a href="#" data-pr="${k}" style="margin-left:4px">✕</a></span>`).join('') + (pendingFiles.length ? '<div class="small muted">Uploaded when you click Create enquiry.</div>' : '');
+      $$('#eFiles [data-pr]').forEach(x => x.onclick = ev => { ev.preventDefault(); pendingFiles.splice(+x.dataset.pr, 1); drawP(); }); };
+    drawP();
+  };
   $('#eGo').onclick = async () => {
     const items = $$('.irow').map(r => ({ product: r.querySelector('.iP').value.trim(), grade: r.querySelector('.iG').value.trim(), size: r.querySelector('.iS').value.trim(),
       qty: r.querySelector('.iQ').value, unit: r.querySelector('.iU').value })).filter(x => x.product);
@@ -1809,6 +1820,7 @@ async function enquiryModal(id, d, pre = {}) {
         owner_email: $('#eO').value, transfer_to: $('#eT2').value, transfer_note: $('#eTn').value, status: $('#eS').value, quote_value: $('#eQv').value,
         lost_reason: $('#eLr').value, reject_note: $('#eRn').value, po_ref: $('#ePo').value, card_code: linkCode, follow_up_at: $('#eFd').value, follow_up_time: $('#eFt').value, follow_up_note: $('#eFn').value, lead_id: e.lead_id || pre.lead_id });
       const n = (r.notified || []).map(x => `${x.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${x.to}${x.ok ? '' : ': ' + x.message}`).join(' · ');
+      if (pendingFiles.length && r.id) { toast(`Uploading ${pendingFiles.length} file(s)…`); const fd = await api('/api/crm', { action: 'enq_files', id: r.id }); await uploadFiles('enq', r.id, pendingFiles, fd.storage); }
       toast(`${r.ref} saved${n ? ' — ' + n : ''}`, n && n.includes('⚠️') ? 6000 : 3000);
       closeModal(); refreshBadges(); route();
     } catch (err) { $('#eErr').textContent = err.message; $('#eGo').disabled = false; }
@@ -1932,44 +1944,50 @@ async function leadModal(l, d) {
 
 // Files on a lead: added by the sales team, or images / documents the customer sent on WhatsApp (saved from WATI)
 let blobMod = null;
-async function leadFiles(id) {
-  const box = $('#lFiles'); if (!box) return;
-  const d = await api('/api/crm', { action: 'lead_files', id });
+const leadFiles = id => fileBox('lead', id, '#lFiles', '#lFile');
+// upload picked files to a lead / enquiry (path <kind>/<id>/staff/<file>) and register them
+async function uploadFiles(kind, id, files, storage) {
+  if (!storage.ready) { toast('File storage is not connected yet'); return; }
+  for (const file of files) {
+    if (file.size > 15 * 1024 * 1024) { toast(file.name + ' is over 15 MB'); continue; }
+    try {
+      if (!blobMod) blobMod = await import('/blob-client.js');
+      const up = storage.mode === 'presigned' ? blobMod.uploadPresigned : blobMod.upload;
+      const safe = (file.name.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+/, '') || 'file').slice(-100);
+      const blob = await up(`${kind}/${id}/staff/${safe}`, file, { access: storage.access, handleUploadUrl: '/api/upload', contentType: file.type || undefined });
+      await api('/api/crm', { action: kind + '_file_add', id, name: file.name, size: file.size, type: file.type, url: blob.url, pathname: blob.pathname });
+    } catch (e) { toast('Upload failed: ' + (e.message || e)); }
+  }
+}
+// Files box on a lead or an enquiry: files the team added, the lead's files and pictures the customer sent on WhatsApp
+async function fileBox(kind, id, boxSel, inputSel) {
+  const box = $(boxSel); if (!box) return;
+  const d = await api('/api/crm', { action: kind + '_files', id });
   const size = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
   const isImg = f => /^image\//.test(f.content_type || '');
   box.className = '';
   box.innerHTML = (d.rows.length ? `<div style="display:flex;flex-wrap:wrap;gap:8px">${d.rows.map(f => `<div class="card" style="margin:0;padding:6px 8px;width:220px">
       ${isImg(f) ? `<a href="/api/files?id=${f.id}" target="_blank" rel="noopener"><img src="/api/files?id=${f.id}" alt="" loading="lazy" style="width:100%;height:110px;object-fit:cover;border-radius:4px;background:#f2f4f7"></a>` : ''}
       <div class="small" style="word-break:break-all"><a href="/api/files?id=${f.id}" target="_blank" rel="noopener">${esc(f.name)}</a></div>
-      <div class="small muted">${f.kind === 'wa' ? '💬 sent on WhatsApp' : esc(f.by_name || f.uploaded_by || '')} · ${fdt(f.created_at)}${f.size ? ' · ' + size(f.size) : ''}
+      <div class="small muted">${f.kind === 'wa' ? '💬 sent on WhatsApp' : esc(f.by_name || f.uploaded_by || '')}${kind === 'enq' && f.kind === 'lead' ? ' · on the lead' : ''} · ${fdt(f.created_at)}${f.size ? ' · ' + size(f.size) : ''}
         ${f.uploaded_by === S.me.key || isAdmin() ? ` · <a href="#" data-fdel="${f.id}">delete</a>` : ''}</div>
-      ${canEdit() && /^(application\/pdf|image\/(jpeg|png|webp))$/.test(f.content_type || '') ? `<button class="btn sm sec" style="margin-top:4px" data-fq="${f.id}">📄 Make quotation</button>` : ''}</div>`).join('')}</div>`
+      ${canEdit() && /^(application\/pdf|image\/(jpeg|png|webp))$/.test(f.content_type || '') ? `<button type="button" class="btn sm sec" style="margin-top:4px" data-fq="${f.id}">📄 Make quotation</button>` : ''}</div>`).join('')}</div>`
     : '<div class="small muted">No files yet.</div>')
     + (d.storage.ready ? '' : '<div class="small" style="color:var(--bad,#b42318);margin-top:4px">File storage is not connected in Vercel yet (Storage → Blob), so files cannot be added.</div>');
-  $$('[data-fq]').forEach(bt => bt.onclick = async () => {
+  box.querySelectorAll('[data-fq]').forEach(bt => bt.onclick = async () => {
     modal(`<h2>Reading the file…</h2><p class="muted">Claude is reading the items and matching them to the SAP item master. This can take up to a minute.</p><div class="empty">⏳</div>`);
-    try { const r = await api('/api/crm', { action: 'quote_from_file', file_id: +bt.dataset.fq, lead_id: id }); quoteEditor(r.draft); }
+    try { const r = await api('/api/crm', { action: 'quote_from_file', file_id: +bt.dataset.fq, ...(kind === 'enq' ? { enquiry_id: id } : { lead_id: id }) }); quoteEditor(r.draft); }
     catch (e) { modal(`<h2>Could not read the file</h2><p class="err">${esc(e.message)}</p><div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`); }
   });
-  $$('[data-fdel]', box).forEach(a => a.onclick = async e => { e.preventDefault(); if (!confirm('Delete this file?')) return;
-    await api('/api/crm', { action: 'lead_file_delete', file_id: +a.dataset.fdel }); leadFiles(id); });
-  const inp = $('#lFile');
+  box.querySelectorAll('[data-fdel]').forEach(a => a.onclick = async e => { e.preventDefault(); if (!confirm('Delete this file?')) return;
+    await api('/api/crm', { action: 'lead_file_delete', file_id: +a.dataset.fdel }); fileBox(kind, id, boxSel, inputSel); });
+  const inp = $(inputSel);
   if (inp) inp.onchange = async () => {
     const files = [...inp.files]; inp.value = '';
     if (!files.length) return;
-    if (!d.storage.ready) return toast('File storage is not connected yet');
-    for (const file of files) {
-      if (file.size > 15 * 1024 * 1024) { toast(file.name + ' is over 15 MB'); continue; }
-      box.insertAdjacentHTML('afterbegin', `<div class="small muted" data-up>Uploading ${esc(file.name)}…</div>`);
-      try {
-        if (!blobMod) blobMod = await import('/blob-client.js');
-        const up = d.storage.mode === 'presigned' ? blobMod.uploadPresigned : blobMod.upload;
-        const safe = (file.name.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+/, '') || 'file').slice(-100);
-        const blob = await up(`lead/${id}/staff/${safe}`, file, { access: d.storage.access, handleUploadUrl: '/api/upload', contentType: file.type || undefined });
-        await api('/api/crm', { action: 'lead_file_add', id, name: file.name, size: file.size, type: file.type, url: blob.url, pathname: blob.pathname });
-      } catch (e) { toast('Upload failed: ' + (e.message || e)); }
-    }
-    leadFiles(id);
+    box.insertAdjacentHTML('afterbegin', `<div class="small muted">Uploading ${files.length} file(s)…</div>`);
+    await uploadFiles(kind, id, files, d.storage);
+    fileBox(kind, id, boxSel, inputSel);
   };
 }
 
