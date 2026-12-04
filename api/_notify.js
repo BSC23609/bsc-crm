@@ -22,8 +22,12 @@ export const TEMPLATES = {
 let _tc = null, _tcAt = 0;
 // WATI answers result:true + validWhatsAppNumber:false when the number has no WhatsApp account
 export function waWhy(d, text, to) {
-  if (d && d.validWhatsAppNumber === false) return `+${to} is not on WhatsApp — check the mobile number`;
-  return (d && (d.info || d.message)) || String(text || '').slice(0, 160);
+  // WATI also raises validWhatsAppNumber:false for template problems (not approved / wrong name / variables), opted-out
+  // contacts etc., so always show WATI's own words instead of guessing "not on WhatsApp".
+  const said = (d && (d.info || d.message || d.error)) || String(text || '').slice(0, 200);
+  if (d && d.validWhatsAppNumber === false)
+    return `WATI could not deliver to +${to} (WATI flagged the number as invalid${said && !/^\{/.test(said) ? ': ' + said : ''}). If the number is on WhatsApp, check the template is Approved in WATI and the contact is not opted out. WATI reply: ${String(text || '').slice(0, 200)}`;
+  return said;
 }
 export async function tplName(key) {
   const [envKey, def] = TEMPLATES[key];
@@ -321,7 +325,7 @@ export async function sendReminderWhatsApp(phone, g, pdfUrl) {
   const body = { company: g.company, amount: inr(g.amount), bills: g.bills.length };
   if (pdfUrl) {
     const r = await watiTemplate(phone, await tplName('arpdf'), { statement: pdfUrl, ...body }, 'crm_ar');
-    if (r.ok || /not on WhatsApp|No valid mobile|not set up/.test(r.message || '')) return { ...r, pdf: r.ok };
+    if (r.ok || /flagged the number as invalid|No valid mobile|not set up/.test(r.message || '')) return { ...r, pdf: r.ok };
     const t = await watiTemplate(phone, await tplName('ar'), body, 'crm_ar');
     return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} (without PDF — WATI said: ${String(r.message || '').replace(/^WhatsApp failed: /, '').slice(0, 90)})` : t.message };
   }
