@@ -11,7 +11,7 @@ import { loadConfig } from './_lib.js';
 // WhatsApp template names: Admin → WATI override > Vercel env var > default
 export const TEMPLATES = {
   ar: ['WATI_AR_TEMPLATE', 'bsc_payment_reminder', 'Payment reminder (Receivables) — text only, used until the PDF one is approved', '{{company}} {{amount}} {{bills}}'],
-  arimg: ['WATI_AR_IMG_TEMPLATE', 'bsc_overdue_statement_image', 'Payment reminder with statement picture (Image header) — sent first', 'header {{statement}} (image) · body {{company}} {{amount}} {{bills}} · sample image: /s/sample.png'],
+  arimg: ['WATI_AR_IMG_TEMPLATE', 'bsc_overdue_statement_image1', 'Payment reminder with statement picture (Image header) — sent first', 'header {{statement}} (image) · body {{company}} {{amount}} {{bills}} · sample image: /s/sample.png'],
   ardue: ['WATI_AR_DUE_TEMPLATE', 'bsc_payment_due', 'Payment reminder when nothing is overdue yet (bills due today / later) — text only', '{{company}} {{amount}} {{bills}} {{due}} {{link}}'],
   arpdf: ['WATI_AR_PDF_TEMPLATE', 'bsc_payment_statement', 'Payment reminder with PDF statement (Document header)', 'header {{statement}} · body {{company}} {{amount}} {{bills}}'],
   feedback: ['WATI_FEEDBACK_TEMPLATE', 'bsc_feedback_request', 'Feedback request', '{{company}} {{invoice}} {{link}}'],
