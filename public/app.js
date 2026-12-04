@@ -47,7 +47,7 @@ function modal(html, cls = '') {
 }
 const closeModal = () => { $('#modalRoot').innerHTML = ''; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
-const loading = () => { $('#main').innerHTML = '<div class="empty">Loading…</div>'; };
+const loading = () => { if (!S.quiet) $('#main').innerHTML = '<div class="empty">Loading…</div>'; };
 const opts = (list, cur, blank = '') => (blank !== null ? `<option value="">${esc(blank)}</option>` : '') + list.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(v) === String(cur ?? '') ? 'selected' : ''}>${esc(l)}</option>`; }).join('');
 function copy(text) { navigator.clipboard.writeText(text).then(() => toast('Copied'), () => prompt('Copy this:', text)); }
 
@@ -312,6 +312,36 @@ function route() {
   fn(...parts.slice(1).map(decodeURIComponent)).catch(e => { $('#main').innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; });
 }
 window.addEventListener('hashchange', route);
+
+/* ---------------- auto refresh ----------------
+   1. New version deployed → the page reloads by itself (or shows a bar if someone is typing / has a window open).
+   2. Lists (dashboard, leads, enquiries, quotations, mail, follow-ups, team) reload their data every 2 minutes, keeping the scroll position.
+   Never while a window (quotation editor, lead…) is open or a box has the cursor, so nothing typed is lost. */
+const APP_V = ((document.querySelector('script[src*="app.js?v="]') || {}).src || '').match(/v=([^&]+)/)?.[1] || '';
+const AUTO_VIEWS = ['', 'leads', 'enq', 'quotes', 'mail', 'followups', 'leadteam', 'kyc', 'feedback'];
+const busy = () => !!$('#modalRoot').children.length || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+let newVersion = false;
+setInterval(async () => {
+  if (document.hidden || !S.me || !APP_V || newVersion) return;
+  try {
+    const t = await (await fetch('/?v=' + Date.now(), { cache: 'no-store' })).text();
+    const v = t.match(/app\.js\?v=([^"&]+)/)?.[1];
+    if (v && v !== APP_V) {
+      newVersion = true;
+      if (!busy()) return location.reload();
+      document.body.insertAdjacentHTML('afterbegin', `<div id="updBar" style="position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9999;background:#0A2B66;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.2)">The CRM was updated — <a href="#" onclick="location.reload();return false" style="color:#fff;font-weight:700;text-decoration:underline">refresh now</a> (save your work first)</div>`);
+    }
+  } catch { /* offline: try again later */ }
+}, 60000);
+setInterval(async () => {
+  if (document.hidden || !S.me || busy()) return;
+  const [path, qs] = location.hash.replace(/^#\/?/, '').split('?'); const p0 = path.split('/')[0];
+  if (!AUTO_VIEWS.includes(p0) || new URLSearchParams(qs || '').get('id')) return;
+  const y = window.scrollY; S.quiet = true;
+  try { await (ROUTES[p0] || viewDash)(...path.split('/').slice(1).map(decodeURIComponent)); refreshBadges(); } catch { /* keep what is on screen */ }
+  finally { S.quiet = false; }
+  window.scrollTo(0, y);
+}, 120000);
 
 /* ---------------- customer list cache + global search ---------------- */
 async function loadCustomers(force) {
