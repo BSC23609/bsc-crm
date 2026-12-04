@@ -1305,7 +1305,10 @@ async function viewQuotes() {
     shown = d.rows.filter(r => (want ? want.includes(r.status) : true) && own(r)
       && (!q || norm([r.ref, r.enquiry_ref, r.company, r.contact, r.city, (r.lines || []).map(l => l.description + ' ' + (l.item_code || '')).join(' ')].join(' ')).includes(q)));
     $('#qcnt').textContent = `${shown.length} quotation${shown.length === 1 ? '' : 's'} · ${inrShort(shown.reduce((a, r) => a + num(r.total), 0))}`;
-    $('#qt').innerHTML = shown.length ? `<div class="tw"><table><tr><th>Date</th><th>Quotation</th><th>Company</th><th>Items</th><th class="r">Qty (MT)</th><th class="r">Total (incl. GST)</th><th>Owner</th><th>Status</th><th>Valid until</th><th></th></tr>
+    // quotations hidden by the Status / Owner filters (e.g. "Handled by" set to another salesperson, or already accepted / revised)
+    const hid = d.rows.filter(r => !shown.includes(r) && (!q || norm([r.ref, r.enquiry_ref, r.company, r.contact, r.city, (r.lines || []).map(l => l.description + ' ' + (l.item_code || '')).join(' ')].join(' ')).includes(q)));
+    const hidNote = hid.length && (q || QF.owner) ? `<div class="banner small" style="margin-bottom:8px">${hid.length} more quotation${hid.length === 1 ? '' : 's'}${q ? ' matching your search' : ''} ${hid.length === 1 ? 'is' : 'are'} hidden by the ${[QF.stage !== 'all' ? 'Status' : '', QF.owner ? 'Owner (' + esc(staffName(QF.owner)) + ')' : ''].filter(Boolean).join(' / ')} filter${hid.length <= 3 ? ` — ${hid.slice(0, 3).map(r => `<b>${esc(r.ref)}</b> ${esc(r.company)} (${QT_L[r.status] || r.status}, ${esc(staffName(r.owner_email))})`).join('; ')}` : ''}. <a href="#" id="qAllF">Show all</a></div>` : '';
+    $('#qt').innerHTML = hidNote + (shown.length ? `<div class="tw"><table><tr><th>Date</th><th>Quotation</th><th>Company</th><th>Items</th><th class="r">Qty (MT)</th><th class="r">Total (incl. GST)</th><th>Owner</th><th>Status</th><th>Valid until</th><th></th></tr>
       ${shown.map(r => { const a = age(r); const exp = r.status === 'sent' && r.valid_until && d10(r.valid_until) < today(); return `<tr class="click" data-qid="${r.id}">
         <td class="nowrap">${fdate(r.quote_date)}${r.status === 'sent' && a !== null ? `<div class="small ${a > 7 ? 'err' : 'muted'}">sent ${a}d ago</div>` : ''}</td>
         <td class="nowrap"><b>${esc(r.ref)}</b>${r.enquiry_ref ? `<div class="small muted">${esc(r.enquiry_ref)}</div>` : ''}</td>
@@ -1315,7 +1318,8 @@ async function viewQuotes() {
         <td><span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}</td>
         <td class="nowrap small ${exp ? 'err' : ''}">${fdate(r.valid_until)}</td>
         <td>${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}</td></tr>`; }).join('')}</table></div>`
-      : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`;
+      : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`);
+    if ($('#qAllF')) $('#qAllF').onclick = e => { e.preventDefault(); $('#qs').value = 'all'; $('#qo').value = ''; draw(); };
     $$('[data-qid]').forEach(r => r.onclick = e => { if (!e.target.closest('button')) openQuote(+r.dataset.qid); });
     $$('[data-qrev]').forEach(b => b.onclick = async () => {
       if (!confirm('Make a new revision of this quotation? The current one stays on record as "Revised".')) return;
