@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 // Activities & follow-ups, leads pipeline, dashboard.
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
-import { emailReady, whatsappReady, appUrl, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
+import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
 import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail, freshGraphId } from './_mail.js';
 import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
@@ -902,6 +902,24 @@ export default route(async (req, res) => {
         await sql`UPDATE crm_activities SET owner_email = ${owner}, reminded_at = NULL, remind_result = NULL WHERE enquiry_id = ${id} AND NOT done`;
       }
       await tell(owner, prev ? 'owner changed' : 'assigned');
+    }
+    // Regret: tell the person the enquiry came from (Source — e.g. Vijayalakshmi, who passed it to Varsha) on WhatsApp, else by mail
+    if (status === 'rejected' && (!prev || prev.status !== 'rejected')) {
+      const [x] = await sql`SELECT COALESCE(transfers->0->>'from', owner_email) AS src FROM crm_enquiries WHERE id = ${id}`;
+      const src = x?.src;
+      if (src && src !== me.email) {
+        const [u] = await sql`SELECT name, mobile, email FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${src}`;
+        const reason = [v.lost, v.reject_note].filter(Boolean).join(' – ') || 'not given';
+        let r = u?.mobile ? await sendEnquiryRegret(u.mobile, { name: (u.name || '').split(' ')[0], ref, company, reason, by: me.name || me.email }) : { ok: false, message: 'no mobile number' };
+        if (!r.ok && u?.email) {
+          const m = await sendPlainEmail({ to: u.email, subject: `Enquiry ${ref} regretted – ${company}`,
+            text: `Hi ${(u.name || '').split(' ')[0] || 'there'},\n\nEnquiry ${ref} from ${company} (${details}) that you passed on has been regretted by ${me.name || me.email}.\nReason: ${reason}\n\nOpen it: ${appUrl()}/#/enq\n\n– BSC CRM` });
+          if (m.ok) r = { ok: true, message: 'by email (WhatsApp: ' + String(r.message || '').slice(0, 80) + ')' };
+        }
+        notes.push({ why: 'regret', to: u?.name || src, ok: r.ok, message: r.message });
+        await sql`INSERT INTO crm_activities (enquiry_id, card_code, type, subject, notes, done, owner_email, created_by)
+          VALUES (${id}, ${card}, 'note', ${'Regretted – ' + reason}, ${(r.ok ? 'Told ' : 'Could not tell ') + (u?.name || src) + (r.ok ? '' : ': ' + r.message)}, true, ${src}, ${me.email})`;
+      }
     }
     await audit(me.email, 'enq_save', { id, ref, status, owner });
     return send(res, 200, { ok: true, id, ref, sap: chk, notified: notes });

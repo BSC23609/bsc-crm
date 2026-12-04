@@ -1248,7 +1248,7 @@ async function viewFollowups() {
 }
 
 /* ================================================================= ENQUIRIES (purchase requests) */
-const ENQ_L = { received: 'Enquiry received', quoted: 'Quote shared', rejected: 'Rejected', order_received: 'Order received', bp_created: 'BP created' };
+const ENQ_L = { received: 'Enquiry received', quoted: 'Quote shared', rejected: 'Regret', order_received: 'Order received', bp_created: 'BP created' };
 const ENQ_C = { received: 'info', quoted: 'warn', rejected: 'bad', order_received: 'ok', bp_created: 'ok' };
 const ENQ_OPEN = ['received', 'quoted'];
 const UNITS = ['MT', 'Kg', 'Nos', 'Sheets', 'Coils', 'Mtr'];
@@ -1337,7 +1337,7 @@ async function viewEnquiries() {
     { h: 'SAP', v: r => r.sap_status === 'existing' ? 'Existing ' + r.card_code : r.sap_status === 'possible' ? 'Check ' + r.suggest_code : 'New', w: 16 },
     { h: 'Requirement', v: r => itemsText(r.items), w: 44 }, { h: 'Qty (MT)', k: 'total_qty', fmt: 'num', total: true, w: 10 }, { h: 'Medium', k: 'source', w: 18 },
     { h: 'Source', v: r => staffName(r.first_owner || r.owner_email), w: 20 }, { h: 'Owner', v: r => r.transfers ? staffName(r.owner_email) : '', w: 20 }, { h: 'Stage', v: r => ENQ_L[r.status], w: 16 }, { h: 'Quote (₹)', k: 'quote_value', fmt: 'inr', w: 14 },
-    { h: 'Rejection reason', v: r => [r.lost_reason, r.reject_note].filter(Boolean).join(' – '), w: 24 }, { h: 'PO ref', k: 'po_ref', w: 14 }, { h: 'Order date', k: 'order_at', fmt: 'date', w: 12 },
+    { h: 'Regret reason', v: r => [r.lost_reason, r.reject_note].filter(Boolean).join(' – '), w: 24 }, { h: 'PO ref', k: 'po_ref', w: 14 }, { h: 'Order date', k: 'order_at', fmt: 'date', w: 12 },
     { h: 'BP created', k: 'bp_at', fmt: 'date', w: 12 }, { h: 'SAP code', k: 'card_code', w: 11 }, { h: 'Next follow-up', v: r => r.next_follow ? fdt(r.next_follow) : '', w: 18 }], shown,
     `Bharat Steel (Chennai) Pvt. Ltd. — Enquiries — ${fdate(today())}`);
   draw();
@@ -2003,7 +2003,7 @@ async function enquiryModal(id, d, pre = {}) {
       <div class="f"><label>Stage</label>${e.status === 'bp_created' ? `<div style="padding:9px 0"><span class="chip ok">BP created</span> <a href="#/c/${encodeURIComponent(e.card_code)}" target="_blank">${esc(e.card_code)}</a></div><input type="hidden" id="eS" value="order_received">`
         : `<select id="eS">${opts(d.pick.map(x => [x, ENQ_L[x]]), e.status, null)}</select>`}</div></div>
     <div class="fg" id="eStageQ"><div class="f"><label>Quote value (₹) *</label><input id="eQv" type="number" min="0" value="${esc(e.quote_value ?? '')}"></div></div>
-    <div class="fg" id="eStageR"><div class="f"><label>Rejection reason *</label><select id="eLr">${opts(d.rejectReasons || [], e.lost_reason, '—')}</select></div>
+    <div class="fg" id="eStageR"><div class="f"><label>Regret reason *</label><select id="eLr">${opts(d.rejectReasons || [], e.lost_reason, '—')}</select></div>
       <div class="f" style="grid-column:span 2"><label>Details</label><input id="eRn" value="${esc(e.reject_note || '')}" placeholder="e.g. Customer needs 2 MT, our MOQ is 5 MT"></div></div>
     <div class="fg" id="eStageO"><div class="f"><label>Customer PO / order ref</label><input id="ePo" value="${esc(e.po_ref || '')}"></div>
       <div class="f" style="grid-column:span 2"><div id="eBpNote" class="small" style="padding-top:22px"></div></div></div>
@@ -2015,7 +2015,7 @@ async function enquiryModal(id, d, pre = {}) {
     <p class="small muted" style="margin-top:-6px">The owner gets a WhatsApp reminder at that time.</p>
     ${id ? `<h3 style="display:flex;align-items:center;gap:8px">Activity ${ed ? '<button class="btn sm sec" id="eLog">+ Log call / follow-up</button>' : ''}</h3><div id="eActs">${timeline(g.activities, true)}</div>` : ''}
     <div class="err" id="eErr"></div>
-    <div class="acts">${id && isAdmin() ? '<button class="btn danger" id="eDel">Delete</button>' : ''}${id && ed && e.sap_status !== 'existing' ? '<button class="btn sec" id="eKyc">Send ledger form</button>' : ''}${id && ed ? '<button class="btn sec" id="eQt">📄 Create quotation</button>' : ''}<span class="sp"></span>
+    <div class="acts">${id && isAdmin() ? '<button class="btn danger" id="eDel">Delete</button>' : ''}${id && ed && e.sap_status !== 'existing' ? '<button class="btn sec" id="eKyc">Send ledger form</button>' : ''}${id && ed ? '<button class="btn sec" id="eQt">📄 Create quotation</button>' : ''}${id && ed && ['received', 'quoted'].includes(e.status) ? '<button class="btn sec" id="eRg" title="Mark this enquiry as regret; the person who gave it (Source) gets a message">✕ Regret</button>' : ''}<span class="sp"></span>
       <button class="btn sec" onclick="closeModal()">Close</button>${ed ? `<button class="btn" id="eGo">${id ? 'Save' : 'Create enquiry'}</button>` : ''}</div>`, 'wide');
   let linkCode = '';
   const stageUi = () => { const st = $('#eS').value, bp = e.status === 'bp_created';
@@ -2024,6 +2024,9 @@ async function enquiryModal(id, d, pre = {}) {
     $('#eBpNote').innerHTML = bp ? `✅ BP created in SAP ${fdt(e.bp_at)} — ${esc(e.card_code)}` : e.sap_status === 'existing' || linkCode ? '✅ Customer already in SAP — saving moves this to <b>BP created</b>.'
       : '⏳ After saving, the CRM watches SAP (every 15 minutes) and moves this to <b>BP created</b> as soon as the customer\'s BP appears.'; };
   stageUi(); if ($('#eS').tagName === 'SELECT') $('#eS').onchange = stageUi;
+  if ($('#eRg')) $('#eRg').onclick = () => { $('#eS').value = 'rejected'; stageUi(); $('#eLr').scrollIntoView({ block: 'center' }); $('#eLr').focus();
+    const tr = e.transfers || [], src = tr.length ? tr[0].from : e.owner_email;
+    $('#eErr').textContent = ''; toast(`Pick the regret reason and click Save — ${staffName(src)} will get a message.`, 6000); };
   if (!ed) { $$('.modal input,.modal select,.modal textarea').forEach(i => i.disabled = true); return; }
   if ($('#eLink')) $('#eLink').onclick = () => { linkCode = $('#eLink').dataset.code; toast('Will link ' + linkCode + ' when you save'); stageUi(); };
   if ($('#eLink2')) $('#eLink2').onclick = () => { linkCode = $('#eCode').value.trim(); if (linkCode) { toast('Will link ' + linkCode + ' when you save'); stageUi(); } };
@@ -2065,7 +2068,7 @@ async function enquiryModal(id, d, pre = {}) {
         required_by: $('#eRb').value, delivery_at: $('#eDl').value, source: $('#eSo').value, source_detail: $('#eSd').value, remarks: $('#eR').value,
         owner_email: $('#eO').value, transfer_to: $('#eT2').value, transfer_note: $('#eTn').value, status: $('#eS').value, quote_value: $('#eQv').value,
         lost_reason: $('#eLr').value, reject_note: $('#eRn').value, po_ref: $('#ePo').value, card_code: linkCode, follow_up_at: $('#eFd').value, follow_up_time: $('#eFt').value, follow_up_note: $('#eFn').value, lead_id: e.lead_id || pre.lead_id });
-      const n = (r.notified || []).map(x => `${x.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${x.to}${x.ok ? '' : ': ' + x.message}`).join(' · ');
+      const n = (r.notified || []).map(x => x.why === 'regret' ? `${x.ok ? '💬 Regret sent to' : '⚠️ Could not tell'} ${x.to}${x.ok ? (/email/.test(x.message || '') ? ' (by email)' : '') : ': ' + x.message}` : `${x.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${x.to}${x.ok ? '' : ': ' + x.message}`).join(' · ');
       if (pendingFiles.length && r.id) { toast(`Uploading ${pendingFiles.length} file(s)…`); const fd = await api('/api/crm', { action: 'enq_files', id: r.id }); await uploadFiles('enq', r.id, pendingFiles, fd.storage); }
       toast(`${r.ref} saved${n ? ' — ' + n : ''}`, n && n.includes('⚠️') ? 6000 : 3000);
       closeModal(); refreshBadges(); route();

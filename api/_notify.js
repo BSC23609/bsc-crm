@@ -18,6 +18,7 @@ export const TEMPLATES = {
   followup: ['WATI_FOLLOWUP_TEMPLATE', 'bsc_followup_reminder', 'Follow-up reminder (to staff)', '{{name}} {{customer}} {{task}} {{time}}'],
   lead: ['WATI_LEAD_TEMPLATE', 'bsc_lead_assigned', 'New WhatsApp lead (to staff)', '{{name}} {{lead}} {{phone}} {{message}}'],
   quote: ['WATI_QUOTE_TEMPLATE', 'bsc_quotation', 'Quotation to customer', '{{name}} {{ref}} {{total}} {{valid}} {{link}}'],
+  regret: ['WATI_REGRET_TEMPLATE', 'bsc_enquiry_regret', 'Enquiry regretted (to the person who gave it)', '{{name}} {{ref}} {{company}} {{reason}} {{by}}'],
   kyc: ['WATI_KYC_TEMPLATE', 'bsc_ledger_form_8', 'Ledger form link', '(existing template)']
 };
 let _tc = null, _tcAt = 0;
@@ -453,6 +454,11 @@ export async function sendFeedbackEmail(to, f, logoUrl) {
 export async function sendEnquiryAssigned(phone, f) {
   return watiTemplate(phone, await tplName('enq'),
     { name: f.name || 'Team', ref: f.ref, company: f.company, details: f.details || '-', by: f.by || 'CRM' }, 'crm_enq');
+}
+//   bsc_enquiry_regret   : Hi {{name}}, enquiry {{ref}} from {{company}} that you passed on has been regretted. Reason: {{reason}}. By {{by}}.
+export async function sendEnquiryRegret(phone, f) {
+  return watiTemplate(phone, await tplName('regret'),
+    { name: f.name || 'Team', ref: f.ref, company: f.company, reason: f.reason || '-', by: f.by || 'CRM' }, 'crm_regret');
 }
 export async function sendFollowupReminder(phone, f) {
   return watiTemplate(phone, await tplName('followup'),
