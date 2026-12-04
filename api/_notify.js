@@ -192,6 +192,37 @@ export async function sendOtpWhatsApp(phone, code) {
 //         in your account with us against {{bills}} bill(s) past the due date. Kindly arrange the payment at the earliest.
 //         Please ignore this message if already paid. For queries call 044 6791 7800.
 // Only overdue bills (unpaid and past the due date) are included; g.amount is the overdue total.
+// The template as WATI has it (cached 10 min): its {{variables}}, header first then body, so our values can be matched
+// to whatever names (or numbers {{1}} {{2}}) the template was created with.
+const _tpl = new Map();
+async function watiTplVars(name) {
+  const hit = _tpl.get(name); if (hit && Date.now() - hit.at < 600000) return hit.v;
+  const token = env('WATI_TOKEN'); let v = null;
+  try {
+    for (let page = 1; page <= 5 && !v; page++) {
+      const r = await fetch(`${watiBase()}/api/v1/getMessageTemplates?pageSize=100&pageNumber=${page}`, {
+        headers: { Accept: 'application/json', Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
+      if (!r.ok) break;
+      const list = (await r.json()).messageTemplates || [];
+      const t = list.find(x => x.elementName === name);
+      if (t) {
+        const names = txt => [...String(txt || '').matchAll(/\{\{\s*([^}\s]+)\s*\}\}/g)].map(m => m[1]);
+        const head = names(JSON.stringify(t.header || '')), body = names(t.bodyOriginal || t.body || '');
+        const all = [...new Set([...head, ...body, ...(t.customParams || []).map(c => c.paramName).filter(Boolean)])];
+        v = { status: String(t.status || ''), vars: all };
+      }
+      if (list.length < 100) break;
+    }
+  } catch { /* use our names as they are */ }
+  _tpl.set(name, { at: Date.now(), v }); return v;
+}
+// our values under the template's own variable names: same names → as they are; otherwise in order (header, then body)
+async function fitParams(template, params) {
+  const ours = Object.entries(params).map(([name, value]) => ({ name, value: String(value) }));
+  const info = await watiTplVars(template);
+  if (!info || !info.vars.length || info.vars.every(n => n in params)) return ours;
+  return info.vars.map((n, i) => ({ name: n, value: n in params ? String(params[n]) : (ours[i]?.value ?? '') }));
+}
 export async function watiTemplate(phone, template, params, tag = 'crm') {
   if (!whatsappReady()) return { ok: false, message: 'WhatsApp is not set up (WATI_* settings)' };
   const to = waNumber(phone);
@@ -202,7 +233,7 @@ export async function watiTemplate(phone, template, params, tag = 'crm') {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; BSC-CRM/1.0)',
                  Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` },
-      body: JSON.stringify({ template_name: template, broadcast_name: `${tag}_${Date.now()}`, parameters: Object.entries(params).map(([name, value]) => ({ name, value: String(value) })) }),
+      body: JSON.stringify({ template_name: template, broadcast_name: `${tag}_${Date.now()}`, parameters: await fitParams(template, params) }),
       signal: AbortSignal.timeout(15000)
     });
     const text = await r.text(); let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
@@ -326,12 +357,13 @@ export async function sendReminderWhatsApp(phone, g, pdfUrl) {
   const body = { company: g.company, amount: inr(g.amount), bills: g.bills.length };
   if (pdfUrl) {
     const hard = m => /flagged the number as invalid|No valid mobile|not set up/.test(m || '');
-    const i = await watiTemplate(phone, await tplName('arimg'), { statement: pdfUrl.replace(/\.pdf$/i, '.png'), ...body }, 'crm_ar');
+    const nI = await tplName('arimg'), nP = await tplName('arpdf'), why = x => String(x.message || '').replace(/^WhatsApp failed: /, '').slice(0, 110);
+    const i = await watiTemplate(phone, nI, { statement: pdfUrl.replace(/\.pdf$/i, '.png'), ...body }, 'crm_ar');
     if (i.ok || hard(i.message)) return { ...i, pdf: i.ok, img: i.ok };
-    const r = await watiTemplate(phone, await tplName('arpdf'), { statement: pdfUrl, ...body }, 'crm_ar');
+    const r = await watiTemplate(phone, nP, { statement: pdfUrl, ...body }, 'crm_ar');
     if (r.ok || hard(r.message)) return { ...r, pdf: r.ok, message: r.ok ? `${r.message} (as PDF — picture template: ${String(i.message || '').replace(/^WhatsApp failed: /, '').slice(0, 80)})` : r.message };
     const t = await watiTemplate(phone, await tplName('ar'), body, 'crm_ar');
-    return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} (without statement — WATI said: ${String(i.message || '').replace(/^WhatsApp failed: /, '').slice(0, 90)})` : t.message };
+    return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} without statement — WATI refused "${nI}": ${why(i)}; and "${nP}": ${why(r)}` : t.message };
   }
   return watiTemplate(phone, await tplName('ar'), body, 'crm_ar');
 }
