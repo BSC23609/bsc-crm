@@ -1531,6 +1531,7 @@ function quoteEditor(q0) {
       ${q.id && canEdit() && ['draft', 'sent', 'accepted', 'rejected', 'expired'].includes(st) ? '<button class="btn sec" id="qRev">↻ Revise (new version)</button>' : ''}
       ${q.id && canEdit() && ['sent', 'expired'].includes(st) ? '<button class="btn sec" id="qRej">Rejected…</button><button class="btn sec" id="qAcc">✓ Accepted (order received)</button>' : ''}
       <span class="sp"></span>
+      <button class="btn sec" id="qView" title="Save and view the quotation PDF here, then send it">👁 View</button>
       ${q.id ? `<a class="btn sec" href="${esc(q.link)}" target="_blank" rel="noopener">Open PDF</a>` : ''}
       <button class="btn sec" id="qPrint">🖨 Print</button>
       <button class="btn sec" onclick="closeModal()">Close</button>
@@ -1632,6 +1633,15 @@ function quoteEditor(q0) {
     } catch (e) { $('#qErr').textContent = e.message; }
     btn.disabled = false; btn.textContent = '🖨 Print';
   };
+  // View: save (so the PDF matches the screen), then show the PDF inside the CRM with Send / Print / Back to edit
+  $('#qView').onclick = async () => {
+    const btn = $('#qView'); btn.disabled = true; btn.textContent = 'Preparing…'; $('#qErr').textContent = '';
+    try {
+      if (ed) { const r = await save(); if (!r) { btn.disabled = false; btn.textContent = '👁 View'; return; } }
+      if (!q.id) throw new Error('Save the quotation first');
+      quoteViewModal(q.id, ed);
+    } catch (e) { $('#qErr').textContent = e.message; btn.disabled = false; btn.textContent = '👁 View'; }
+  };
   if ($('#qSave')) $('#qSave').onclick = async () => { try { const r = await save(); toast(`${r.ref} saved`); closeModal(); route(); } catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qSend')) $('#qSend').onclick = async () => { try { await save(); sendQuoteModal(q.id); } catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qDel')) $('#qDel').onclick = async () => { if (!confirm(`Delete draft ${q.ref}?`)) return; await api('/api/crm', { action: 'quote_delete', id: q.id }); closeModal(); route(); };
@@ -1647,6 +1657,24 @@ function quoteEditor(q0) {
       <div class="err" id="rjE"></div><div class="acts"><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn danger" id="rjGo">Mark rejected</button></div>`);
     $('#rjGo').onclick = async () => { try { await api('/api/crm', { action: 'quote_status', id: q.id, status: 'rejected', reason: $('#rjR').value }); closeModal(); route(); } catch (e) { $('#rjE').textContent = e.message; } };
   };
+}
+
+async function quoteViewModal(id, ed = canEdit()) {
+  const g = await api('/api/crm', { action: 'quote_get', id }), q = g.quote, path = '/q/' + q.token + '?v=' + Date.now();
+  modal(`<h2 style="margin-bottom:4px">${esc(q.ref)} — ${esc(q.company || '')} <span class="chip">${esc(QT_L[q.status] || q.status)}</span></h2>
+    <p class="small muted" style="margin:0 0 8px"><b>${inr2(q.total)}</b> incl. GST · valid till ${fdate(q.valid_until)} · check the PDF below before sending.</p>
+    <iframe src="${esc(path)}" title="${esc(q.ref)} PDF" style="width:100%;height:72vh;border:1px solid #d9dee7;border-radius:8px;background:#f4f6f8"></iframe>
+    <div class="err" id="qvErr"></div>
+    <div class="acts">
+      <button class="btn sec" id="qvBack">← Back to edit</button><span class="sp"></span>
+      <a class="btn sec" href="${esc(q.link)}" target="_blank" rel="noopener">Open in new tab</a>
+      <button class="btn sec" id="qvPrint">🖨 Print</button>
+      <button class="btn sec" onclick="closeModal()">Close</button>
+      ${ed ? '<button class="btn" id="qvSend">Send…</button>' : ''}
+    </div>`, 'wide xwide');
+  $('#qvBack').onclick = () => openQuote(id);
+  $('#qvPrint').onclick = () => printPdf('/q/' + q.token + '?print=' + Date.now(), q.link);
+  if ($('#qvSend')) $('#qvSend').onclick = () => sendQuoteModal(id);
 }
 
 async function sendQuoteModal(id) {
