@@ -124,7 +124,7 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
       }
       const c = (k, v) => txt(v, xs[k] + 4, y + 5, { s: 7.4, w: cols[k][1] - 8, a: cols[k][2] });
       c(0, String(i + 1)); txt(desc, xs[1] + 4, y + 4, { s: 7.4, w: cols[1][1] - 8 });
-      c(2, l.nos ? String(l.nos) : ''); c(3, String(l.hsn || '').replace(/[^0-9A-Za-z]/g, '')); c(4, qty3(l.qty)); c(5, /^(mt|mts|ton|tons|tonne|tonnes|tonnage|t)$/i.test(String(l.uom || '').trim()) ? 'TONNAGE' : (l.uom || '').toUpperCase()); c(6, amt(l.rate)); c(7, amt(l.amount));
+      c(2, l.nos ? String(l.nos) : ''); c(3, String(l.hsn || '').replace(/[^0-9A-Za-z]/g, '')); c(4, qty3(l.qty)); c(5, /^(mt|mts|ton|tons|tonne|tonnes|tonnage|t)$/i.test(String(l.uom || '').trim()) ? 'MT' : (l.uom || '').toUpperCase()); c(6, amt(l.rate)); c(7, amt(l.amount));
       y += h;
     });
     y += 2; line(L, y, R, y);

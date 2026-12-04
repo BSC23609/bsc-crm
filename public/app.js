@@ -1520,7 +1520,7 @@ async function viewQuotes() {
     QF.stage === 'manual' ? [] : shown, 'Bharat Steel — quotations');
   QDEF = d.defaults || QDEF;
   if ($('#qNew')) $('#qNew').onclick = () => { const D = d.defaults || {}, v = new Date(Date.now() + (D.validityDays || 7) * 864e5).toISOString().slice(0, 10);
-    quoteEditor({ company: '', lines: [{ uom: 'Tonnage', qty: '', rate: '' }], quote_date: today(), valid_until: v, owner_email: S.me.key, status: 'draft',
+    quoteEditor({ company: '', lines: [{ uom: 'MT', qty: '', rate: '' }], quote_date: today(), valid_until: v, owner_email: S.me.key, status: 'draft',
       terms: D.terms, delivery: D.delivery, payment: D.payment, gst_pct: D.gst_pct ?? 18 }); };
   if ($('#qEnq')) $('#qEnq').onclick = () => pickEnquiryForQuote();
   if ($('#qOcr')) { $('#qOcr').onclick = () => $('#qFile').click(); $('#qFile').onchange = () => { const f = $('#qFile').files[0]; $('#qFile').value = ''; if (f) quoteFromFile(f); }; }
@@ -1692,14 +1692,14 @@ function pieceWeight(...texts) {
 const qtyText = v => { const s = String(v ?? '').replace(/\s/g, '').replace(',', '.'); const i = s.indexOf('.'); return i < 0 ? s : s.slice(0, i + 1) + s.slice(i + 1).replace(/[.,]/g, ''); };
 const q3 = v => { if (v === '' || v == null) return v ?? ''; const n = Number(qtyText(v)); return isNaN(n) ? v : n.toFixed(3); };
 const isMtUnit = u => /^(mt|mts|ton|tons|tonne|tonnes|tonnage|t)$/i.test(String(u || '').trim());
-const showUnit = u => isMtUnit(u || 'MT') ? 'Tonnage' : u;   // MT / MTS shown as Tonnage, like SAP
+const showUnit = u => isMtUnit(u || 'MT') ? 'MT' : u;   // MT / MTS / Tonnage all shown as MT
 // other-charge row: label | per MT or lump sum | value | worked-out amount
 const chRow = (c, k) => { const mt = c.basis === 'mt'; return `<tr data-ch="${k}"><td><input data-c="label" value="${esc(c.label || '')}" style="width:200px" placeholder="e.g. Unloading charges"></td>
   <td><select data-c="basis" style="width:110px"><option value="mt" ${mt ? 'selected' : ''}>per MT</option><option value="lump" ${mt ? '' : 'selected'}>lump sum</option></select></td>
   <td><input data-c="val" type="number" min="0" step="0.01" value="${esc((mt ? c.rate : c.amount) ?? '')}" style="width:110px;text-align:right" placeholder="${mt ? '₹ per MT' : '₹ total'}"></td>
   <td class="small nowrap" data-camt style="min-width:190px"></td></tr>`; };
 function quoteEditor(q0) {
-  const q = JSON.parse(JSON.stringify(q0)); q.lines = (q.lines || []).length ? q.lines : [{ uom: 'Tonnage' }];
+  const q = JSON.parse(JSON.stringify(q0)); q.lines = (q.lines || []).length ? q.lines : [{ uom: 'MT' }];
   q.lines.forEach(l => { l.uom = showUnit(l.uom); });
   // pieces known but no weight yet (from an enquiry / mail / OCR): fill MT from the size
   q.lines.forEach(l => {
@@ -1728,7 +1728,7 @@ function quoteEditor(q0) {
         return o.map(x => `<option ${x === (l.form || '') ? 'selected' : ''} value="${esc(x)}">${esc(x || '—')}</option>`).join(''); })()}</select></td>
       <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces"></td>
       <td><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><input data-f="tpc" type="hidden" value="${esc(l.tpc ?? '')}"><input data-f="qty"" type="text" inputmode="decimal" value="${esc(q3(l.qty))}" style="width:74px;text-align:right" title="Quantity in tonnes, 3 decimals — 1.700 = 1.7 MT"></td>
-      <td><select data-f="uom" style="width:92px">${(() => { const u = showUnit(l.uom), o = ['Tonnage', 'Kg'];
+      <td><select data-f="uom" style="width:92px">${(() => { const u = showUnit(l.uom), o = ['MT', 'Kg'];
         if (!o.some(x => x.toLowerCase() === String(u).toLowerCase())) o.push(u);   // keep an older unit (Nos, Mtr…) visible on old quotes
         return o.map(x => `<option ${x.toLowerCase() === String(u).toLowerCase() ? 'selected' : ''}>${esc(x)}</option>`).join(''); })()}</select></td>
       <td><input data-f="rate" type="text" inputmode="decimal" value="${esc(l.rate || '')}" style="width:84px;text-align:right"></td>
@@ -1864,7 +1864,7 @@ function quoteEditor(q0) {
       inp.addEventListener('input', () => autoTpc(tr));
       const qi = tr.querySelector('[data-f="qty"]'); qi.onblur = () => { if (qi.value !== '') { qi.value = q3(qi.value); recalc(); } };
       tr.querySelectorAll('[data-pick]').forEach(a => a.onclick = e => { e.preventDefault(); readLines(); setItem(i, q.lines[i].matches[+a.dataset.pick]); redraw(false); });
-      const del = tr.querySelector('[data-del]'); if (del) del.onclick = () => { readLines(); q.lines.splice(i, 1); if (!q.lines.length) q.lines.push({ uom: 'Tonnage' }); redraw(false); };
+      const del = tr.querySelector('[data-del]'); if (del) del.onclick = () => { readLines(); q.lines.splice(i, 1); if (!q.lines.length) q.lines.push({ uom: 'MT' }); redraw(false); };
       if (!ed) return;
       inp.oninput = () => { q.lines[i].item_code = null; clearTimeout(tmr); const v = inp.value.trim(); if (v.length < 2) { dd.classList.add('hidden'); return; }
         tmr = setTimeout(async () => {
@@ -1884,7 +1884,7 @@ function quoteEditor(q0) {
   if ($('#qChAdd')) $('#qChAdd').onclick = () => { $('#qCh').insertAdjacentHTML('beforeend', chRow({ label: '', basis: 'mt', rate: '' }, $$('#qCh tr').length)); bindCh(); };
   if (ed) gstAuto({ g: '#qG', company: '#qC', address: '#qA', city: '#qCi', state: '#qSt', pincode: '#qPi' });
   $('#qShS').onchange = () => { $('#qShB').style.display = $('#qShS').checked ? 'none' : ''; };
-  if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'Tonnage' }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
+  if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'MT' }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
   $$('[data-rev]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.rev); });
 
   const save = async () => {
