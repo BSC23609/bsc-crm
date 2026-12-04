@@ -1492,10 +1492,42 @@ function printPdf(path, fallback) {
   setTimeout(() => { if (!done && !f.contentWindow) open(); }, 8000);
   f.src = path; document.body.appendChild(f);
 }
-// Weight per piece (MT) worked out from the size, like SAP's MT conversion: plates / sheets t×w×l, angles, flats, rounds,
-// UC/UB (last figure = kg/m), ISMB / ISMC (IS 808 kg/m) and any "xx kg/m" with a length. Asked size first, else the SAP item's.
-const IS808 = { ISMB: { 100: 11.5, 125: 13, 150: 14.9, 175: 19.3, 200: 25.4, 225: 31.2, 250: 37.3, 300: 46, 350: 52.4, 400: 61.6, 450: 72.4, 500: 86.9, 550: 103.7, 600: 122.6 },
-  ISMC: { 75: 6.8, 100: 9.2, 125: 12.7, 150: 16.4, 175: 19.1, 200: 22.1, 225: 25.9, 250: 30.4, 300: 35.8, 350: 42.1, 400: 49.4 } };
+// Weight per piece (MT) worked out from the size, using the steel weight chart (Tamilnadu Ispat Parishad handbook, kg/m):
+// joists, channels, equal / unequal angles, tees, rounds, squares, TMT, rails, chequered plates; plates / sheets t×w×l×7.85;
+// flats w×t×7.85 (chart rounding). Any "xx kg/m" with a length works too. Asked size first, else the SAP item's.
+const WT = {
+  // R S Joists "depth x flange": kg/m
+  RSJ: { '100x50': 8.34, '100x70': 11.5, '116x100': 23, '120x58': 11.2, '125x70': 13.2, '140x66': 14.4, '140x73': 18.7, '150x75': 15, '160x74': 17.9, '150x150': 37.1,
+    '175x85': 19.5, '180x82': 21.9, '200x90': 26.2, '200x100': 25.9, '225x100': 31.3, '250x125': 38.1, '300x140': 45.1, '350x140': 52.9, '400x140': 62.6, '450x150': 73.1,
+    '500x180': 87.7, '600x210': 122.6 },
+  // ISMB nn (depth only) → the chart's joist of that depth
+  ISMB: { 100: 11.5, 125: 13.2, 150: 15, 175: 19.5, 200: 25.9, 225: 31.3, 250: 38.1, 300: 45.1, 350: 52.9, 400: 62.6, 450: 73.1, 500: 87.7, 600: 122.6 },
+  CH: { '41x32': 4.79, '75x40': 7.1, '100x50': 9.6, '125x65': 13.7, '150x75': 16.8, '175x75': 19.6, '200x75': 22.3, '200x76': 24.2, '225x80': 26.01, '250x80': 30.5,
+    '250x82': 34.2, '300x90': 36.3, '400x100': 50.1 },
+  ISMC: { 75: 7.1, 100: 9.6, 125: 13.7, 150: 16.8, 175: 19.6, 200: 22.3, 225: 26.01, 250: 30.5, 300: 36.3, 350: 42.1, 400: 50.1 },
+  // equal angles: side → { thickness: kg/m }
+  EA: { 20: { 3: 0.9, 4: 1.1 }, 25: { 3: 1.1, 4: 1.4, 5: 1.8, 6: 2.2 }, 30: { 3: 1.4, 4: 1.8, 5: 2.2, 6: 2.8 }, 35: { 3: 1.6, 4: 2.1, 5: 2.6, 6: 3 }, 40: { 3: 1.8, 4: 2.4, 5: 3, 6: 3.5 },
+    45: { 3: 2.1, 4: 2.7, 5: 3.4, 6: 4 }, 50: { 3: 2.3, 4: 3, 5: 3.8, 6: 4.5 }, 55: { 5: 4.1, 6: 4.9, 8: 6.4, 10: 7 }, 60: { 5: 4.5, 6: 5.4, 8: 7, 10: 8.6 },
+    65: { 5: 4.9, 6: 5.8, 8: 7.7, 10: 9.4 }, 75: { 5: 5.7, 6: 6.8, 8: 8.9, 10: 11 }, 80: { 6: 7.3, 8: 9.6, 10: 11.8, 12: 14 }, 90: { 6: 8.2, 8: 10.8, 10: 13.4, 12: 15.8 },
+    100: { 6: 9.2, 8: 12.1, 10: 14.9, 12: 17.7 }, 110: { 8: 13.4, 10: 16.5, 12: 19.6, 16: 24.2 }, 130: { 8: 15.9, 10: 19.7, 12: 23.4, 16: 28.9 },
+    150: { 10: 22.8, 12: 27.2, 16: 35.7, 18: 39.9, 20: 44.1 }, 200: { 12: 35.6, 16: 48.5, 18: 54, 20: 60, 25: 73.6 } },
+  // unequal angles: "a x b" → { thickness: kg/m }
+  UA: { '30x20': { 3: 1.1, 4: 1.4, 5: 1.8 }, '40x25': { 3: 1.5, 4: 1.9, 5: 2.4, 6: 2.8 }, '45x30': { 3: 1.7, 4: 2.2, 5: 2.8, 6: 3.3 }, '50x30': { 3: 1.8, 4: 2.4, 5: 3, 6: 3.5 },
+    '65x45': { 5: 4.1, 6: 4.9, 8: 6.4 }, '75x50': { 5: 4.7, 6: 5.6, 8: 7.4, 10: 9 }, '90x60': { 6: 6.8, 8: 8.9, 10: 11, 12: 13 }, '100x65': { 6: 7.5, 8: 9.9, 10: 12.2 },
+    '100x75': { 6: 8, 8: 10.5, 10: 13, 12: 15.4 }, '125x75': { 6: 9.2, 8: 12.1, 10: 14.9 }, '150x75': { 8: 13.7, 10: 16.9, 12: 20.2 }, '150x115': { 8: 16.2, 10: 20.1, 12: 24, 16: 31.4 },
+    '200x100': { 10: 22.8, 12: 27.2, 16: 33.6 } },
+  TEE: { '20x20x3': 0.9, '25x25x3': 1.2, '30x30x3': 1.4, '40x40x6': 3.5, '50x50x6': 4.5, '60x60x6': 5.4, '75x75x10': 11 },
+  // size: [square, round, tor / TMT] kg/m
+  BAR: { 6: [0.28, 0.22, 0.23], 8: [0.5, 0.39, 0.39], 10: [0.78, 0.62, 0.62], 12: [1.13, 0.89, 0.9], 16: [2.01, 1.58, 1.6], 18: [2.54, 2, 2], 20: [3.14, 2.47, 2.5],
+    22: [3.8, 3, 3], 25: [4.9, 3.8, 3.85], 28: [6.2, 4.8, 4.83], 32: [8.1, 6.3, 6.31], 36: [10.2, 8, 8], 40: [12.6, 9.9, 9.9], 45: [15.9, 12.49], 50: [19.6, 15.4, 15.41],
+    56: [24.6, 19.35], 63: [31.1, 24.47], 80: [50.24, 39.46], 90: [63.58, 49.94], 100: [78.5, 61.66], 110: [94.91, 74.6], 125: [122.6, 96.34], 140: [153.86, 120.84],
+    160: [200.96, 157.84], 180: [254.34, 199.76], 200: [314, 244.62] },
+  CHQ: { 5: 43.5, 6: 52.3, 7: 61.3, 10: 83.4, 12: 100.6 },   // chequered plate kg/m²
+  GAUGE: { 8: 4, 9: 3.55, 10: 3.15, 11: 2.8, 12: 2.5, 13: 2.25, 14: 2, 15: 1.8, 16: 1.6, 17: 1.4, 18: 1.25, 19: 1.12, 20: 1, 21: 0.9, 22: 0.8, 24: 0.63, 26: 0.5, 28: 0.4 },
+  RAIL: { 14: 6.94, 20: 9.92, 24: 11.91, 30: 14.88, 35: 16.38, 41.25: 20.5, 50: 24.8, 60: 29.76, 75: 37.13, 90: 44.61, 105: 52.08, 120: 60 },
+  CRANE: { 80: 63.89, 100: 88.96, 120: 119 }
+};
+const IS808 = { ISMB: WT.ISMB, ISMC: WT.ISMC };
 // "Form" column, as in the SAP sales order
 const QFORMS = ['Cut to Length', 'Coil', 'Slitting', 'Sheet', 'Plate', 'As per drawing'];
 // Tonnage per piece the way SAP works it out: item size + the Free text length (e.g. "HR COIL 5MMX1250" + "X6300"
@@ -1510,20 +1542,35 @@ function pieceWeight(...texts) {
     if (!t.trim()) return null;
     const lenM = () => { let m = t.match(/(\d+(?:\.\d+)?)\s*(?:M|MTR|MTRS|METRE|METER|METRES|METERS)\b(?!\s*\/)/); if (m && +m[1] >= 1 && +m[1] <= 24) return +m[1];
       m = t.match(/X\s*(\d{4,5})\s*(?:MM|L)?\b/g); if (m) { const v = +m[m.length - 1].replace(/\D/g, ''); if (v >= 1000 && v <= 24000) return v / 1000; } return null; };
-    // plate / sheet / chequered: thickness x width x length (mm)
-    let m = t.match(/(\d+(?:\.\d+)?)\s*(?:MM)?\s*X\s*(\d{3,4})\s*(?:MM)?\s*X\s*(\d{3,5})/);
-    if (m && /PLATE|SHEET|CHEQ|CHQ|HR|CR|GP|PM|HRPO|SLAB|COIL/.test(t) && +m[1] <= 200 && +m[2] >= 500) {
-      const [th, w, l] = [+m[1], +m[2], +m[3]]; return { mt: th * w * l * 7.85e-9, how: `${th}×${w}×${l} mm` }; }
+    // sheets in gauge: "16G 1250X2500" → thickness from the chart
+    let tg = t.replace(/\b(\d{1,2})\s*(?:G|SWG|GAUGE|GA)\b/, (x, g) => WT.GAUGE[+g] ? String(WT.GAUGE[+g]) + 'MM' : x);
+    // plate / sheet / chequered: thickness x width x length (mm); chequered from the chart (kg/m²)
+    let m = tg.match(/(\d+(?:\.\d+)?)\s*(?:MM)?\s*X\s*(\d{3,4})\s*(?:MM)?\s*X\s*(\d{3,5})/);
+    if (m && /PLATE|SHEET|CHEQ|CHQ|HR|CR|GP|PM|HRPO|SLAB|COIL|\bG\b|GAUGE|SWG/.test(t) && +m[1] <= 200 && +m[2] >= 500) {
+      const [th, w, l] = [+m[1], +m[2], +m[3]];
+      if (/CHEQ|CHQ/.test(t) && WT.CHQ[th]) return { mt: WT.CHQ[th] * w * l / 1e9, how: `chequered ${th} mm = ${WT.CHQ[th]} kg/m² × ${w}×${l} mm` };
+      return { mt: th * w * l * 7.85e-9, how: `${th}×${w}×${l} mm × 7.85` }; }
     let kgm = null, what = '';
-    if ((m = t.match(/(\d+(?:\.\d+)?)\s*KG\s*\/\s*M/))) { kgm = +m[1]; what = `${kgm} kg/m`; }
+    const dims = re => { const x = t.match(re); return x ? x.slice(1).map(Number) : null; };
+    const pair = dims(/(\d{2,3}(?:\.\d+)?)\s*X\s*(\d{2,3}(?:\.\d+)?)/), trip = dims(/(\d{2,3})\s*X\s*(\d{2,3})\s*X\s*(\d{1,2}(?:\.\d+)?)/);
+    if ((m = t.match(/(\d+(?:\.\d+)?)\s*KG\s*\/\s*M\b/))) { kgm = +m[1]; what = `${kgm} kg/m`; }
     else if ((m = t.match(/\b(UC|UB|HE|NPB|WPB)\s*(\d{2,4})\s*X\s*(\d{2,4})\s*X\s*(\d{1,3}(?:\.\d+)?)/))) { kgm = +m[4]; what = `${m[1]} ${kgm} kg/m`; }
-    else if ((m = t.match(/\b(ISMB|ISMC|MB|MC|ISJB|NPB)\s*-?\s*(\d{2,3})\b/))) { const tab = IS808[/C/.test(m[1]) ? 'ISMC' : 'ISMB']; kgm = tab[+m[2]] || null; what = kgm ? `${m[1]} ${m[2]} = ${kgm} kg/m` : ''; }
-    else if (/CHANNEL|\bCH\b/.test(t) && (m = t.match(/(\d{2,3})\s*X\s*\d{2,3}/)) && IS808.ISMC[+m[1]]) { kgm = IS808.ISMC[+m[1]]; what = `ISMC ${m[1]} = ${kgm} kg/m`; }
-    else if (/RSJ|JOIST|BEAM/.test(t) && (m = t.match(/(\d{3})\s*X\s*\d{2,3}/)) && IS808.ISMB[+m[1]]) { kgm = IS808.ISMB[+m[1]]; what = `ISMB ${m[1]} = ${kgm} kg/m`; }
+    else if (/RAIL/.test(t) && (m = t.match(/(\d{2,3}(?:\.\d+)?)\s*(LBS?|CR)\b/))) { const tab = m[2] === 'CR' ? WT.CRANE : WT.RAIL; kgm = tab[+m[1]] || null; what = kgm ? `rail ${m[1]} ${m[2]} = ${kgm} kg/m` : ''; }
+    else if (/TMT|\bTOR\b|FE\s*-?\s*5\d\d|REBAR/.test(t) && (m = t.match(/(\d{1,2})\s*(?:MM|DIA|Ø)/) || t.match(/\b(\d{1,2})\b/))) { const d = +m[1]; kgm = WT.BAR[d]?.[2] || (d >= 6 && d <= 40 ? d * d / 162 : null); what = kgm ? `TMT ${d} mm = ${kgm.toFixed(2)} kg/m` : ''; }
+    else if ((m = t.match(/\b(ISMB|ISMC|MB|MC|ISJB|NPB)\s*-?\s*(\d{2,3})(?![\d.])/))) { const c = /C/.test(m[1]), k = pair ? `${pair[0]}x${pair[1]}` : '';
+      kgm = (c ? WT.CH[k] : WT.RSJ[k]) || WT[c ? 'ISMC' : 'ISMB'][+m[2]] || null; what = kgm ? `${m[1]} ${m[2]} = ${kgm} kg/m` : ''; }
+    else if (/CHANNEL|\bCH\b/.test(t) && pair) { kgm = WT.CH[`${pair[0]}x${pair[1]}`] || WT.ISMC[pair[0]] || null; what = kgm ? `channel ${pair[0]}×${pair[1]} = ${kgm} kg/m` : ''; }
+    else if (/RSJ|JOIST|BEAM/.test(t) && pair) { kgm = WT.RSJ[`${pair[0]}x${pair[1]}`] || WT.ISMB[pair[0]] || null; what = kgm ? `joist ${pair[0]}×${pair[1]} = ${kgm} kg/m` : ''; }
+    else if (/\bTEE\b|\bT\s*-?\s*SECTION/.test(t) && trip) { kgm = WT.TEE[trip.join('x')] || null; what = kgm ? `tee ${trip.join('×')} = ${kgm} kg/m` : ''; }
     else if (/ISA|ANGLE/.test(t) && (m = t.match(/(\d{2,3})\s*X\s*(\d{2,3})(?:\s*X\s*(\d{1,2}(?:\.\d+)?))?/))) {
-      const [a, b, th] = m[3] ? [+m[1], +m[2], +m[3]] : [+m[1], +m[1], +m[2]]; if (th < a) { kgm = (a + b - th) * th * 7.85e-3; what = `angle ${a}×${b}×${th} = ${kgm.toFixed(2)} kg/m`; } }
-    else if (/FLAT/.test(t) && (m = t.match(/(\d{2,3})\s*X\s*(\d{1,2}(?:\.\d+)?)/))) { kgm = +m[1] * +m[2] * 7.85e-3; what = `flat ${m[1]}×${m[2]} = ${kgm.toFixed(2)} kg/m`; }
-    else if (/ROUND|\bRB\b|\bRD\b/.test(t) && (m = t.match(/(\d{1,3})\s*(?:MM|DIA|Ø)/))) { kgm = +m[1] * +m[1] * 0.00617; what = `round ${m[1]} = ${kgm.toFixed(2)} kg/m`; }
+      const [a, b, th] = m[3] ? [+m[1], +m[2], +m[3]] : [+m[1], +m[1], +m[2]];
+      const tab = a === b ? WT.EA[a]?.[th] : (WT.UA[`${Math.max(a, b)}x${Math.min(a, b)}`] || {})[th];
+      if (tab) { kgm = tab; what = `angle ${a}×${b}×${th} = ${kgm} kg/m (chart)`; }
+      else if (th < a) { kgm = (a + b - th) * th * 7.85e-3; what = `angle ${a}×${b}×${th} = ${kgm.toFixed(2)} kg/m`; } }
+    else if (/FLAT/.test(t) && (m = t.match(/(\d{2,3})\s*X\s*(\d{1,2}(?:\.\d+)?)/))) { const [w, th] = +m[1] >= +m[2] ? [+m[1], +m[2]] : [+m[2], +m[1]];
+      kgm = Math.round(w * th * 7.85e-3 * 10) / 10 || w * th * 7.85e-3; what = `flat ${w}×${th} = ${kgm} kg/m`; }
+    else if (/SQUARE|\bSQ\b/.test(t) && (m = t.match(/(\d{1,3})\s*(?:MM)?/))) { const d = +m[1]; kgm = WT.BAR[d]?.[0] || d * d * 7.85e-3; what = `square ${d} mm = ${kgm.toFixed(2)} kg/m`; }
+    else if (/ROUND|\bRB\b|\bRD\b/.test(t) && (m = t.match(/(\d{1,3})\s*(?:MM|DIA|Ø)/))) { const d = +m[1]; kgm = WT.BAR[d]?.[1] || d * d * 0.00617; what = `round ${d} mm = ${kgm.toFixed(2)} kg/m`; }
     if (!kgm) return null;
     const L = lenM();
     return L ? { mt: kgm * L / 1000, how: `${what} × ${L} m` } : { kgm, how: what };
@@ -1599,7 +1646,7 @@ function quoteEditor(q0) {
       <div class="f"><label>Quotation date</label><input id="qD" type="date" value="${esc(d10(q.quote_date) || today())}"></div>
       <div class="f"><label>Valid until</label><input id="qV" type="date" value="${esc(d10(q.valid_until) || '')}"></div>
     </div>
-    <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th>Free text</th><th>Form</th><th class="r">Nos</th><th class="r" title="Tonnage per piece: worked out like SAP (thickness × width × length × 7.85, or section kg/m × length); type over it to change">Tonnage / pc</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
+    <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th>Free text</th><th>Form</th><th class="r">Nos</th><th class="r" title="Tonnage per piece from the steel weight chart (joists, channels, angles, flats, rounds, TMT, rails: kg/m × length; plates / sheets: thickness × width × length × 7.85; chequered plates: chart kg/m²); type over it to change">Tonnage / pc</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
       <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div>
     ${ed ? '<button class="btn sm sec" id="qAdd">+ Add line</button>' : ''}
     <div style="display:grid;grid-template-columns:1fr 330px;gap:16px;margin-top:10px">
