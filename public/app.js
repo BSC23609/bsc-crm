@@ -2196,7 +2196,9 @@ async function leadModal(l, d) {
     <div class="f"><label>Product interest</label><select id="lpr">${opts(d.products, l.product, '—')}</select></div><div class="f"><label>Estimated MT / month</label><input id="lmt" type="number" min="0" step="0.5" value="${esc(l.est_mt ?? '')}"></div>
     <div class="f"><label>Source</label><select id="lso">${opts(d.sources, l.source, '—')}</select></div><div class="f"><label>Stage</label><select id="lst">${opts(d.stages.map(s => [s, STAGE_L[s]]), l.stage, null)}</select></div>
     <div class="f"><label>Lost reason</label><select id="llr">${opts(d.lostReasons, l.lost_reason, '—')}</select></div><div class="f"><label>Next action on</label><input id="lnx" type="date" value="${esc(d10(l.next_action_at))}"></div>
-    <div class="f"><label>Owner</label><select id="low">${opts(M.staff.map(s => [s.email, s.name || s.email]), l.owner_email || (l.id ? '' : S.me.key), l.id && !l.owner_email ? '— unassigned (saving assigns it to you) —' : null)}</select></div><div class="f"><label>SAP code (once created)</label><input id="lcc" value="${esc(l.card_code || '')}" placeholder="e.g. C10234"></div></div>
+    <div class="f"><label>Owner</label><select id="low">${opts(M.staff.map(s => [s.email, s.name || s.email]), l.owner_email || (l.id ? '' : S.me.key), l.id && !l.owner_email ? '— unassigned (saving assigns it to you) —' : null)}</select></div>
+    ${l.id && canEdit() ? `<div class="f"><label>Transfer to <span class="muted small">(gets a WhatsApp message)</span></label><select id="ltr">${transferOpts(M.staff.filter(s => s.email !== l.owner_email).map(s => [s.email, (s.name || s.email) + (s.designation ? ' — ' + s.designation : '')])).replace('— keep with source —', '— keep with owner —')}</select></div>
+      <div class="f"><label>Transfer note</label><input id="ltn" placeholder="e.g. HR plate enquiry, call today"></div>` : ''}<div class="f"><label>SAP code (once created)</label><input id="lcc" value="${esc(l.card_code || '')}" placeholder="e.g. C10234"></div></div>
     <div id="lSap" data-k="L${l.id || 'new'}-${Date.now()}" style="margin:0 0 10px">${l.id && l.sap_status ? sapBox({ status: l.sap_status, code: l.sap_status === 'existing' ? l.suggest_code : null, suggest: l.suggest_code, basis: l.match_basis }) : '<div class="small muted">SAP check runs when you fill company, GSTIN, phone or pincode.</div>'}</div>
     <div class="f"><label>Notes</label><textarea id="ln">${esc(l.notes || '')}</textarea></div>
     ${l.id ? `<h2 style="font-size:14px;margin-top:6px">Attachments ${canEdit() ? '<label class="btn sm sec" style="cursor:pointer">📎 Add files<input type="file" id="lFile" multiple hidden></label>' : ''}</h2><div id="lFiles" class="small muted">Loading…</div>` : ''}
@@ -2221,10 +2223,10 @@ async function leadModal(l, d) {
   if ($('#lDel')) $('#lDel').onclick = async () => { if (confirm('Delete this lead and its activity?')) { await api('/api/crm', { action: 'lead_delete', id: l.id }); closeModal(); viewLeads(); } };
   if ($('#lGo')) $('#lGo').onclick = async () => {
     try {
-      await api('/api/crm', { action: 'lead_save', id: l.id, company: $('#lc').value, contact: $('#lp').value, phone: $('#lph').value, email: $('#le').value, city: $('#lci').value, segment: $('#ls').value,
-        product: $('#lpr').value, category: $('#lcat').value, est_mt: $('#lmt').value, source: $('#lso').value, stage: $('#lst').value, lost_reason: $('#llr').value, next_action_at: $('#lnx').value, owner_email: $('#low').value,
+      const r = await api('/api/crm', { action: 'lead_save', id: l.id, company: $('#lc').value, contact: $('#lp').value, phone: $('#lph').value, email: $('#le').value, city: $('#lci').value, segment: $('#ls').value,
+        product: $('#lpr').value, category: $('#lcat').value, est_mt: $('#lmt').value, source: $('#lso').value, stage: $('#lst').value, lost_reason: $('#llr').value, next_action_at: $('#lnx').value, owner_email: ($('#ltr') && $('#ltr').value) || $('#low').value, transfer_note: $('#ltn') ? $('#ltn').value : '',
         card_code: $('#lcc').value, notes: $('#ln').value, designation: $('#lds').value, gstin: $('#lg').value, address: $('#lad').value, state: $('#lstt').value, pincode: $('#lpi').value });
-      closeModal(); toast('Lead saved'); viewLeads();
+      const n = r && r.notified; closeModal(); toast(n ? `Lead saved — ${n.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${n.to}${n.ok ? '' : ': ' + n.message}` : 'Lead saved', n && !n.ok ? 7000 : 3500); viewLeads();
     } catch (e) { $('#lErr').textContent = e.message; }
   };
 }

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 // Activities & follow-ups, leads pipeline, dashboard.
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
-import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
+import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
 import { gstLookup } from './_gst.js';
 import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail, freshGraphId } from './_mail.js';
 import { get as blobGet } from '@vercel/blob';
@@ -432,7 +432,19 @@ export default route(async (req, res) => {
       if ((old.owner_email || '') !== v.owner && v.owner !== who)
         await sql`INSERT INTO crm_lead_log (lead_id, who, action, from_owner, to_owner, from_stage, to_stage) VALUES (${id}, ${who}, 'assign', ${old.owner_email}, ${v.owner}, ${old.stage}, ${stage})`;
     }
-    return send(res, 200, { ok: true, id, sap: chk });
+    // lead handed to someone else (e.g. Vijayalakshmi → Varsha): the new owner gets a WhatsApp message
+    let notified = null;
+    if ((old ? (old.owner_email || '') !== v.owner : v.owner !== who) && v.owner !== who) {
+      const [u] = await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${v.owner}`;
+      const note = clean(b.transfer_note, 200);
+      const msg = [`Transferred by ${me.name || me.email}`, v.product, v.est ? v.est + ' MT/month' : '', note].filter(Boolean).join(' · ');
+      const r = u?.mobile ? await sendLeadAssigned(u.mobile, { name: (u.name || '').split(' ')[0], lead: [company, v.contact, v.city].filter(Boolean).join(', '), phone: v.phone || '-', message: msg })
+        : { ok: false, message: 'no mobile number in Admin → Users' };
+      notified = { to: u?.name || v.owner, ok: r.ok, message: r.message };
+      await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, done, owner_email, created_by)
+        VALUES (${id}, 'note', ${'Lead transferred to ' + (u?.name || v.owner)}, ${[note, r.ok ? 'WhatsApp sent' : 'WhatsApp not sent: ' + r.message].filter(Boolean).join(' · ')}, true, ${v.owner}, ${me.email})`;
+    }
+    return send(res, 200, { ok: true, id, sap: chk, notified });
   }
 
   /* ---------------- Files on a lead (sales team uploads + images the customer sent on WhatsApp) ---------------- */
