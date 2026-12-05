@@ -575,6 +575,8 @@ export function ensureSchema() {
     if (mvb) await sql`INSERT INTO crm_users (email, emp_code, name, designation, role, pw_hash, must_change)
       SELECT 'vb@bharatsteels.in', 'BSC-VB', 'VB', 'Broker', 'broker', ${hashPassword(commonPassword())}, true
       WHERE NOT EXISTS (SELECT 1 FROM crm_users WHERE lower(email) = 'vb@bharatsteels.in' OR upper(emp_code) = 'BSC-VB')`;
+    const [mvb2] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_user_vb_name', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
+    if (mvb2) await sql`UPDATE crm_users SET name = 'Venkatesh Babu' WHERE role = 'broker' AND (lower(email) = 'vb@bharatsteels.in' OR upper(emp_code) = 'BSC-VB') AND name = 'VB'`;
   })().catch(e => { _ready = null; throw e; });
   return _ready;
 }

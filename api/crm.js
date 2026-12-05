@@ -182,6 +182,8 @@ export default route(async (req, res) => {
   if (b.action === 'leads') {
     const cfg = await loadConfig();
     const rows = await sql`SELECT l.*, l.est_mt::float AS est_mt, k.ref AS kyc_ref, k.status AS kyc_status,
+        (SELECT 'via ' || COALESCE(NULLIF(regexp_replace(upper(b.emp_code), '^BSC-', ''), ''), 'broker') || ' (' || b.name || ')' FROM crm_users b
+          WHERE l.broker IS NOT NULL AND COALESCE(b.email, 'emp:' || lower(b.emp_code), 'uid:' || b.id) = l.broker) AS broker_tag,
         (SELECT MAX(created_at) FROM crm_activities a WHERE a.lead_id = l.id) AS last_activity
       FROM crm_leads l LEFT JOIN crm_kyc k ON k.id = l.kyc_id ORDER BY l.updated_at DESC`;
     const sources = [...new Set([...cfg.leadSources, 'WhatsApp', 'WhatsApp ad', ...rows.map(r => r.source).filter(Boolean)])];
@@ -1134,6 +1136,7 @@ export default route(async (req, res) => {
 // he can never be given anything, and no BSC lead, enquiry, customer, quotation or mail is ever shown to him.
 async function brokerApi(sql, me, b, res) {
   const key = me.email || (me.emp_code ? 'emp:' + String(me.emp_code).toLowerCase() : 'uid:' + me.id);
+  const label = `${String(me.emp_code || 'VB').toUpperCase().replace(/^BSC-/, '')} (${me.name || 'broker'})`;   // "VB (Venkatesh Babu)"
   const STAGE_TXT = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', proposal: 'Quotation sent', won: 'Order received', lost: 'Lost' };
   if (b.action === 'broker_leads') {
     const rows = await sql`SELECT l.id, l.company, l.contact, l.designation, l.phone, l.email, l.city, l.state, l.gstin, l.product, l.est_mt, l.notes, l.stage,
@@ -1164,7 +1167,7 @@ async function brokerApi(sql, me, b, res) {
     [{ id }] = await sql`INSERT INTO crm_leads (company, contact, designation, phone, email, city, state, gstin, product, est_mt, notes, source, channel, stage, owner_email,
         next_action_at, broker, created_by)
       VALUES (${company}, ${v.contact}, ${v.designation}, ${v.phone}, ${v.email}, ${v.city}, ${v.state}, ${v.gstin}, ${v.product}, ${v.est}, ${v.notes},
-        ${'Broker – ' + (me.name || 'VB')}, 'other', 'new', ${owner}, ${new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10)}, ${key}, ${key}) RETURNING id`;
+        ${'Broker – ' + label}, 'other', 'new', ${owner}, ${new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10)}, ${key}, ${key}) RETURNING id`;
     await sql`INSERT INTO crm_lead_log (lead_id, who, action, to_owner, to_stage) VALUES (${id}, ${key}, 'create', ${owner}, 'new')`;
     await audit(key, 'broker_lead_save', { id, created: true });
     // tell the owner (Aarthi) on WhatsApp
@@ -1172,11 +1175,11 @@ async function brokerApi(sql, me, b, res) {
     if (owner) {
       const [u] = await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`;
       const r = u?.mobile ? await sendLeadAssigned(u.mobile, { name: (u.name || '').split(' ')[0], lead: [company, v.contact, v.city].filter(Boolean).join(', '), phone: v.phone || '-',
-        message: [`From broker ${me.name || 'VB'}`, v.product, v.est ? v.est + ' MT' : ''].filter(Boolean).join(' · ') }).catch(e => ({ ok: false, message: e.message }))
+        message: [`From broker ${label}`, v.product, v.est ? v.est + ' MT' : ''].filter(Boolean).join(' · ') }).catch(e => ({ ok: false, message: e.message }))
         : { ok: false, message: 'no mobile number' };
       notified = { ok: !!r.ok };
       await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, done, owner_email, created_by)
-        VALUES (${id}, 'note', ${'Lead from broker ' + (me.name || 'VB')}, ${r.ok ? 'WhatsApp sent to ' + (u?.name || owner) : 'WhatsApp not sent: ' + r.message}, true, ${owner}, ${key})`;
+        VALUES (${id}, 'note', ${'Lead from broker ' + label}, ${r.ok ? 'WhatsApp sent to ' + (u?.name || owner) : 'WhatsApp not sent: ' + r.message}, true, ${owner}, ${key})`;
     }
     return send(res, 200, { ok: true, id, created: true, notified });
   }

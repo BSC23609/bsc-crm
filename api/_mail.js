@@ -302,7 +302,7 @@ async function handle(sql, M, m, stats, opt = {}) {
       party_id = EXCLUDED.party_id, card_code = EXCLUDED.card_code, tokens = crm_mail.tokens + EXCLUDED.tokens, attachments = EXCLUDED.attachments, snippet = EXCLUDED.snippet
     WHERE crm_mail.status = 'error'`;
   // a mail from a broker account (e.g. vb@bharatsteels.in) is his customer's requirement: read it even though it is our own domain; owner Aarthi
-  const [bk] = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE role = 'broker' AND active AND lower(email) = ${from}`;
+  const [bk] = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, emp_code AS code FROM crm_users WHERE role = 'broker' AND active AND lower(email) = ${from}`;
   const skip = opt.force ? null : bk ? (AUTO_SUBJ.test(m.subject || '') ? 'auto-reply / delivery report' : null) : prefilter(m);   // a mail an admin asked to read again is never filtered out
   if (skip) { stats.skipped++; return save('skipped', skip, /^spam/.test(skip) ? { category: 'spam' } : {}); }
   if (!opt.force) {   // a sender the team marked as spam (the address, or the whole domain)
@@ -319,7 +319,7 @@ async function handle(sql, M, m, stats, opt = {}) {
         .map(x => ({ id: x.id, name: x.name, type: (x.contentType || '').toLowerCase(), size: x.size, inline: !!x.isInline }));   // photos pasted in the body count too
     } catch { /* names are optional */ }
   }
-  const head = (bk ? `NOTE: this mail is from our broker ${bk.name || 'VB'} (${from}), passing on his customer's requirement. The customer is the buyer named in the mail or its attachments — take the customer's details, never the broker's. Treat it as a customer enquiry.\n` : '')
+  const head = (bk ? `NOTE: this mail is from our broker VB (${bk.name || 'broker'}) (${from}), passing on his customer's requirement. The customer is the buyer named in the mail or its attachments — take the customer's details, never the broker's. Treat it as a customer enquiry.\n` : '')
     + `From: ${fromName} <${from}>\nTo: ${(m.toRecipients || []).map(r => r.emailAddress?.address).join(', ')}\nDate: ${m.receivedDateTime}\nSubject: ${m.subject || ''}\n`
     + (atts.length ? `Attachments: ${atts.map(a => a.name).join(', ')}\n` : '') + '\n';
   let { x, tokens } = await claude([{ type: 'text', text: head + bodyText.slice(0, 14000) }]);
@@ -352,7 +352,7 @@ async function handle(sql, M, m, stats, opt = {}) {
   // an enquiry mail goes straight onto the Enquiries screen (added to the customer's open enquiry if there is one)
   if (category === 'customer_enquiry') {
     try {
-      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', ...(bk ? { broker: bk.k, owner: await brokerOwner(sql), source_detail: 'Broker ' + (bk.name || 'VB') } : {}), ...mailSource(sh.via_portal, base.subject),
+      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', ...mailSource(sh.via_portal, base.subject), ...(bk ? { broker: bk.k, owner: await brokerOwner(sql), source_detail: `Broker ${String(bk.code || 'VB').toUpperCase().replace(/^BSC-/, '')} (${bk.name || 'broker'})` } : {}),
         company: sh.company, contact: sh.contact, designation: sh.designation, phone: sh.mobile || sh.phone, email: sh.email, gstin: sh.gstin, address: sh.address, city: sh.city,
         state: sh.state, pincode: sh.pincode, card_code: card, items: toItems(sh.products), remarks: [x.summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n'),
         at: base.at, by: 'MAIL', notify: Date.now() - new Date(base.at).getTime() < 2 * 864e5 });
