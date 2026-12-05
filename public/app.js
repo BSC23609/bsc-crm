@@ -1503,7 +1503,7 @@ async function viewQuotes() {
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
         <td><span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}${r.fu_at ? `<div class="small ${new Date(r.fu_at) < new Date() ? 'err' : ''}" title="Follow-up">📅 ${fdt(r.fu_at)}</div>` : ''}</td>
         <td class="nowrap small ${exp ? 'err' : ''}">${fdate(r.valid_until)}</td>
-        <td>${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
+        <td>${canEdit() && ['sent', 'accepted'].includes(r.status) ? `<button class="btn sm sec" data-qfu="${r.id}" title="Set the date and time to follow up — the quote owner gets a WhatsApp reminder" style="margin-bottom:4px">📅 ${r.fu_at ? 'Follow-up' : 'Fix Follow-up'}</button><br>` : ''}${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
       : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`);
     if ($('#qAllF')) $('#qAllF').onclick = e => { e.preventDefault(); $('#qs').value = 'all'; $('#qo').value = ''; draw(); };
     $$('[data-qid]').forEach(r => r.onclick = e => { if (!e.target.closest('button')) openQuote(+r.dataset.qid); });
@@ -1511,6 +1511,7 @@ async function viewQuotes() {
       if (!confirm(`Delete ${b.dataset.ref} for good? This cannot be undone.`)) return;
       try { await api('/api/crm', { action: 'quote_delete', id: +b.dataset.qdel }); toast(`${b.dataset.ref} deleted`); route(); } catch (err) { toast(err.message, 5000); }
     });
+    $$('[data-qfu]').forEach(b => b.onclick = () => quoteFuModal(+b.dataset.qfu));
     $$('[data-qrev]').forEach(b => b.onclick = async () => {
       if (!confirm('Make a new revision of this quotation? The current one stays on record as "Revised".')) return;
       try { const x = await api('/api/crm', { action: 'quote_revise', id: +b.dataset.qrev }); toast(`${x.ref} created — edit and send it`); openQuote(x.id); } catch (err) { toast(err.message, 5000); }
