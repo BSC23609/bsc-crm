@@ -310,10 +310,10 @@ export default route(async (req, res) => {
   // staff: read every not-yet-read certificate, a few per call (the screen calls again until done)
   if (b.action === 'gst_cert_all') {
     const todo = await sql`SELECT f.*, k.data AS kdata, k.ref AS kref, k.company AS kcompany, k.id AS kid FROM crm_files f JOIN crm_kyc k ON f.ref = k.id::text
-      WHERE f.kind = 'kyc' AND f.doc_type = 'gst_billing' AND k.status <> 'draft' AND f.ocr IS NULL ORDER BY f.id DESC LIMIT 4`;
+      WHERE f.kind = 'kyc' AND f.doc_type = 'gst_billing' AND k.status <> 'draft' AND (f.ocr IS NULL OR (f.ocr->>'kind' = 'error' AND (f.ocr->>'v' IS NULL OR COALESCE(f.ocr->>'at', '') < ${String(b.since || '')}))) ORDER BY f.id DESC LIMIT 4`;
     const done = [];
-    for (const f of todo) { const r = await readGstCert(sql, f); if (!r.ok) await sql`UPDATE crm_files SET ocr = ${JSON.stringify({ kind: 'error', error: r.error })}::jsonb WHERE id = ${f.id}`; done.push(f.id); }
-    const [{ left }] = await sql`SELECT COUNT(*)::int AS left FROM crm_files f JOIN crm_kyc k ON f.ref = k.id::text WHERE f.kind = 'kyc' AND f.doc_type = 'gst_billing' AND k.status <> 'draft' AND f.ocr IS NULL`;
+    for (const f of todo) { const r = await readGstCert(sql, f); if (!r.ok) await sql`UPDATE crm_files SET ocr = ${JSON.stringify({ kind: 'error', error: r.error, v: 2, at: new Date().toISOString() })}::jsonb WHERE id = ${f.id}`; done.push(f.id); }
+    const [{ left }] = await sql`SELECT COUNT(*)::int AS left FROM crm_files f JOIN crm_kyc k ON f.ref = k.id::text WHERE f.kind = 'kyc' AND f.doc_type = 'gst_billing' AND k.status <> 'draft' AND (f.ocr IS NULL OR (f.ocr->>'kind' = 'error' AND (f.ocr->>'v' IS NULL OR COALESCE(f.ocr->>'at', '') < ${String(b.since || '')})))`;
     const all = await sql`SELECT f.ocr, k.data, k.id, k.ref, k.company, k.status FROM crm_files f JOIN crm_kyc k ON f.ref = k.id::text
       WHERE f.kind = 'kyc' AND f.doc_type = 'gst_billing' AND k.status <> 'draft' AND f.ocr IS NOT NULL ORDER BY k.id DESC`;
     const seen = new Set(), report = [];

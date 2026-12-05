@@ -18,7 +18,33 @@ const TOOL = { name: 'save_gst_certificate', description: 'Record the details pr
   registration_type: { type: 'string', description: 'Regular, Composition…' }, liability_date: { type: 'string', description: 'date of liability / validity from, as printed' },
   issue_date: { type: 'string' }, additional_places: { type: 'number', description: 'number of additional places of business listed (Annexure A)' } }, required: ['is_gst_certificate'] } };
 
+// Google Drive links (ledger forms imported from Google Forms) -> direct download address
+export function driveId(u) {
+  const s = String(u || ''); if (!/drive\.google\.com|docs\.google\.com/.test(s)) return null;
+  return (s.match(/[?&]id=([A-Za-z0-9_-]{10,})/) || s.match(/\/d\/([A-Za-z0-9_-]{10,})/) || [])[1] || null;
+}
+async function driveBuffer(id) {
+  let r = await fetch(`https://drive.google.com/uc?export=download&id=${id}`, { redirect: 'follow', signal: AbortSignal.timeout(30000) });
+  let buf = Buffer.from(await r.arrayBuffer());
+  if (/^\s*</.test(buf.slice(0, 200).toString())) {   // big files: Drive's "can't scan for viruses" page carries a confirm form
+    const html = buf.toString(), uuid = html.match(/name="uuid" value="([^"]+)"/)?.[1], conf = html.match(/name="confirm" value="([^"]+)"/)?.[1];
+    if (uuid || conf) { r = await fetch(`https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=${conf || 't'}${uuid ? '&uuid=' + uuid : ''}`, { signal: AbortSignal.timeout(30000) }); buf = Buffer.from(await r.arrayBuffer()); }
+  }
+  if (/^\s*</.test(buf.slice(0, 200).toString())) throw new Error('the Google Drive file is not shared — in Google Drive, share the form\'s uploads folder as "Anyone with the link can view"');
+  return buf;
+}
+// what the bytes are, whatever the stored type says
+export function sniff(buf, type, name) {
+  const h = buf.slice(0, 12);
+  if (h.slice(0, 4).toString() === '%PDF') return 'application/pdf';
+  if (h[0] === 0xff && h[1] === 0xd8) return 'image/jpeg';
+  if (h[0] === 0x89 && h.slice(1, 4).toString() === 'PNG') return 'image/png';
+  if (h.slice(0, 4).toString() === 'RIFF' && h.slice(8, 12).toString() === 'WEBP') return 'image/webp';
+  return String(type || '').toLowerCase() || (/\.pdf$/i.test(name || '') ? 'application/pdf' : '');
+}
 export async function fileBuffer(f) {
+  const did = !f.pathname && driveId(f.url);
+  if (did) return driveBuffer(did);
   if (!f.pathname || blobAccess() === 'public') return Buffer.from(await (await fetch(f.url, { signal: AbortSignal.timeout(30000) })).arrayBuffer());
   const r = await blobGet(f.pathname, { access: 'private' });
   if (!r || r.statusCode !== 200) throw new Error('file not in storage');
@@ -32,9 +58,9 @@ export async function readGstCert(sql, f, { force = false } = {}) {
   if (!force && f.ocr && f.ocr.kind === 'gst') return { ok: true, cert: f.ocr, cached: true };
   const key = env('ANTHROPIC_API_KEY', 'CLAUDE_API_KEY');
   if (!key) return { ok: false, error: 'ANTHROPIC_API_KEY is not set in Vercel — needed to read documents' };
-  const type = String(f.content_type || '').toLowerCase(), isPdf = /pdf/.test(type) || /\.pdf$/i.test(f.name || '');
-  if (!isPdf && !/^image\/(jpeg|png|webp)$/.test(type)) return { ok: false, error: 'Only a PDF, JPG, PNG or WEBP certificate can be read' };
   let buf; try { buf = await fileBuffer(f); } catch (e) { return { ok: false, error: 'Could not open the file: ' + e.message }; }
+  const type = sniff(buf, f.content_type, f.name), isPdf = type === 'application/pdf';
+  if (!isPdf && !/^image\/(jpeg|png|webp)$/.test(type)) return { ok: false, error: 'Only a PDF, JPG, PNG or WEBP certificate can be read' };
   if (buf.length > 4.5e6) return { ok: false, error: 'The file is too large to read (over 4.5 MB)' };
   const media = isPdf ? 'application/pdf' : type;
   const block = isPdf ? { type: 'document', source: { type: 'base64', media_type: media, data: buf.toString('base64') } }

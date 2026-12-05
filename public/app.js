@@ -2547,12 +2547,13 @@ function certCompare(x, r, out, done) {
 async function checkAllCerts() {
   modal(`<h2>Checking GST certificates…</h2><p class="muted" id="caMsg">Reading the certificates uploaded on ledger forms. A certificate is read only once.</p><div class="empty">⏳</div>`);
   try {
-    let x, total = 0;
-    do { x = await api('/api/kyc', { action: 'gst_cert_all' }); total += x.read; if ($('#caMsg')) $('#caMsg').textContent = `Read ${total} certificate(s)… ${x.left} left.`; } while (x.left > 0 && x.read > 0 && $('#caMsg'));
+    let x, total = 0; const since = new Date().toISOString();
+    do { x = await api('/api/kyc', { action: 'gst_cert_all', since }); total += x.read; if ($('#caMsg')) $('#caMsg').textContent = `Read ${total} certificate(s)… ${x.left} left.`; } while (x.left > 0 && x.read > 0 && $('#caMsg'));
     const m = x.mismatches || [];
     modal(`<h2>GST certificates checked</h2><p class="small muted">${x.checked} ledger form(s) with a certificate · ${m.filter(r => r.diff).length} with differences · ${m.filter(r => r.error).length} could not be read.</p>
       ${m.length ? `<div class="tw" style="max-height:60vh;overflow:auto"><table><tr><th>Form</th><th>Differences</th></tr>${m.map(r => `<tr class="click" data-go="#/kyc/${r.id}"><td class="nowrap"><b>${esc(r.company || '')}</b><div class="small muted">${esc(r.ref || '#' + r.id)} · ${esc(KYC_L[r.status] || r.status)}</div></td>
         <td class="small">${r.error ? `<span class="err">${esc(r.error)}</span>` : r.diff.map(d => `${esc(d.label)}: <span class="muted">${esc(d.typed) || 'empty'}</span> → <b>${esc(d.cert)}</b>`).join('<br>')}</td></tr>`).join('')}</table></div>` : '<div class="banner ok">✅ All certificates match what the customers typed.</div>'}
+      ${m.some(r => /not shared/.test(r.error || '')) ? '<div class="banner warn" style="margin-top:8px">Certificates from the Google Form are in Google Drive and are private. In Google Drive open the form\'s upload folder (named like <b>“… (File responses)”</b>), click <b>Share → General access → Anyone with the link → Viewer</b>, then click <b>Check GST certificates</b> again.</div>' : ''}
       <div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`, 'wide');
     $$('#modalRoot [data-go]').forEach(tr => tr.onclick = () => { closeModal(); location.hash = tr.dataset.go; });
   } catch (e) { modal(`<h2>Could not check</h2><p class="err">${esc(e.message)}</p><div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`); }
