@@ -143,7 +143,7 @@ async function presetWatiOwners(sql) {
   const [row] = await sql`SELECT data FROM crm_config WHERE id = 1`;
   const w = row?.data?.wati || {};
   if (w.ownersManual || w.ownerSetup?.done) return;
-  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role <> 'viewer'`;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker')`;
   // any word of the name counts, so "S Swetha" and "Swetha S" both match (initials are skipped)
   const words = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 1);
   const cats = (Array.isArray(w.categories) && w.categories.length ? w.categories : DEFAULT_CFG.wati.categories).map(c => ({ ...c }));
@@ -168,7 +168,7 @@ async function presetGeneralOwners(sql) {
   const [row] = await sql`SELECT data FROM crm_config WHERE id = 1`;
   const w = row?.data?.wati || {};
   if (w.generalSetup?.done || (!w.generalSetup && (w.generalOwners || []).length)) return;   // done, or someone already chose by hand
-  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role <> 'viewer'`;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker')`;
   // any word of the name counts, so "S Swetha" and "Swetha S" both match (initials are skipped)
   const words = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 1);
   const owners = [], missing = [];
@@ -529,6 +529,9 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_mail ADD COLUMN IF NOT EXISTS spam_checked TIMESTAMPTZ`;   // earlier mails checked again for spam
     await sql`CREATE TABLE IF NOT EXISTS crm_mail_spam (addr TEXT PRIMARY KEY, by_email TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now(), note TEXT)`;   // blocked senders: an email or '@domain'   // what was read from the file (GST certificate details)   // more people at the customer: [{name, designation, phone, email}]
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS ip TEXT`;
+    // broker accounts (Dec 2026): a broker sees only the leads that came through him; his leads and mails are owned by BSC staff
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS broker TEXT`;
+    await sql`ALTER TABLE crm_enquiries ADD COLUMN IF NOT EXISTS broker TEXT`;
     await sql`UPDATE crm_config SET data = jsonb_set(data, '{gadsKey}', to_jsonb(${crypto.randomBytes(15).toString('base64url')}::text)) WHERE id = 1 AND NOT (data ? 'gadsKey')`;
     await presetWatiOwners(sql);
     const [m2] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_web_getquote', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
@@ -567,6 +570,11 @@ export function ensureSchema() {
     if (n === 0 && em && pw) {
       await sql`INSERT INTO crm_users (email, name, role, pw_hash) VALUES (${em}, 'Admin', 'admin', ${hashPassword(pw)}) ON CONFLICT (email) DO NOTHING`;
     }
+    // broker account VB (Dec 2026), added once when there are staff accounts; starts with the common password
+    const [mvb] = n > 0 ? await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_user_vb', 'done') ON CONFLICT (key) DO NOTHING RETURNING key` : [];   // once only: deleting it later keeps it deleted
+    if (mvb) await sql`INSERT INTO crm_users (email, emp_code, name, designation, role, pw_hash, must_change)
+      SELECT 'vb@bharatsteels.in', 'BSC-VB', 'VB', 'Broker', 'broker', ${hashPassword(commonPassword())}, true
+      WHERE NOT EXISTS (SELECT 1 FROM crm_users WHERE lower(email) = 'vb@bharatsteels.in' OR upper(emp_code) = 'BSC-VB')`;
   })().catch(e => { _ready = null; throw e; });
   return _ready;
 }
@@ -655,6 +663,19 @@ export async function findUser(id) {
 }
 export const canEdit = u => u && (u.role === 'admin' || u.role === 'sales');
 export const isAdmin = u => u && u.role === 'admin';
+export const isBroker = u => u && u.role === 'broker';
+// Owner of everything that comes through a broker (his leads, his mails): Aarthi
+export async function brokerOwner(sql) {
+  const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role IN ('admin', 'sales') ORDER BY id`;
+  const hit = rows.find(u => String(u.name || '').toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/).some(w => ['aarthi', 'arthi', 'aarti', 'arti'].includes(w)));
+  return hit ? hit.k : null;
+}
+// a broker can never be made the owner of anything
+export async function isBrokerKey(sql, key) {
+  if (!key) return false;
+  const [u] = await sql`SELECT 1 FROM crm_users WHERE role = 'broker' AND COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${key}`;
+  return !!u;
+}
 
 /* ============================== validation ============================== */
 export const STATE_CODES = {
@@ -709,9 +730,10 @@ export function route(fn) {
   };
 }
 export function fail(status, message) { const e = new Error(message); e.status = status; return e; }
-export async function needUser(req, { edit = false, admin = false } = {}) {
+export async function needUser(req, { edit = false, admin = false, broker = false } = {}) {
   const me = await currentUser(req);
   if (!me) throw fail(401, 'Please sign in');
+  if (me.role === 'broker' && !broker) throw fail(403, 'Not available for broker accounts');
   if (admin && !isAdmin(me)) throw fail(403, 'Admins only');
   if (edit && !canEdit(me)) throw fail(403, 'You have view-only access');
   return me;

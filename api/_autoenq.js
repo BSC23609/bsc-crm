@@ -28,7 +28,7 @@ export async function previousOwner(sql, x) {
       OR (length($4) >= 6 AND trim(regexp_replace(lower(company), '[^a-z0-9]+', ' ', 'g')) = $4))
     ORDER BY at DESC LIMIT 5`, [p10, email, card, co]);
   if (!rows.length) return null;
-  const live = new Set((await sql.query(`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active`)).map(r => r.k));
+  const live = new Set((await sql.query(`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active AND role <> 'broker'`)).map(r => r.k));
   return rows.map(r => r.owner_email).find(o => live.has(o)) || null;
 }
 
@@ -39,7 +39,7 @@ const CH_DEFAULT = { online: 'vijayalakshmi', mail: 'varsha' };
 export async function channelOwner(sql, cfg, kind) {
   const set = cfg?.wati?.[kind + 'Owner'];
   if (set === '') return null;
-  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role <> 'viewer'`;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker')`;
   if (set) return staff.some(u => u.k === set) ? set : null;
   const want = CH_DEFAULT[kind];
   const hit = staff.filter(u => String(u.name || '').toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/).includes(want));
@@ -86,8 +86,8 @@ export async function ensureLead(sql, x, enq) {
   const phone = phoneDigits(x.phone || '') || null, email = clean(x.email, 160).toLowerCase() || null;
   const p10 = (phone || '').replace(/\D/g, '').slice(-10);
   if (p10 || email) {
-    const [l] = await sql.query(`SELECT id FROM crm_leads WHERE stage NOT IN ('won', 'lost')
-      AND (($1 <> '' AND ${d10('phone')} = $1) OR ($2 <> '' AND lower(email) = $2)) ORDER BY id DESC LIMIT 1`, [p10, email || '']);
+    const [l] = await sql.query(`SELECT id FROM crm_leads WHERE stage NOT IN ('won', 'lost') AND broker IS NOT DISTINCT FROM $3
+      AND (($1 <> '' AND ${d10('phone')} = $1) OR ($2 <> '' AND lower(email) = $2)) ORDER BY id DESC LIMIT 1`, [p10, email || '', x.broker || null]);
     if (l) {
       await sql`UPDATE crm_leads SET last_inbound_at = now(), updated_at = now() WHERE id = ${l.id}`.catch(() => null);
       return { id: l.id, created: false };
@@ -103,6 +103,7 @@ export async function ensureLead(sql, x, enq) {
       'new', ${enq.owner || null}, ${new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10)}, ${cleanMulti(notes, 3000) || null},
       ${enq.card || null}, ${enq.sap_status || null}, ${enq.basis || null}, ${enq.suggest || null}, ${x.by || 'auto'}, now())
     ON CONFLICT DO NOTHING RETURNING id`;
+  if (id && x.broker) await sql`UPDATE crm_leads SET broker = ${x.broker} WHERE id = ${id}`;
   return id ? { id, created: true } : null;
 }
 
@@ -130,6 +131,13 @@ export async function autoEnquiry(sql, cfg, x) {
     [open] = await sql.query(`SELECT id, ref, items, remarks FROM crm_enquiries WHERE status IN ('received', 'quoted') AND created_at > now() - interval '30 days'
       AND (($1 <> '' AND ${d10('phone')} = $1) OR ($2 <> '' AND lower(email) = $2)) ORDER BY id DESC LIMIT 1`, [p10, email || '']);
   }
+  if (open && x.broker !== undefined) {   // a broker's enquiry is never added to a BSC one (and the other way round)
+    const [o] = await sql`SELECT broker FROM crm_enquiries WHERE id = ${open.id}`;
+    if ((o?.broker || null) !== (x.broker || null)) open = null;
+  } else if (open) {
+    const [o] = await sql`SELECT broker FROM crm_enquiries WHERE id = ${open.id}`;
+    if (o?.broker) open = null;
+  }
   if (open) {
     const seen = new Set((open.items || []).map(i => `${i.product}|${i.size}`.toLowerCase()));
     const add = (x.items || []).filter(i => !/to be confirmed/i.test(i.product) && !seen.has(`${i.product}|${i.size}`.toLowerCase()));
@@ -144,8 +152,8 @@ export async function autoEnquiry(sql, cfg, x) {
 
   // owner: given (lead owner) -> by BSC category of the requirement (Admin → WATI categories, round robin) -> general owners
   let owner = x.owner || null;
-  if (!owner && x.kind) owner = await channelOwner(sql, cfg, x.kind).catch(() => null);   // info@ mail → Varsha
-  if (!owner) owner = await previousOwner(sql, { phone, email, card_code: x.card_code, company }).catch(() => null);
+  if (!owner && x.kind && !x.broker) owner = await channelOwner(sql, cfg, x.kind).catch(() => null);   // info@ mail → Varsha
+  if (!owner && !x.broker) owner = await previousOwner(sql, { phone, email, card_code: x.card_code, company }).catch(() => null);
   if (!owner) {
     const k = keywordSort([x.category ? '' : items.map(i => [i.product, i.grade, i.size].join(' ')).join(' '), remarks || ''].join(' '), cfg);
     owner = await pickOwner(sql, cfg, x.category || (k.found && k.company === 'bsc' ? k.category : null));
@@ -167,6 +175,7 @@ export async function autoEnquiry(sql, cfg, x) {
     } catch (e) { if (!/duplicate key/.test(e.message)) throw e; }
   }
   if (!id) return null;
+  if (x.broker) await sql`UPDATE crm_enquiries SET broker = ${x.broker} WHERE id = ${id}`;
   if (x.party_id) await sql`UPDATE crm_mail_party SET enquiry_id = ${id} WHERE id = ${x.party_id}`;
   // and on the Leads screen
   let leadId = x.lead_id || null;

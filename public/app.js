@@ -282,6 +282,9 @@ async function start() {
   $('#who').innerHTML = `${esc(S.me.name || S.me.email || S.me.emp_code)} · ${esc(S.me.role)} · <a href="#" id="chpw" style="color:inherit">Change password</a>`;
   $('#chpw').onclick = e => { e.preventDefault(); changePwModal(); };
   $('#navAdmin').classList.toggle('hidden', !isAdmin());
+  $('#nav').classList.toggle('hidden', S.me.role === 'broker');
+  $('.gsearch').classList.toggle('hidden', S.me.role === 'broker');
+  if (S.me.role === 'broker') return brokerHome();   // broker (e.g. VB): his own screen with only his leads
   S.meta = await api('/api/crm', { action: 'meta' });
   route();
   refreshBadges();
@@ -298,6 +301,7 @@ function changePwModal() {
 }
 $('#logout').onclick = async () => { await api('/api/auth', { action: 'logout' }); S.me = null; showLogin(); };
 async function refreshBadges() {
+  if (S.me?.role === 'broker') return;
   try {
     const [fu, k, fb] = await Promise.all([api('/api/crm', { action: 'activities', due: true, mine: S.me.role === 'sales' }), api('/api/kyc', { action: 'list' }), api('/api/feedback', { action: 'list' })]);
     const due = fu.rows.filter(a => d10(a.follow_up_at) <= today()).length;
@@ -325,6 +329,7 @@ function sapWarn(s) {
 /* ---------------- router ---------------- */
 const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin };
 function route() {
+  if (S.me?.role === 'broker') return brokerHome();
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
   S.hq = new URLSearchParams(qs || '');
   const parts = path.split('/');
@@ -392,7 +397,7 @@ setInterval(async () => {
 }, 10000);
 let _vChk = 0;   // the version itself is fetched once a minute; the 10 s tick only retries a pending update
 setInterval(async () => {
-  if (document.hidden || !S.me || busy()) return;
+  if (document.hidden || !S.me || busy() || S.me.role === 'broker') return;
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?'); const p0 = path.split('/')[0];
   if (!AUTO_VIEWS.includes(p0) || new URLSearchParams(qs || '').get('id')) return;
   const y = window.scrollY; S.quiet = true;
@@ -2282,7 +2287,7 @@ async function viewLeads() {
       && (!LF.cat || (LF.cat === '-' ? !l.category : l.category === LF.cat)));
     $('#lcnt').textContent = `${rows.length} lead${rows.length === 1 ? '' : 's'}${rows.some(l => !l.owner_email) ? ` · ${rows.filter(l => !l.owner_email).length} unassigned` : ''}`;
     $('#kb').innerHTML = d.stages.map(s => { const g = rows.filter(l => l.stage === s); return `<div class="col"><h3><span>${STAGE_L[s]}</span><span>${g.length}${g.some(l => l.est_mt) ? ' · ' + Math.round(g.reduce((a, l) => a + num(l.est_mt), 0)) + ' MT' : ''}</span></h3>
-      ${g.map(l => `<div class="lead" data-lead="${l.id}"><div class="c">${esc(l.company)} ${l.channel === 'whatsapp' ? `<span class="chip ok" title="${esc(l.source || 'WhatsApp')}${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${/google ads/i.test(l.source || '') ? 'WA · Ads' : l.source === 'WhatsApp ad' ? 'WA ad' : /website/i.test(l.source || '') ? 'WA · Web' : 'WA'}</span>` : ''}${l.channel === 'web' ? `<span class="chip info" title="${esc(l.source || '')}${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${/google ads/i.test(l.source || '') ? 'Web · Ads' : /paid/i.test(l.source || '') ? 'Web · Paid' : 'Web'}</span>` : ''}${l.channel === 'gads' ? `<span class="chip warn" title="${esc(l.source_detail || '')}">Ads form</span>` : ''} ${l.sap_status === 'existing' ? '<span class="chip ok" title="Already an SAP customer">SAP</span>' : l.sap_status === 'possible' ? '<span class="chip warn" title="Possibly an SAP customer">SAP?</span>' : ''}</div><div class="m">${esc([l.contact, l.city].filter(Boolean).join(' · '))}</div>
+      ${g.map(l => `<div class="lead" data-lead="${l.id}"><div class="c">${esc(l.company)} ${l.broker ? '<span class="chip warn" title="Lead from the broker">via broker</span> ' : ''}${l.channel === 'whatsapp' ? `<span class="chip ok" title="${esc(l.source || 'WhatsApp')}${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${/google ads/i.test(l.source || '') ? 'WA · Ads' : l.source === 'WhatsApp ad' ? 'WA ad' : /website/i.test(l.source || '') ? 'WA · Web' : 'WA'}</span>` : ''}${l.channel === 'web' ? `<span class="chip info" title="${esc(l.source || '')}${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${/google ads/i.test(l.source || '') ? 'Web · Ads' : /paid/i.test(l.source || '') ? 'Web · Paid' : 'Web'}</span>` : ''}${l.channel === 'gads' ? `<span class="chip warn" title="${esc(l.source_detail || '')}">Ads form</span>` : ''} ${l.sap_status === 'existing' ? '<span class="chip ok" title="Already an SAP customer">SAP</span>' : l.sap_status === 'possible' ? '<span class="chip warn" title="Possibly an SAP customer">SAP?</span>' : ''}</div><div class="m">${esc([l.contact, l.city].filter(Boolean).join(' · '))}</div>
         ${l.category ? `<div class="m"><span class="chip info">${esc((d.categories.find(c => c.key === l.category) || {}).label || l.category)}</span></div>` : ''}
         <div class="m">${esc(l.product || '')}${l.est_mt ? ` · ${num(l.est_mt)} MT/month` : ''}</div>
         ${l.next_action_at ? `<div class="m"><span class="chip ${d10(l.next_action_at) < t ? 'bad' : 'info'}">Next: ${fdate(l.next_action_at)}</span></div>` : ''}
@@ -3220,3 +3225,49 @@ async function adminWeb() {
     if (d.user) { S.me = d.user; d.user.must_change ? showChange() : start(); } else showLogin();
   } catch (e) { showLogin(e.message); }
 })();
+
+
+/* ============================== Broker screen (e.g. VB) ============================== */
+// Only the leads he brought (server filters strictly); each new lead goes to Aarthi. Nothing else of BSC is shown.
+let BK = { leads: [], q: '' };
+async function brokerHome() {
+  $('#main').innerHTML = '<div class="empty">Loading your leads…</div>';
+  try { BK.leads = (await api('/api/crm', { action: 'broker_leads' })).leads; } catch (e) { $('#main').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  drawBroker();
+}
+function drawBroker() {
+  const q = BK.q.toLowerCase(), rows = BK.leads.filter(l => !q || [l.company, l.contact, l.phone, l.email, l.city, l.product].join(' ').toLowerCase().includes(q));
+  const open = BK.leads.filter(l => !['won', 'lost'].includes(l.stage)).length, won = BK.leads.filter(l => l.stage === 'won').length;
+  $('#main').innerHTML = `<div class="row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+      <h1 style="margin:0">My leads</h1><span class="sp"></span>
+      <input id="bkQ" placeholder="Search company, contact, mobile, city…" value="${esc(BK.q)}" style="width:260px">
+      <button class="btn" id="bkNew">+ New lead</button></div>
+    <div class="small muted" style="margin-bottom:10px">${BK.leads.length} lead${BK.leads.length === 1 ? '' : 's'} · ${open} open · ${won} order${won === 1 ? '' : 's'} received. Every lead you add goes to the BSC sales team, who will call the customer.</div>
+    <div class="card" style="overflow:auto"><table class="tbl"><tr><th>Date</th><th>Company</th><th>Contact</th><th>Mobile</th><th>Email</th><th>City</th><th>Requirement</th><th class="r">MT</th><th>Status</th><th>BSC contact</th></tr>
+    ${rows.map(l => `<tr data-bk="${l.id}" style="cursor:pointer"><td class="nowrap">${fdate(l.created_at)}</td><td class="b">${esc(l.company)}</td><td>${esc(l.contact || '')}</td>
+      <td class="nowrap">${l.phone ? `<a href="tel:${esc(l.phone)}" onclick="event.stopPropagation()">${esc(l.phone)}</a>` : ''}</td><td>${esc(l.email || '')}</td><td>${esc(l.city || '')}</td>
+      <td>${esc(l.product || '')}</td><td class="r">${l.est_mt ? Number(l.est_mt).toLocaleString('en-IN') : ''}</td><td class="nowrap">${esc(l.stage_txt || '')}</td><td>${esc(l.owner_name || '')}</td></tr>`).join('')
+      || '<tr><td colspan="10" class="empty">No leads yet — click “+ New lead”.</td></tr>'}</table></div>`;
+  $('#bkQ').oninput = e => { BK.q = e.target.value; const pos = e.target.selectionStart; drawBroker(); const i = $('#bkQ'); i.focus(); i.setSelectionRange(pos, pos); };
+  $('#bkNew').onclick = () => brokerLead({});
+  $$('[data-bk]').forEach(tr => tr.onclick = () => brokerLead(BK.leads.find(l => l.id === +tr.dataset.bk) || {}));
+}
+function brokerLead(l) {
+  const f = (k, label, v, a = '') => `<div class="f"><label>${label}</label><input id="bk_${k}" value="${esc(v ?? '')}" ${a}></div>`;
+  modal(`<h2>${l.id ? esc(l.company) : 'New lead'}</h2>
+    ${l.id ? `<p class="small muted">Status: <b>${esc(l.stage_txt || '')}</b>${l.owner_name ? ` · BSC contact: <b>${esc(l.owner_name)}</b>` : ''}</p>` : '<p class="small muted">The lead goes to the BSC sales team, who will contact the customer.</p>'}
+    <div class="fg">${f('company', 'Company *', l.company)}${f('contact', 'Contact person', l.contact)}${f('designation', 'Designation', l.designation)}
+      ${f('phone', 'Mobile', l.phone, 'inputmode="tel"')}${f('email', 'Email', l.email, 'type="email"')}${f('city', 'City', l.city)}${f('state', 'State', l.state)}
+      ${f('gstin', 'GSTIN', l.gstin, 'maxlength="15" style="text-transform:uppercase"')}${f('product', 'Requirement (product / size / grade)', l.product)}${f('est_mt', 'Quantity (MT)', l.est_mt, 'inputmode="decimal"')}</div>
+    <div class="f"><label>Notes</label><textarea id="bk_notes" rows="3">${esc(l.notes || '')}</textarea></div>
+    <div class="err" id="bkErr"></div><div class="acts"><span class="sp"></span><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn" id="bkGo">Save</button></div>`);
+  $('#bkGo').onclick = async () => {
+    const v = k => $('#bk_' + k).value;
+    $('#bkGo').disabled = true; $('#bkErr').textContent = '';
+    try {
+      const r = await api('/api/crm', { action: 'broker_lead_save', id: l.id || null, company: v('company'), contact: v('contact'), designation: v('designation'), phone: v('phone'), email: v('email'),
+        city: v('city'), state: v('state'), gstin: v('gstin'), product: v('product'), est_mt: v('est_mt'), notes: v('notes') });
+      S.mBase = null; closeModal(); toast(r.created ? 'Lead saved and sent to the BSC sales team' : 'Lead saved'); brokerHome();
+    } catch (e) { $('#bkErr').textContent = e.message; $('#bkGo').disabled = false; }
+  };
+}

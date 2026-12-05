@@ -113,7 +113,7 @@ export async function pickOwner(sql, cfg, category) {
   let list = (cat?.owners || []).filter(Boolean);
   if (!list.length) list = (cfg.wati.generalOwners || []).filter(Boolean);
   if (!list.length) return null;
-  const live = (await sql.query(`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active`)).map(r => r.k);
+  const live = (await sql.query(`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active AND role <> 'broker'`)).map(r => r.k);
   const ok = list.filter(o => live.includes(o));
   if (!ok.length) return null;
   if (ok.length === 1) return ok[0];

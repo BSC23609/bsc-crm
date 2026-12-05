@@ -17,7 +17,7 @@ async function allowed(req, pathname) {
   const [, kind, id, key] = m;
   if ((kind === 'lead' || kind === 'enq') && key !== 'staff') throw new Error('Bad file path');
   if (key === 'staff') {
-    const me = await currentUser(req);
+    const me0 = await currentUser(req), me = me0 && me0.role === 'broker' ? null : me0;   // broker accounts: no files
     if (!canEdit(me)) throw new Error('Please sign in');
     return;
   }

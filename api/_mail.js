@@ -2,7 +2,7 @@
 //   Microsoft Graph (app-only, Mail.Read)  ->  quick local filter  ->  Claude reads body + signature (+ PDF/image attachments)
 //   ->  checked against the SAP customers already in the CRM  ->  one "customer data sheet" per company (crm_mail_party).
 // Runs from /api/cron?job=mail (GitHub Actions every 15 min) or the "Check mail now" button.
-import { getSql, gstinProblem, phoneDigits, clean, loadConfig } from './_lib.js';
+import { getSql, gstinProblem, phoneDigits, clean, loadConfig , brokerOwner } from './_lib.js';
 import { claudeMessages } from './_ai.js';
 import { autoEnquiry, toItems, mailSource } from './_autoenq.js';
 
@@ -301,7 +301,9 @@ async function handle(sql, M, m, stats, opt = {}) {
     ON CONFLICT (id) DO UPDATE SET spam_checked = now(), status = EXCLUDED.status, reason = EXCLUDED.reason, category = EXCLUDED.category, is_customer = EXCLUDED.is_customer, extracted = EXCLUDED.extracted,
       party_id = EXCLUDED.party_id, card_code = EXCLUDED.card_code, tokens = crm_mail.tokens + EXCLUDED.tokens, attachments = EXCLUDED.attachments, snippet = EXCLUDED.snippet
     WHERE crm_mail.status = 'error'`;
-  const skip = opt.force ? null : prefilter(m);   // a mail an admin asked to read again is never filtered out
+  // a mail from a broker account (e.g. vb@bharatsteels.in) is his customer's requirement: read it even though it is our own domain; owner Aarthi
+  const [bk] = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE role = 'broker' AND active AND lower(email) = ${from}`;
+  const skip = opt.force ? null : bk ? (AUTO_SUBJ.test(m.subject || '') ? 'auto-reply / delivery report' : null) : prefilter(m);   // a mail an admin asked to read again is never filtered out
   if (skip) { stats.skipped++; return save('skipped', skip, /^spam/.test(skip) ? { category: 'spam' } : {}); }
   if (!opt.force) {   // a sender the team marked as spam (the address, or the whole domain)
     const [blk] = await sql`SELECT addr FROM crm_mail_spam WHERE addr = ${from} OR addr = ${'@' + from.split('@')[1]} LIMIT 1`;
@@ -317,7 +319,8 @@ async function handle(sql, M, m, stats, opt = {}) {
         .map(x => ({ id: x.id, name: x.name, type: (x.contentType || '').toLowerCase(), size: x.size, inline: !!x.isInline }));   // photos pasted in the body count too
     } catch { /* names are optional */ }
   }
-  const head = `From: ${fromName} <${from}>\nTo: ${(m.toRecipients || []).map(r => r.emailAddress?.address).join(', ')}\nDate: ${m.receivedDateTime}\nSubject: ${m.subject || ''}\n`
+  const head = (bk ? `NOTE: this mail is from our broker ${bk.name || 'VB'} (${from}), passing on his customer's requirement. The customer is the buyer named in the mail or its attachments — take the customer's details, never the broker's. Treat it as a customer enquiry.\n` : '')
+    + `From: ${fromName} <${from}>\nTo: ${(m.toRecipients || []).map(r => r.emailAddress?.address).join(', ')}\nDate: ${m.receivedDateTime}\nSubject: ${m.subject || ''}\n`
     + (atts.length ? `Attachments: ${atts.map(a => a.name).join(', ')}\n` : '') + '\n';
   let { x, tokens } = await claude([{ type: 'text', text: head + bodyText.slice(0, 14000) }]);
 
@@ -337,7 +340,7 @@ async function handle(sql, M, m, stats, opt = {}) {
       } catch (e) { if (e.transient) throw e; }
     }
   }
-  if (opt.enquiry) { x.is_customer = true; x.category = 'customer_enquiry'; }   // admin: "this is an enquiry"
+  if (opt.enquiry || bk) { x.is_customer = true; x.category = 'customer_enquiry'; }   // admin: "this is an enquiry" / a broker's mail
   const category = CATEGORIES.includes(x.category) ? x.category : 'other';
   x.category = category;
   const attList = atts.map(a => ({ name: a.name, size: a.size, read: !!readable.find(r => r.id === a.id && r.read) }));
@@ -349,7 +352,7 @@ async function handle(sql, M, m, stats, opt = {}) {
   // an enquiry mail goes straight onto the Enquiries screen (added to the customer's open enquiry if there is one)
   if (category === 'customer_enquiry') {
     try {
-      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', ...mailSource(sh.via_portal, base.subject),
+      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', ...(bk ? { broker: bk.k, owner: await brokerOwner(sql), source_detail: 'Broker ' + (bk.name || 'VB') } : {}), ...mailSource(sh.via_portal, base.subject),
         company: sh.company, contact: sh.contact, designation: sh.designation, phone: sh.mobile || sh.phone, email: sh.email, gstin: sh.gstin, address: sh.address, city: sh.city,
         state: sh.state, pincode: sh.pincode, card_code: card, items: toItems(sh.products), remarks: [x.summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n'),
         at: base.at, by: 'MAIL', notify: Date.now() - new Date(base.at).getTime() < 2 * 864e5 });

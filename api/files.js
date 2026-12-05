@@ -26,7 +26,7 @@ async function openFile(req, res) {
 // GET ?id= open (staff).  POST {action: register | delete}  — public form (with its draft key) or staff.
 export default route(async (req, res) => {
   const sql = getSql();
-  const me = await currentUser(req);
+  const me0 = await currentUser(req), me = me0 && me0.role === 'broker' ? null : me0;   // broker accounts: no files
   if (req.method === 'GET' && query(req).get('qr')) {
     // Public QR image of a personal ledger-form link (used as the WhatsApp message picture). Only while the link is open.
     const t = String(query(req).get('qr')).replace(/\.png$/i, '');

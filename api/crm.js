@@ -1,7 +1,7 @@
 import { arStatementPdf } from './_ar_pdf.js';
 import crypto from 'node:crypto';
 // Activities & follow-ups, leads pipeline, dashboard.
-import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES } from './_lib.js';
+import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES, isBroker, isBrokerKey, brokerOwner } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
 import { gstLookup } from './_gst.js';
@@ -75,13 +75,14 @@ async function quoteLead(sql, me, quoteId) {
 
 export default route(async (req, res) => {
   if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
-  const me = await needUser(req);
+  const me = await needUser(req, { broker: true });
   const b = await readBody(req);
   const sql = getSql();
+  if (isBroker(me)) return brokerApi(sql, me, b, res);   // brokers get their own small screen: only their own leads, nothing else
 
   if (b.action === 'meta') {   // lists the screens need
     const cfg = await loadConfig();
-    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role, designation, dept FROM crm_users WHERE active AND role <> 'viewer' ORDER BY name, email`;
+    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role, designation, dept FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name, email`;
     return send(res, 200, { segments: SEGMENTS, buyerTypes: BUYER_TYPES, usage: USAGE, regTypes: REG_TYPES, stages: STAGES, types: TYPES,
       sources: cfg.leadSources, products: cfg.products, lostReasons: cfg.lostReasons, rejectReasons: cfg.rejectReasons, discountPerTon: cfg.discountPerTon,
       dormantDays: cfg.dormantDays, lowScore: cfg.lowScore, staff, sapConnected: (await sapStatus()).connected, emailReady: emailReady(), whatsappReady: whatsappReady(), appUrl: appUrl() });
@@ -189,7 +190,7 @@ export default route(async (req, res) => {
       categories: cfg.wati.categories.map(c => ({ key: c.key, label: c.label })), toSort });
   }
   if (b.action === 'staff') {   // people to assign work to
-    const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role FROM crm_users WHERE active AND role <> 'viewer' ORDER BY name, email`;
+    const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name, email`;
     return send(res, 200, { rows });
   }
 
@@ -498,6 +499,7 @@ export default route(async (req, res) => {
       category: clean(b.category, 40) || null
     };
     if (v.gstin) { const e = gstinProblem(v.gstin); if (e) return send(res, 400, { error: e }); }
+    if (await isBrokerKey(sql, v.owner)) return send(res, 400, { error: 'A broker cannot be the owner of a lead — pick a BSC salesperson' });
     const chk = await sapCheck(sql, { company, gstin: v.gstin, phone: v.phone, email: v.email, city: v.city, pincode: v.pincode });
     if (v.card) { const [c] = await sql`SELECT 1 FROM crm_customers WHERE card_code = ${v.card}`; if (!c) return send(res, 400, { error: 'Unknown SAP customer code' }); }
     let id = Number(b.id) || null;
@@ -601,7 +603,7 @@ export default route(async (req, res) => {
     const from = dateOrNull(b.from) || new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 8) + '01';
     const to = dateOrNull(b.to) || new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10);
     const F = `${from}T00:00:00+05:30`, T = `${to}T23:59:59+05:30`;
-    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, designation FROM crm_users WHERE active AND role <> 'viewer' ORDER BY name`;
+    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, designation FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name`;
     const keys = staff.map(s => s.k);
     const q = async (text, args) => Object.fromEntries((await sql.query(text, args)).map(r => [r.k, r]));
     const own = await q(`SELECT owner_email AS k, COUNT(*) FILTER (WHERE stage NOT IN ('won','lost'))::int AS open, COUNT(*) FILTER (WHERE stage = 'new')::int AS untouched,
@@ -940,7 +942,7 @@ export default route(async (req, res) => {
       qty: Math.max(0, Number(x.qty) || 0), unit: ['MT', 'Kg', 'Nos', 'Sheets', 'Coils', 'Mtr'].includes(x.unit) ? x.unit : 'MT' })).filter(x => x.product);
     if (!items.length) return send(res, 400, { error: 'Add at least one product line' });
     const total = items.reduce((a, x) => a + (x.unit === 'MT' ? x.qty : x.unit === 'Kg' ? x.qty / 1000 : 0), 0);
-    const staffKeys = (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active AND role <> 'viewer'`).map(r => r.k);
+    const staffKeys = (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker')`).map(r => r.k);
     let owner = clean(b.owner_email, 120).toLowerCase() || me.email;
     if (!staffKeys.includes(owner)) return send(res, 400, { error: 'Pick the enquiry owner from the staff list' });
     const transferTo = clean(b.transfer_to, 120).toLowerCase();
@@ -1125,3 +1127,58 @@ export default route(async (req, res) => {
   }
   return send(res, 400, { error: 'Unknown action' });
 });
+
+
+/* ---------------- Broker accounts (e.g. VB): only the leads that came through him ---------------- */
+// A broker sees and adds his own leads only (crm_leads.broker = his key). Every lead he brings is owned by Aarthi;
+// he can never be given anything, and no BSC lead, enquiry, customer, quotation or mail is ever shown to him.
+async function brokerApi(sql, me, b, res) {
+  const key = me.email || (me.emp_code ? 'emp:' + String(me.emp_code).toLowerCase() : 'uid:' + me.id);
+  const STAGE_TXT = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', proposal: 'Quotation sent', won: 'Order received', lost: 'Lost' };
+  if (b.action === 'broker_leads') {
+    const rows = await sql`SELECT l.id, l.company, l.contact, l.designation, l.phone, l.email, l.city, l.state, l.gstin, l.product, l.est_mt, l.notes, l.stage,
+        l.created_at, l.updated_at, u.name AS owner_name
+      FROM crm_leads l LEFT JOIN crm_users u ON COALESCE(u.email, 'emp:' || lower(u.emp_code), 'uid:' || u.id) = l.owner_email
+      WHERE l.broker = ${key} ORDER BY l.created_at DESC LIMIT 1000`;
+    return send(res, 200, { leads: rows.map(r => ({ ...r, stage_txt: STAGE_TXT[r.stage] || r.stage })) });
+  }
+  if (b.action === 'broker_lead_save') {
+    const company = clean(b.company, 200);
+    if (!company) return send(res, 400, { error: 'Enter the company name' });
+    const v = { contact: clean(b.contact, 120) || null, designation: clean(b.designation, 100) || null, phone: phoneDigits(b.phone) || null,
+      email: clean(b.email, 160).toLowerCase() || null, city: clean(b.city, 80) || null, state: clean(b.state, 60) || null,
+      gstin: clean(b.gstin, 15).toUpperCase() || null, product: clean(b.product, 120) || null,
+      est: b.est_mt === '' || b.est_mt == null ? null : Math.max(0, Number(b.est_mt) || 0), notes: cleanMulti(b.notes, 4000) || null };
+    if (!v.phone && !v.email) return send(res, 400, { error: 'Enter the customer\'s mobile or email' });
+    if (v.gstin) { const e = gstinProblem(v.gstin); if (e) return send(res, 400, { error: e }); }
+    let id = Number(b.id) || null;
+    if (id) {
+      const [own] = await sql`SELECT id FROM crm_leads WHERE id = ${id} AND broker = ${key}`;
+      if (!own) return send(res, 404, { error: 'Lead not found' });
+      await sql`UPDATE crm_leads SET company = ${company}, contact = ${v.contact}, designation = ${v.designation}, phone = ${v.phone}, email = ${v.email}, city = ${v.city},
+        state = ${v.state}, gstin = ${v.gstin}, product = ${v.product}, est_mt = ${v.est}, notes = ${v.notes}, updated_at = now() WHERE id = ${id} AND broker = ${key}`;
+      await audit(key, 'broker_lead_save', { id });
+      return send(res, 200, { ok: true, id });
+    }
+    const owner = await brokerOwner(sql);
+    [{ id }] = await sql`INSERT INTO crm_leads (company, contact, designation, phone, email, city, state, gstin, product, est_mt, notes, source, channel, stage, owner_email,
+        next_action_at, broker, created_by)
+      VALUES (${company}, ${v.contact}, ${v.designation}, ${v.phone}, ${v.email}, ${v.city}, ${v.state}, ${v.gstin}, ${v.product}, ${v.est}, ${v.notes},
+        ${'Broker – ' + (me.name || 'VB')}, 'other', 'new', ${owner}, ${new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10)}, ${key}, ${key}) RETURNING id`;
+    await sql`INSERT INTO crm_lead_log (lead_id, who, action, to_owner, to_stage) VALUES (${id}, ${key}, 'create', ${owner}, 'new')`;
+    await audit(key, 'broker_lead_save', { id, created: true });
+    // tell the owner (Aarthi) on WhatsApp
+    let notified = null;
+    if (owner) {
+      const [u] = await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`;
+      const r = u?.mobile ? await sendLeadAssigned(u.mobile, { name: (u.name || '').split(' ')[0], lead: [company, v.contact, v.city].filter(Boolean).join(', '), phone: v.phone || '-',
+        message: [`From broker ${me.name || 'VB'}`, v.product, v.est ? v.est + ' MT' : ''].filter(Boolean).join(' · ') }).catch(e => ({ ok: false, message: e.message }))
+        : { ok: false, message: 'no mobile number' };
+      notified = { ok: !!r.ok };
+      await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, done, owner_email, created_by)
+        VALUES (${id}, 'note', ${'Lead from broker ' + (me.name || 'VB')}, ${r.ok ? 'WhatsApp sent to ' + (u?.name || owner) : 'WhatsApp not sent: ' + r.message}, true, ${owner}, ${key})`;
+    }
+    return send(res, 200, { ok: true, id, created: true, notified });
+  }
+  return send(res, 403, { error: 'Not available for broker accounts' });
+}

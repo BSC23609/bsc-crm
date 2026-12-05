@@ -107,7 +107,7 @@ export default route(async (req, res) => {
   /* ---------------- Admin → WATI ---------------- */
   if (b.action === 'wati_get') {
     const cfg = await loadConfig();
-    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, designation, mobile FROM crm_users WHERE active AND role <> 'viewer' ORDER BY name`;
+    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, designation, mobile FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name`;
     const templates = [];
     for (const [k, [envKey, def, label, params]] of Object.entries(TEMPLATES))
       templates.push({ key: k, label, params, def, env: process.env[envKey] ? envKey : null, override: cfg.watiTemplates[k] || '', used: await tplName(k) });
@@ -126,7 +126,7 @@ export default route(async (req, res) => {
   }
   if (b.action === 'wati_save') {
     const cur = await loadConfig(), w = b.wati || {};
-    const staffKeys = (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active`).map(r => r.k);
+    const staffKeys = (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active AND role <> 'broker'`).map(r => r.k);
     const people = v => (Array.isArray(v) ? v : []).map(x => clean(x, 120)).filter(x => staffKeys.includes(x)).slice(0, 30);
     const words = v => (Array.isArray(v) ? v : []).map(x => clean(x, 40).toLowerCase()).filter(Boolean).slice(0, 120);
     const cats = cur.wati.categories.map(c => { const n = (w.categories || []).find(x => x.key === c.key) || {}; return { ...c, owners: people(n.owners ?? c.owners), words: n.words ? words(n.words) : c.words }; });
