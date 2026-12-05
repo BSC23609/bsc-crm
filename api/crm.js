@@ -291,7 +291,8 @@ export default route(async (req, res) => {
   if (b.action === 'quote_list') {
     const rows = await sql`SELECT q.id, q.ref, q.base_ref, q.rev, q.enquiry_id, e.ref AS enquiry_ref, q.card_code, q.company, q.contact, q.city, q.quote_date, q.valid_until,
         q.status, q.total::float AS total, q.subtotal::float AS subtotal, q.total_qty::float AS total_qty, q.owner_email, q.sent_at, q.decided_at, q.reject_reason,
-        q.viewed_at, COALESCE(q.data_viewed, 0) AS views, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at
+        q.viewed_at, COALESCE(q.data_viewed, 0) AS views, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at,
+        (SELECT COALESCE(a.follow_up_ts, a.follow_up_at::timestamptz) FROM crm_activities a WHERE a.quote_id = q.id AND NOT a.done ORDER BY a.id DESC LIMIT 1) AS fu_at
       FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id ORDER BY q.created_at DESC LIMIT 3000`;
     // quotes entered on an enquiry by hand (no CRM quotation made for it)
     const manual = await sql`SELECT e.id AS enquiry_id, e.ref AS enquiry_ref, e.company, e.contact, e.city, e.status, e.quote_value::float AS total, e.owner_email, e.items,
@@ -309,7 +310,29 @@ export default route(async (req, res) => {
     if (!q) return send(res, 404, { error: 'Quotation not found' });
     const revs = await sql`SELECT id, ref, status, total::float AS total, created_at FROM crm_quotes WHERE base_ref = ${q.base_ref} ORDER BY rev`;
     delete q.token_hidden;
-    return send(res, 200, { quote: { ...q, link: `${appUrl()}/q/${q.token}` }, revisions: revs, rejectReasons: (await loadConfig()).rejectReasons });
+    const [fu] = await sql`SELECT id, follow_up_at, follow_up_ts, subject, notes, owner_email, reminded_at, remind_result FROM crm_activities
+      WHERE quote_id = ${q.id} AND NOT done ORDER BY id DESC LIMIT 1`;
+    return send(res, 200, { quote: { ...q, link: `${appUrl()}/q/${q.token}` }, revisions: revs, followup: fu || null, rejectReasons: (await loadConfig()).rejectReasons });
+  }
+  // follow-up on a quotation: one open follow-up per quotation (setting it again reschedules); the quote owner gets the WhatsApp reminder at that time
+  if (b.action === 'quote_followup') {
+    if (!canEdit(me)) throw fail(403, 'Read-only access');
+    const [q] = await sql`SELECT id, ref, company, owner_email, created_by, card_code, lead_id, enquiry_id FROM crm_quotes WHERE id = ${Number(b.id)}`;
+    if (!q) throw fail(404, 'Quotation not found');
+    const [open] = await sql`SELECT id FROM crm_activities WHERE quote_id = ${q.id} AND NOT done ORDER BY id DESC LIMIT 1`;
+    if (b.done) { if (open) await sql`UPDATE crm_activities SET done = true WHERE id = ${open.id}`; return send(res, 200, { ok: true }); }
+    const d = String(b.date || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw fail(400, 'Choose the follow-up date');
+    const t = /^\d{2}:\d{2}$/.test(String(b.time || '')) ? b.time : '10:00';
+    const ts = new Date(`${d}T${t}:00+05:30`);
+    if (ts.getTime() < Date.now() - 60000) throw fail(400, 'The follow-up time has already passed');
+    const owner = clean(b.owner, 160) || q.owner_email || q.created_by || me.email;
+    const subject = `Follow up quotation ${q.ref}${b.note ? ' – ' + clean(b.note, 120) : ''}`;
+    if (open) await sql`UPDATE crm_activities SET follow_up_at = ${d}, follow_up_ts = ${ts.toISOString()}, subject = ${subject}, notes = ${cleanMulti(b.note, 500) || null},
+        owner_email = ${owner}, reminded_at = NULL, remind_result = NULL WHERE id = ${open.id}`;
+    else await sql`INSERT INTO crm_activities (card_code, lead_id, enquiry_id, quote_id, type, subject, notes, follow_up_at, follow_up_ts, owner_email, created_by)
+        VALUES (${q.card_code}, ${q.lead_id}, ${q.enquiry_id}, ${q.id}, 'call', ${subject}, ${cleanMulti(b.note, 500) || null}, ${d}, ${ts.toISOString()}, ${owner}, ${me.email})`;
+    await audit(me.email, 'quote_followup', { id: q.id, ref: q.ref, at: ts.toISOString(), owner });
+    return send(res, 200, { ok: true, at: ts.toISOString(), owner, rescheduled: !!open });
   }
   if (b.action === 'gst_lookup') return send(res, 200, await gstLookup(sql, b.gstin, { online: b.online !== false }));
   if (b.action === 'quote_sap_items') {   // SAP item-master fields the SO copies onto each line (MOU, grade, thickness, width, length)

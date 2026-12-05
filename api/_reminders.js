@@ -16,11 +16,12 @@ export async function runReminders() {
   const due = await sql`
     SELECT a.id, a.subject, a.type, a.owner_email, a.card_code, a.lead_id, a.enquiry_id,
       COALESCE(a.follow_up_ts, (a.follow_up_at + time '09:30') AT TIME ZONE 'Asia/Kolkata') AS due_at,
-      COALESCE(c.name, l.company, e.company) AS customer, e.ref AS enq_ref
+      COALESCE(c.name, l.company, e.company, qt.company) AS customer, CASE WHEN a.quote_id IS NOT NULL THEN NULL ELSE e.ref END AS enq_ref
     FROM crm_activities a
     LEFT JOIN crm_customers c ON c.card_code = a.card_code
     LEFT JOIN crm_leads l ON l.id = a.lead_id
     LEFT JOIN crm_enquiries e ON e.id = a.enquiry_id
+    LEFT JOIN crm_quotes qt ON qt.id = a.quote_id
     WHERE NOT a.done AND a.reminded_at IS NULL AND a.follow_up_at IS NOT NULL
       AND COALESCE(a.follow_up_ts, (a.follow_up_at + time '09:30') AT TIME ZONE 'Asia/Kolkata') <= now()
       AND COALESCE(a.follow_up_ts, (a.follow_up_at + time '09:30') AT TIME ZONE 'Asia/Kolkata') > now() - interval '6 hours'

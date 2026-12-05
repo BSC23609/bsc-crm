@@ -456,6 +456,7 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_activities ADD COLUMN IF NOT EXISTS enquiry_id INT`;
     await sql`ALTER TABLE crm_activities ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMPTZ`;
     await sql`ALTER TABLE crm_activities ADD COLUMN IF NOT EXISTS remind_result TEXT`;
+    await sql`ALTER TABLE crm_activities ADD COLUMN IF NOT EXISTS quote_id INT`;
     await sql`CREATE INDEX IF NOT EXISTS crm_act_remind ON crm_activities(follow_up_ts) WHERE done = false AND reminded_at IS NULL`;
     // Leads: more contact detail and the SAP check result
     for (const col of ['gstin', 'address', 'state', 'pincode', 'designation', 'sap_status', 'match_basis', 'suggest_code'])

@@ -1501,7 +1501,7 @@ async function viewQuotes() {
         <td><b>${esc(r.company)}</b><div class="small muted">${esc([r.contact, r.city].filter(Boolean).join(' · '))}</div></td>
         <td class="small">${esc((r.lines || []).slice(0, 2).map(l => l.description).join('; '))}${r.n_lines > 2 ? ` +${r.n_lines - 2} more` : ''}</td>
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
-        <td><span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}</td>
+        <td><span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}${r.fu_at ? `<div class="small ${new Date(r.fu_at) < new Date() ? 'err' : ''}" title="Follow-up">📅 ${fdt(r.fu_at)}</div>` : ''}</td>
         <td class="nowrap small ${exp ? 'err' : ''}">${fdate(r.valid_until)}</td>
         <td>${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
       : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`);
@@ -1812,6 +1812,7 @@ function quoteEditor(q0) {
       <span class="sp"></span>
       <button class="btn sec" id="qView" title="Save and view the quotation PDF here, then send it">👁 View</button>
       <button class="btn sec" id="qSo" title="Excel of the item lines in your SAP Sales Order column order — copy and paste into the SO">⤓ SAP SO Excel</button>
+      ${q.id && canEdit() && q.status !== 'draft' ? '<button class="btn sec" id="qFu" title="Set a date and time to follow up — the quote owner gets a WhatsApp reminder">📅 Follow-up</button>' : ''}
       ${q.id ? `<a class="btn sec" href="${esc(q.link)}" target="_blank" rel="noopener">Open PDF</a>` : ''}
       <button class="btn sec" id="qPrint">🖨 Print</button>
       <button class="btn sec" onclick="closeModal()">Close</button>
@@ -1944,6 +1945,7 @@ function quoteEditor(q0) {
     } catch (e) { $('#qErr').textContent = e.message; }
     btn.disabled = false; btn.textContent = '🖨 Print';
   };
+  if ($('#qFu')) $('#qFu').onclick = () => quoteFuModal(q.id);
   $('#qSo').onclick = async () => { try { if (ed) { const r = await save(); if (!r) return; } readLines(); await sapSoXlsx(q); } catch (e) { $('#qErr').textContent = e.message; } };
   // View: save (so the PDF matches the screen), then show the PDF inside the CRM with Send / Print / Back to edit
   $('#qView').onclick = async () => {
@@ -1981,14 +1983,45 @@ async function quoteViewModal(id, ed = canEdit()) {
       <button class="btn sec" id="qvBack">← Back to edit</button><span class="sp"></span>
       <a class="btn sec" href="${esc(q.link)}" target="_blank" rel="noopener">Open in new tab</a>
       <button class="btn sec" id="qvSo">⤓ SAP SO Excel</button>
+      ${ed && q.status !== 'draft' ? '<button class="btn sec" id="qvFu">📅 Follow-up</button>' : ''}
       <button class="btn sec" id="qvPrint">🖨 Print</button>
       <button class="btn sec" onclick="closeModal()">Close</button>
       ${ed ? '<button class="btn" id="qvSend">Send…</button>' : ''}
     </div>`, 'wide xwide');
   $('#qvBack').onclick = () => openQuote(id);
+  if ($('#qvFu')) $('#qvFu').onclick = () => quoteFuModal(id);
   $('#qvSo').onclick = () => sapSoXlsx(q).catch(e => { $('#qvErr').textContent = e.message; });
   $('#qvPrint').onclick = () => printPdf('/q/' + q.token + '?print=' + Date.now(), q.link);
   if ($('#qvSend')) $('#qvSend').onclick = () => sendQuoteModal(id);
+}
+
+// Follow-up on a quotation: date + time (+ note); the quote owner gets a WhatsApp reminder then, and it shows in Follow-ups
+function quoteFuHtml(q, fu) {
+  const d = fu ? d10(fu.follow_up_at) : new Date(Date.now() + 5.5 * 3600e3 + 2 * 864e5).toISOString().slice(0, 10);
+  const t = fu?.follow_up_ts ? new Date(new Date(fu.follow_up_ts).getTime() + 5.5 * 3600e3).toISOString().slice(11, 16) : '11:00';
+  const who = M => (S.meta.staff.find(x => x.email === M) || {}).name || M || '—';
+  return `<div class="card" style="padding:10px 12px;margin:10px 0;background:#F4F6F8">
+    <div class="small b" style="margin-bottom:6px">📅 Follow-up ${fu ? `<span class="chip info">set for ${fdate(fu.follow_up_at)} ${esc(t)}</span>${fu.reminded_at ? ` <span class="small muted">reminder ${esc(fu.remind_result || 'sent')}</span>` : ''}` : '<span class="muted">(the quote owner gets a WhatsApp reminder at this time)</span>'}</div>
+    <div class="toolbar" style="flex-wrap:wrap;gap:6px;margin:0"><input type="date" id="fuD" value="${esc(d)}" min="${today()}"><input type="time" id="fuT" value="${esc(t)}" style="width:110px">
+      <input id="fuN" placeholder="Note (optional) — e.g. confirm price / PO" value="${esc(fu?.notes || '')}" style="flex:1;min-width:180px">
+      <span class="small muted">to ${esc(who(q.owner_email))}</span>
+      <button class="btn sm" id="fuSet">${fu ? 'Reschedule' : 'Set follow-up'}</button>${fu ? '<button class="btn sm sec" id="fuDone">Mark done</button>' : ''}</div>
+    <div class="small" id="fuMsg"></div></div>`;
+}
+function bindQuoteFu(q, after) {
+  if (!$('#fuSet')) return;
+  $('#fuSet').onclick = async () => { $('#fuMsg').innerHTML = ''; try {
+    const r = await api('/api/crm', { action: 'quote_followup', id: q.id, date: $('#fuD').value, time: $('#fuT').value, note: $('#fuN').value });
+    $('#fuMsg').innerHTML = `<span style="color:var(--ok)">✓ Follow-up ${r.rescheduled ? 'moved to' : 'set for'} ${fdt(r.at)} — ${esc((S.meta.staff.find(x => x.email === r.owner) || {}).name || r.owner)} gets a WhatsApp reminder then.</span>`;
+    if (after) setTimeout(after, 900); } catch (e) { $('#fuMsg').innerHTML = `<span class="err">${esc(e.message)}</span>`; } };
+  if ($('#fuDone')) $('#fuDone').onclick = async () => { await api('/api/crm', { action: 'quote_followup', id: q.id, done: true }); toast('Follow-up marked done'); if (after) after(); };
+}
+async function quoteFuModal(id) {
+  const r = await api('/api/crm', { action: 'quote_get', id }), q = r.quote;
+  modal(`<h2>Follow-up — ${esc(q.ref)}</h2><p class="small muted">${esc(q.company)} · ${inr2(q.total)} · ${esc(QT_L[q.status] || q.status)}</p>${quoteFuHtml(q, r.followup)}
+    <div class="acts"><span class="sp"></span><button class="btn sec" id="fuBack">← Back to quotation</button><button class="btn sec" onclick="closeModal()">Close</button></div>`);
+  $('#fuBack').onclick = () => openQuote(id);
+  bindQuoteFu(q, () => quoteFuModal(id));
 }
 
 async function sendQuoteModal(id) {
@@ -2005,14 +2038,16 @@ async function sendQuoteModal(id) {
     const ph = $('#sqPh').value.trim(); if (!ph) { $('#sqErr').textContent = 'Enter the mobile number'; return; }
     const msg = `Dear ${(q.contact || 'Sir / Madam').split(' ')[0]},\n\nPlease find our quotation ${q.ref} for ${inr2(q.total)} (incl. GST), valid till ${fdate(q.valid_until)}.\n\nView / download the PDF: ${q.link}\n\nRegards,\n${S.me.name || ''}\nBharat Steel (Chennai) Pvt. Ltd.`;
     window.open(waLink(ph, msg), '_blank', 'noopener');
-    if (q.status === 'draft') { try { await api('/api/crm', { action: 'quote_status', id: q.id, status: 'sent' }); $('#sqR').innerHTML = '<div class="banner ok small">Opened WhatsApp — quotation marked <b>Sent</b>.</div>'; } catch {} }
+    if (q.status === 'draft') { try { await api('/api/crm', { action: 'quote_status', id: q.id, status: 'sent' }); } catch {} }
+    $('#sqR').innerHTML = '<div class="banner ok small">Opened WhatsApp — quotation marked <b>Sent</b>.</div>' + quoteFuHtml(q, r.followup); bindQuoteFu(q);
   };
   $('#sqGo').onclick = async () => {
     $('#sqErr').textContent = ''; $('#sqGo').disabled = true;
     try {
       const x = await api('/api/crm', { action: 'quote_send', id, send_email: $('#sqE').checked, send_wa: $('#sqW').checked, email: $('#sqEm').value, phone: $('#sqPh').value });
       $('#sqR').innerHTML = x.results.map(m => `<div class="banner ${m.ok ? 'ok' : 'bad'} small" style="margin-bottom:6px">${m.ok ? '✅' : '⚠️'} ${esc(m.message)}</div>`).join('')
-        + (x.results.some(m => m.ok) ? `<p class="small">Quotation marked <b>Sent</b>${q.enquiry_id ? '; its enquiry moved to <b>Quote shared</b>' : ''}.</p>` : '');
+        + (x.results.some(m => m.ok) ? `<p class="small">Quotation marked <b>Sent</b>${q.enquiry_id ? '; its enquiry moved to <b>Quote shared</b>' : ''}.</p>${quoteFuHtml(q, r.followup)}` : '');
+      if (x.results.some(m => m.ok)) bindQuoteFu(q);
       if (!x.results.length) $('#sqErr').textContent = 'Tick email and/or WhatsApp';
     } catch (e) { $('#sqErr').textContent = e.message; }
     $('#sqGo').disabled = false;
