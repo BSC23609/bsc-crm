@@ -31,7 +31,7 @@ export function computeQuote(cfg, q) {
     return { item_code: clean(l.item_code, 50) || null, description: clean(l.description, 300), hsn: String(l.hsn || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 12) || null, uom: clean(l.uom, 12) || cfg.quote.rateUnit,
       nos: l.nos === '' || l.nos == null ? null : Math.max(0, Math.round(Number(l.nos) || 0)),
       qty: r2(qty * 1000) / 1000, rate: r2(rate), disc: r2(disc), amount: r2(qty * rate * (1 - disc / 100)), note: clean(l.note, 200) || null,
-      src: clean(l.src, 300) || null, tpc: clean(l.tpc, 30) || null, tpc_manual: !!l.tpc_manual || undefined,   // tpc: Tonnage / pc
+      src: clean(l.src, 300) || null, tpc: clean(l.tpc, 30) || null, tpc_manual: !!l.tpc_manual || undefined, unit_ok: !!l.unit_ok || undefined,   // tpc: Tonnage / pc
       ftext: clean(l.ftext, 60) || null, form: clean(l.form, 40) || null };   // SAP-style Free text (e.g. X6300) and Form (Cut to Length…)
   }).filter(l => l.description || l.item_code);
   const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0));
@@ -68,11 +68,11 @@ async function nextRef(sql) {
 
 // A new quote pre-filled from an enquiry: customer details, and each requirement line matched to a SAP item with its price
 // The customer's unit decides the rate: Kg asked → quantity stays in Kg and the SAP per-MT price becomes per Kg (₹58,000/MT → ₹58/Kg).
-// A "tonnes" quantity no single order line ever has (more than KG_IF_OVER MT) was really written in Kg.
+// A "tonnes" quantity over KG_IF_OVER per line is asked about on the quotation screen (Kg or MT?).
 export const KG_IF_OVER = 300;
 export function fitUnit(qty, unit, best, cfg) {
   const u = String(unit || '').trim(), q = Number(qty) || 0;
-  const kg = /^kgs?$/i.test(u) || ((MT_UNIT.test(u) || !u) && q > KG_IF_OVER);
+  const kg = /^kgs?$/i.test(u);   // a large "tonnes" figure is not guessed here — the quotation screen asks the user Kg or MT
   const p = best ? priceOf(best) || 0 : 0;
   if (kg) return { qty: q, uom: 'Kg', rate: Math.round(p / 1000 * 100) / 100 };
   return { qty: q, uom: best?.uom || (MT_UNIT.test(u) || !u ? 'MT' : u) || cfg?.quote?.rateUnit || 'MT', rate: p };

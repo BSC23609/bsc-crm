@@ -1717,10 +1717,10 @@ function quoteEditor(q0) {
   const ed = canEdit() && (!q.id || ['draft', 'sent'].includes(q.status));
   const M = S.meta;
   // Kg check (Dec 2026): no order line is thousands of tonnes, so such a quantity was written in Kg; a Kg line must carry a per-Kg rate
-  const kgFix = [];
+  // a Kg line must carry a per-Kg rate (fixed silently-but-shown); a big "MT" quantity is ASKED: Kg or MT? (no order line is thousands of tonnes)
+  const kgFix = [], askUnit = l => ed && !l.unit_ok && isMtUnit(l.uom || 'MT') && num(qtyText(l.qty)) > 300;
   if (ed) q.lines.forEach((l, i) => {
-    const qn = num(qtyText(l.qty)), r = num(l.rate);
-    if (isMtUnit(l.uom || 'MT') && qn > 300) { l.uom = 'Kg'; kgFix.push(`line ${i + 1}: ${qn.toLocaleString('en-IN')} is Kg, not MT`); }
+    const r = num(l.rate);
     if (/^kgs?$/i.test(l.uom || '') && r >= 1000) { l.rate = Math.round(r / 1000 * 100) / 100; kgFix.push(`line ${i + 1}: rate ₹${r.toLocaleString('en-IN')}/MT → ₹${l.rate}/Kg`); }
   });
   const hint = l => { const m = l._hint || (l.matches || []).find(x => x.item_code === l.item_code); if (!m) return '';
@@ -1736,6 +1736,7 @@ function quoteEditor(q0) {
         <div class="small muted">${l.item_code ? `SAP ${esc(l.item_code)}` : (l.description ? '<span class="err">not linked to a SAP item</span>' : '')}${l.src && l.src !== l.description ? ` · asked: “${esc(l.src)}”` : ''}</div>
         ${ed && !l.item_code && (l.matches || []).length ? `<div class="small">Did you mean: ${(l.matches || []).slice(0, 3).map((m, k) => `<a href="#" data-pick="${k}">${esc(m.name)}</a>${m.free != null ? ` <span class="muted">(${num(m.free).toLocaleString('en-IN', { maximumFractionDigits: 1 })} free)</span>` : ''}`).join(' · ')}</div>` : ''}
         ${l.item_code && (l.matches || []).find(x => x.item_code === l.item_code && x.learned) ? '<div class="small" style="color:var(--ok)">✓ picked as before for these words</div>' : ''}
+        ${askUnit(l) ? `<div class="banner warn small" style="margin:4px 0;padding:6px 8px">Quantity <b>${num(qtyText(l.qty)).toLocaleString('en-IN')}</b> — is this <b>Kg</b> or <b>MT</b>? <button class="btn sm" data-unit="Kg">Kg</button> <button class="btn sm sec" data-unit="MT">MT</button></div>` : ''}
         ${stockHtml(l)}<div class="small" style="color:#01578C">${esc(hint(l))}</div><div class="small b" data-wt style="color:#0A2B66">${esc(wtText(l.description || l.src, l.ftext, l.nos))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
       <td><input data-f="ftext" value="${esc(l.ftext || '')}" placeholder="X6300" style="width:64px" title="Free text, as in SAP — e.g. the cut length X6300"></td>
@@ -1752,7 +1753,8 @@ function quoteEditor(q0) {
       <td>${ed ? `<button class="btn sm sec" data-del="${i}" title="Remove line">✕</button>` : ''}</td></tr>`;
   const st = q.status || 'draft';
   modal(`<h2>${q.id ? esc(q.ref) : 'New quotation'} <span class="chip ${QT_C[st]}">${QT_L[st]}</span>${q.enquiry_ref ? ` <span class="small muted">for ${esc(q.enquiry_ref)}</span>` : ''}</h2>
-    ${kgFix.length ? `<div class="banner warn small" style="margin-bottom:8px"><b>Quantities read as Kg</b> — ${esc(kgFix.slice(0, 6).join(' · '))}${kgFix.length > 6 ? ` · +${kgFix.length - 6} more` : ''}. Check and <b>Save</b>. (Change a line's unit back to MT and its rate converts again.)</div>` : ''}
+    ${kgFix.length ? `<div class="banner warn small" style="margin-bottom:8px"><b>Rates changed to per Kg</b> — ${esc(kgFix.slice(0, 6).join(' · '))}${kgFix.length > 6 ? ` · +${kgFix.length - 6} more` : ''}. Check and <b>Save</b>.</div>` : ''}
+    <div id="qAskAll"></div>
     ${q._sap ? `<div class="banner ${q._sap.status === 'existing' ? 'ok' : 'info'} small" style="margin-bottom:8px">Read from <b>${esc(q.source_doc?.name || 'the document')}</b>${q.source_doc?.doc_ref ? ` (their ref ${esc(q.source_doc.doc_ref)})` : ''}. ${q._sap.status === 'existing' ? `Customer found in SAP: <b>${esc(q._sap.code)}</b>.` : q._sap.status === 'possible' ? `Possibly SAP customer <b>${esc(q._sap.code)}</b> — check.` : 'New customer (not in SAP).'} Check every line before saving — an enquiry is opened for it when you save.</div>` : ''}
     <div class="fg">
       <div class="f" style="grid-column:span 2"><label>Customer / company *</label><input id="qC" value="${esc(q.company || '')}"></div>
@@ -1846,7 +1848,7 @@ function quoteEditor(q0) {
       + bigQty().map(b => `<div class="small" style="color:var(--bad,#b42318);margin-top:4px">⚠ Line ${b.n}: ${num(b.qty).toLocaleString('en-IN')} MT — check the quantity (Kg typed as MT?)</div>`).join('');
   };
   // a tonnage line over 200 MT is almost always a typo or Kg entered as tonnes (1700 for 1.7 MT / 17 MT)
-  const bigQty = () => q.lines.map((l, i) => ({ n: i + 1, qty: num(l.qty), mt: isMtUnit(l.uom || 'MT') })).filter(x => x.mt && x.qty > 200);
+  const bigQty = () => q.lines.map((l, i) => ({ n: i + 1, qty: num(l.qty), mt: isMtUnit(l.uom || 'MT'), ok: l.unit_ok })).filter(x => x.mt && x.qty > 200 && !x.ok);
   // read = false when the lines were just changed in code (picked item, removed line): re-reading the screen would undo it
   const redraw = (read = true) => { if (read) readLines(); $('#qL').innerHTML = q.lines.map(lineRow).join(''); bindLines(); recalc(); };
   const setItem = (i, it) => { const l = q.lines[i]; Object.assign(l, { item_code: it.item_code, description: it.name, hsn: it.hsn || l.hsn || '', uom: showUnit(it.uom || l.uom), _hint: it });
@@ -1871,12 +1873,15 @@ function quoteEditor(q0) {
   function bindLines() {
     $$('#qL tr').forEach(tr => {
       const i = +tr.dataset.li, inp = tr.querySelector('[data-f="description"]'), dd = tr.querySelector('.qdd');
+      tr.querySelectorAll('[data-unit]').forEach(btn => btn.onclick = e => { e.preventDefault(); readLines(); const l = q.lines[i];
+        if (btn.dataset.unit === 'Kg') { l.uom = 'Kg'; const r = num(l.rate); if (r >= 1000) l.rate = Math.round(r / 1000 * 100) / 100; }
+        l.unit_ok = true; redraw(false); });
       const us = tr.querySelector('[data-f="uom"]');
       if (us) { let prev = us.value; us.addEventListener('change', () => {   // MT ⇄ Kg: the quantity stays as typed, the rate follows the unit (₹58,000/MT = ₹58/Kg)
         const r = tr.querySelector('[data-f="rate"]'), v = num(r.value), now = us.value;
         if (v > 0 && /^kgs?$/i.test(now) && isMtUnit(prev) && v >= 1000) r.value = String(Math.round(v / 1000 * 100) / 100);
         else if (v > 0 && isMtUnit(now) && /^kgs?$/i.test(prev) && v < 1000) r.value = String(Math.round(v * 1000));
-        prev = now; recalc(); }); }
+        prev = now; q.lines[i].unit_ok = true; recalc(); }); }
       tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) {
         if (x.dataset.f === 'tpc') q.lines[i].tpc_manual = !!x.value.trim();   // typed by hand → keep it; cleared → back to the SAP-style figure
         if (x.dataset.f === 'ftext' || (x.dataset.f === 'tpc' && !x.value.trim())) autoTpc(tr);
@@ -1914,11 +1919,13 @@ function quoteEditor(q0) {
 
   const save = async () => {
     readLines(); Object.assign(q, readTop()); $('#qErr').textContent = '';
+    const ask = q.lines.map((l, k) => askUnit(l) ? k + 1 : 0).filter(Boolean);
+    if (ask.length) { redraw(false); throw new Error(`Line ${ask.join(', ')}: choose Kg or MT for the quantity first`); }
     const big = bigQty();
     if (big.length && !confirm(`Please check the quantity:\n${big.map(b => `Line ${b.n}: ${num(b.qty).toLocaleString('en-IN')} MT`).join('\n')}\n\nThat is very large for one quotation — was it entered in Kg? Click OK to save as it is, Cancel to correct it.`)) return;
     const body = { action: 'quote_save', id: q.id || null, enquiry_id: q.enquiry_id || null, lead_id: q.lead_id || null, card_code: q.card_code || null,
       create_enquiry: !!q.create_enquiry, source_doc: q.source_doc || null, mail_party_id: q.mail_party_id || null, mail_id: q.mail_id || null, ...readTop(),
-      lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note, ftext: l.ftext, form: l.form, tpc: l.tpc })) };
+      lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note, ftext: l.ftext, form: l.form, tpc: l.tpc, unit_ok: l.unit_ok })) };
     const r = await api('/api/crm', body);
     q.id = r.id; q.ref = r.ref; if (r.enquiry_id) q.enquiry_id = r.enquiry_id; q.create_enquiry = false; q.mail_party_id = null;
     return r;
