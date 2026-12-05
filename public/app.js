@@ -2176,7 +2176,8 @@ async function enquiryModal(id, d, pre = {}) {
         lost_reason: $('#eLr').value, reject_note: $('#eRn').value, po_ref: $('#ePo').value, card_code: linkCode, follow_up_at: $('#eFd').value, follow_up_time: $('#eFt').value, follow_up_note: $('#eFn').value, lead_id: e.lead_id || pre.lead_id });
       const n = (r.notified || []).map(x => x.why === 'regret' ? `${x.ok ? '💬 Regret sent to' : '⚠️ Could not tell'} ${x.to}${x.ok ? (/email/.test(x.message || '') ? ' (by email)' : '') : ': ' + x.message}` : `${x.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${x.to}${x.ok ? '' : ': ' + x.message}`).join(' · ');
       if (pendingFiles.length && r.id) { toast(`Uploading ${pendingFiles.length} file(s)…`); const fd = await api('/api/crm', { action: 'enq_files', id: r.id }); await uploadFiles('enq', r.id, pendingFiles, fd.storage); }
-      toast(`${r.ref} saved${n ? ' — ' + n : ''}`, n && n.includes('⚠️') ? 6000 : 3000);
+      const ln = r.lead ? (r.lead.created ? ' · new lead created' : ' · linked to the existing lead') : '';
+      toast(`${r.ref} saved${ln}${n ? ' — ' + n : ''}`, n && n.includes('⚠️') ? 6000 : 3500);
       closeModal(); refreshBadges(); route();
     } catch (err) { $('#eErr').textContent = err.message; $('#eGo').disabled = false; }
   };

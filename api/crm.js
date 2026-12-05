@@ -920,6 +920,32 @@ export default route(async (req, res) => {
       }
       if (!id) throw fail(500, 'Could not number the enquiry, please try again');
     }
+    // every enquiry belongs to a lead: link the customer's existing lead (same GSTIN, mobile, email or company name), else create one
+    let leadNote = null;
+    {
+      const [cur] = await sql`SELECT lead_id FROM crm_enquiries WHERE id = ${id}`;
+      if (!cur?.lead_id) {
+        const p10 = String(phone || '').replace(/\D/g, '').slice(-10), cn = String(company || '').toLowerCase().replace(/\b(m\/s|the|pvt|private|ltd|limited|llp)\b/g, '').replace(/[^a-z0-9]/g, '');
+        const NONDIG = '[^0-9]', WORDS = '\\m(m/s|the|pvt|private|ltd|limited|llp)\\M', NONAL = '[^a-z0-9]';
+        const [hit] = await sql`SELECT id FROM crm_leads WHERE (${gstin || ''} <> '' AND upper(gstin) = ${gstin || ''})
+            OR (${p10} <> '' AND right(regexp_replace(COALESCE(phone, ''), ${NONDIG}, '', 'g'), 10) = ${p10})
+            OR (${v.email || ''} <> '' AND lower(email) = ${v.email || ''})
+            OR (${cn.length >= 4} AND regexp_replace(regexp_replace(lower(company), ${WORDS}, '', 'g'), ${NONAL}, '', 'g') = ${cn})
+          ORDER BY (stage NOT IN ('won', 'lost')) DESC, id DESC LIMIT 1`;
+        let lid = hit?.id || null, made = false;
+        if (!lid) {
+          const r = await ensureLead(sql, { phone, email: v.email, contact, designation: v.designation, gstin, address: v.address, city: v.city, state: v.state, pincode: v.pincode,
+            source: v.source, source_detail: v.source_detail, remarks: v.remarks, by: me.email },
+            { company, items, ref, owner: transferTo || owner, card, sap_status: card ? 'existing' : chk.status, basis: chk.basis || null, suggest: chk.code || chk.suggest || null });
+          lid = r?.id || null; made = !!r?.created;
+        }
+        if (lid) {
+          await sql`UPDATE crm_enquiries SET lead_id = ${lid} WHERE id = ${id}`;
+          if (made) await sql`INSERT INTO crm_lead_log (lead_id, who, action, to_owner, to_stage) VALUES (${lid}, ${me.email || me.key}, 'create', ${transferTo || owner}, 'new')`.catch(() => null);
+          leadNote = { id: lid, created: made };
+        }
+      }
+    }
     // stage history + order / BP timestamps
     if (!prev || prev.status !== status) {
       await sql`UPDATE crm_enquiries SET stage_log = stage_log || ${JSON.stringify([{ status, at: new Date().toISOString(), by: me.email }])}::jsonb,
@@ -970,7 +996,7 @@ export default route(async (req, res) => {
       }
     }
     await audit(me.email, 'enq_save', { id, ref, status, owner });
-    return send(res, 200, { ok: true, id, ref, sap: chk, notified: notes });
+    return send(res, 200, { ok: true, id, ref, sap: chk, notified: notes, lead: leadNote });
   }
   if (b.action === 'enq_import') {   // one-off: record past mail / website / Google Ads / WhatsApp enquiries that came before auto-recording
     if (!isAdmin(me)) throw fail(403, 'Admins only');
