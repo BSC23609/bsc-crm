@@ -410,7 +410,7 @@ const norm = s => String(s || '').toLowerCase();
 function matchCustomer(c, q) {
   const t = norm(q).trim(); if (!t) return true;
   const digits = t.replace(/\D/g, '');
-  return norm(c.name).includes(t) || norm(c.card_code).includes(t) || norm(c.gstin).includes(t) || norm(c.city).includes(t) || (digits.length >= 4 && String(c.phone || '').includes(digits));
+  return norm(c.name).includes(t) || norm(c.card_code).includes(t) || norm(c.gstin).includes(t) || norm(c.city).includes(t) || norm(c.email).includes(t) || (digits.length >= 4 && String(c.phone || '').replace(/\D/g, '').includes(digits));
 }
 (() => {
   const inp = $('#gq'), box = $('#gres'); let sel = 0, list = [];
@@ -504,7 +504,7 @@ async function viewCustomers() {
       <span class="sp"></span><span class="muted small" id="ccount"></span>
 <button class="btn sm sec" id="cxl">Export Excel</button></div>
     <div class="tw" id="ctab"></div><div id="cmore" style="margin-top:10px"></div>`;
-  const COLS = [['name', 'Customer'], ['city', 'City'], ['slp_name', 'Salesperson'], ['segment', 'Segment'], ['sales365', 'Sales 365d', 1], ['qty365', 'Qty 365d', 1], ['last_invoice', 'Last invoice'], ['balance', 'Balance', 1], ['fb_avg', 'Feedback', 1]];
+  const COLS = [['name', 'Customer'], ['phone', 'Phone'], ['email', 'Email'], ['city', 'City'], ['slp_name', 'Salesperson'], ['segment', 'Segment'], ['sales365', 'Sales 365d', 1], ['qty365', 'Qty 365d', 1], ['last_invoice', 'Last invoice'], ['balance', 'Balance', 1], ['fb_avg', 'Feedback', 1]];
   let rows = [];
   const draw = () => {
     rows = all.filter(c => test[CF.f](c) && matchCustomer(c, CF.q) && (!CF.slp || String(c.slp_code) === CF.slp) && (!CF.seg || c.segment === CF.seg));
@@ -514,6 +514,8 @@ async function viewCustomers() {
       ${rows.slice(0, CF.limit).map(c => {
         const ds = daysSince(c.last_invoice), over = c.credit_line > 0 && c.balance > c.credit_line;
         return `<tr class="click" data-go="#/c/${encodeURIComponent(c.card_code)}"><td><b>${esc(c.name)}</b> ${c.frozen ? '<span class="chip bad">Frozen</span>' : ''} ${c.open_followups ? `<span class="chip warn">${c.open_followups} follow-up</span>` : ''}<div class="small muted">${esc(c.card_code)}${c.gstin ? ' · ' + esc(c.gstin) : ''}</div></td>
+        <td class="small nowrap">${c.phone ? String(c.phone).split(/[,\/;]+/).map(x => x.trim()).filter(Boolean).map(x => { const d = x.replace(/\D/g, '').replace(/^(91|0)(?=\d{10}$)/, ''); return d.length === 10 ? `<a href="tel:${d}" onclick="event.stopPropagation()">${esc(x)}</a>` : esc(x); }).join('<br>') : '<span class="muted">—</span>'}</td>
+        <td class="small" style="max-width:200px;word-break:break-all">${c.email ? String(c.email).split(/[,;\s]+/).filter(Boolean).map(x => `<a href="mailto:${esc(x)}" onclick="event.stopPropagation()">${esc(x)}</a>`).join('<br>') : '<span class="muted">—</span>'}</td>
         <td>${esc(c.city || '')}<div class="small muted">${esc(c.state || '')}</div></td><td>${esc(c.slp_name || '—')}</td><td>${esc(c.segment || '—')}</td>
         <td class="n">${c.sales365 ? inrShort(c.sales365) : '—'}</td><td class="n">${c.qty365 ? mt(c.qty365) : '—'}</td>
         <td class="nowrap">${fdate(c.last_invoice)}${ds != null ? `<div class="small ${ds > dd ? '' : 'muted'}" style="${ds > dd ? 'color:var(--bad)' : ''}">${ds} days ago</div>` : ''}</td>
