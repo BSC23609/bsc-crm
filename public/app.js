@@ -2020,7 +2020,7 @@ function bindQuoteFu(q, after) {
 async function quoteFuModal(id) {
   const r = await api('/api/crm', { action: 'quote_get', id }), q = r.quote;
   modal(`<h2>Follow-up — ${esc(q.ref)}</h2><p class="small muted">${esc(q.company)} · ${inr2(q.total)} · ${esc(QT_L[q.status] || q.status)}</p>${quoteFuHtml(q, r.followup)}
-    <div class="acts"><span class="sp"></span><button class="btn sec" id="fuBack">← Back to quotation</button><button class="btn sec" onclick="closeModal()">Close</button></div>`);
+    <div class="acts"><span class="sp"></span><button class="btn sec" id="fuBack">← Back to quotation</button><button class="btn sec" onclick="closeModal(); route()">Close</button></div>`);
   $('#fuBack').onclick = () => openQuote(id);
   bindQuoteFu(q, () => quoteFuModal(id));
 }
