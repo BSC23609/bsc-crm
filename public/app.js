@@ -1716,14 +1716,19 @@ function quoteEditor(q0) {
   const ed = canEdit() && (!q.id || ['draft', 'sent'].includes(q.status));
   const M = S.meta;
   const hint = l => { const m = l._hint || (l.matches || []).find(x => x.item_code === l.item_code); if (!m) return '';
-    return [m.last_price && `last ${inr2(m.last_price)}${m.last_sale ? ' (' + fdate(m.last_sale) + ')' : ''}`, m.avg_price90 && `90-day avg ${inr2(m.avg_price90)}`, m.list_price && `list ${inr2(m.list_price)}`,
-      m.free != null ? `free stock ${num(m.free).toLocaleString('en-IN')} ${m.uom || ''}` : ''].filter(Boolean).join(' · '); };
+    return [m.last_price && `last ${inr2(m.last_price)}${m.last_sale ? ' (' + fdate(m.last_sale) + ')' : ''}`, m.avg_price90 && `90-day avg ${inr2(m.avg_price90)}`, m.list_price && `list ${inr2(m.list_price)}`].filter(Boolean).join(' · '); };
+  // SAP stock of the selected item: free = in stock − committed to other orders; red when less than the quantity quoted
+  const stockHtml = l => { const m = l.item_code && (l._hint || (l.matches || []).find(x => x.item_code === l.item_code)); if (!m || m.stock == null) return '';
+    const fr = num(m.free ?? m.stock), u = showUnit(m.uom || 'MT'), short = num(l.qty) > 0 && fr < num(l.qty);
+    return `<div class="small" style="margin-top:2px"><b style="color:${fr <= 0 ? 'var(--bad)' : short ? '#B54708' : 'var(--ok)'}">📦 SAP stock: ${fr > 0 ? `${fr.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${esc(u)} free` : 'no free stock'}</b>
+      <span class="muted">(${num(m.stock).toLocaleString('en-IN', { maximumFractionDigits: 3 })} in stock${m.stock - fr > 0.0005 ? `, ${(m.stock - fr).toLocaleString('en-IN', { maximumFractionDigits: 3 })} committed` : ''})</span>${fr <= 0 ? '' : short ? ' <span style="color:#B54708">— less than the quantity quoted</span>' : ''}</div>`; };
   const lineRow = (l, i) => `<tr data-li="${i}">
       <td class="small muted">${i + 1}</td>
       <td style="position:relative"><input data-f="description" value="${esc(l.description || '')}" placeholder="${ed ? 'Type to search SAP items (e.g. HR plate 10 E350)' : ''}" autocomplete="off" style="width:100%">
         <div class="small muted">${l.item_code ? `SAP ${esc(l.item_code)}` : (l.description ? '<span class="err">not linked to a SAP item</span>' : '')}${l.src && l.src !== l.description ? ` · asked: “${esc(l.src)}”` : ''}</div>
-        ${ed && !l.item_code && (l.matches || []).length ? `<div class="small">Did you mean: ${(l.matches || []).slice(0, 3).map((m, k) => `<a href="#" data-pick="${k}">${esc(m.name)}</a>`).join(' · ')}</div>` : ''}
-        <div class="small" style="color:#01578C">${esc(hint(l))}</div><div class="small b" data-wt style="color:#0A2B66">${esc(wtText(l.description || l.src, l.ftext, l.nos))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
+        ${ed && !l.item_code && (l.matches || []).length ? `<div class="small">Did you mean: ${(l.matches || []).slice(0, 3).map((m, k) => `<a href="#" data-pick="${k}">${esc(m.name)}</a>${m.free != null ? ` <span class="muted">(${num(m.free).toLocaleString('en-IN', { maximumFractionDigits: 1 })} free)</span>` : ''}`).join(' · ')}</div>` : ''}
+        ${l.item_code && (l.matches || []).find(x => x.item_code === l.item_code && x.learned) ? '<div class="small" style="color:var(--ok)">✓ picked as before for these words</div>' : ''}
+        ${stockHtml(l)}<div class="small" style="color:#01578C">${esc(hint(l))}</div><div class="small b" data-wt style="color:#0A2B66">${esc(wtText(l.description || l.src, l.ftext, l.nos))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
       <td><input data-f="ftext" value="${esc(l.ftext || '')}" placeholder="X6300" style="width:64px" title="Free text, as in SAP — e.g. the cut length X6300"></td>
       <td><select data-f="form" style="width:96px">${(() => { const o = ['', ...QFORMS]; if (l.form && !o.includes(l.form)) o.push(l.form);
@@ -1872,7 +1877,7 @@ function quoteEditor(q0) {
         tmr = setTimeout(async () => {
           const r = await api('/api/crm', { action: 'item_search', q: v });
           dd.innerHTML = r.items.length ? r.items.map((it, k) => `<div data-k="${k}" style="padding:6px 10px;cursor:pointer;border-bottom:1px solid #eef1f5"><b>${esc(it.name)}</b>
-              <div class="small muted">${esc(it.item_code)}${it.group ? ' · ' + esc(it.group) : ''}${it.price ? ' · ' + inr2(it.price) : ''}${it.free != null ? ` · free ${num(it.free).toLocaleString('en-IN')} ${esc(it.uom || '')}` : ''}</div></div>`).join('')
+              <div class="small muted">${esc(it.item_code)}${it.group ? ' · ' + esc(it.group) : ''}${it.price ? ' · ' + inr2(it.price) : ''}${it.free != null ? ` · <b style="color:${num(it.free) > 0 ? 'var(--ok)' : 'var(--bad)'}">stock ${num(it.free).toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${esc(showUnit(it.uom || ''))} free</b>` : ''}</div></div>`).join('')
             : `<div style="padding:8px 10px" class="small muted">No SAP item has all these words — keep it as typed (free text) or try fewer words.</div>`;
           dd.classList.remove('hidden');
           dd.querySelectorAll('[data-k]').forEach(o => o.onmousedown = e => { e.preventDefault(); readLines(); setItem(i, r.items[+o.dataset.k]); dd.classList.add('hidden'); redraw(false); });
@@ -1881,6 +1886,9 @@ function quoteEditor(q0) {
     });
   }
   bindLines(); recalc();
+  (async () => { const need = [...new Set(q.lines.filter(l => l.item_code && !l._hint).map(l => l.item_code))]; if (!need.length) return;
+    try { const r = await api('/api/crm', { action: 'item_info', codes: need }); const by = Object.fromEntries(r.items.map(x => [x.item_code, x]));
+      let any = false; q.lines.forEach(l => { if (l.item_code && !l._hint && by[l.item_code]) { l._hint = by[l.item_code]; any = true; } }); if (any && $('#qL')) { readLines(); redraw(false); } } catch { /* stock is a nice-to-have */ } })();
   ['#qGp', '#qG', '#qSt'].forEach(s => $(s).oninput = recalc);
   const bindCh = () => $$('#qCh input, #qCh select').forEach(x => { x.oninput = recalc; x.onchange = recalc; }); bindCh();
   if ($('#qChAdd')) $('#qChAdd').onclick = () => { $('#qCh').insertAdjacentHTML('beforeend', chRow({ label: '', basis: 'mt', rate: '' }, $$('#qCh tr').length)); bindCh(); };

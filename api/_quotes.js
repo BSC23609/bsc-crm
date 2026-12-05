@@ -1,7 +1,7 @@
 // Quotations: numbering, totals and GST, building from an enquiry, reading a customer's PDF / photo (OCR via Claude),
 // linking to the enquiry's stage, and sending (email with the PDF, WhatsApp with a link).
 import { getSql, clean, cleanMulti, loadConfig, audit, phoneDigits, emailOk, randomToken } from './_lib.js';
-import { matchItems, itemByCode, priceOf } from './_items.js';
+import { matchItems, itemByCode, priceOf, SURE, learnItems } from './_items.js';
 import { appUrl, sendQuoteEmail, sendQuoteWhatsApp } from './_notify.js';
 import { quotePdf } from './_quote_pdf.js';
 import { claudeMessages } from './_ai.js';
@@ -79,7 +79,7 @@ export async function draftFromEnquiry(sql, cfg, enquiryId) {
   for (const it of (e.items || [])) {
     const text = [it.product, it.grade, it.size].filter(Boolean).join(' ');
     const m = text ? await matchItems(text, 3) : [];
-    const best = m[0] && m[0].score >= 3 ? m[0] : null;
+    const best = m[0] && m[0].score >= SURE ? m[0] : null;
     // enquiry in Kg but the SAP item is sold per tonne: convert, so 1700 Kg becomes 1.700 MT (not 1700 MT)
     const uom = best?.uom || it.unit || cfg.quote.rateUnit;
     const kgToMt = /^kgs?$/i.test(String(it.unit || '').trim()) && MT_UNIT.test(String(uom || '').trim());
@@ -137,6 +137,7 @@ export async function saveQuote(sql, cfg, me, b) {
   const c = computeQuote(cfg, { ...b, state: v.state, gstin: v.gstin });
   if (!c.lines.length) throw new Error('Add at least one item');
   for (const l of c.lines) if (l.item_code && !l.hsn) l.hsn = (await itemByCode(l.item_code))?.hsn || null;
+  await learnItems(sql, (b.lines || []).filter(l => l && l.src && l.item_code));   // remember which SAP item these customer words mean
 
   if (b.id) {
     const [old] = await sql`SELECT id, status, ref FROM crm_quotes WHERE id = ${Number(b.id)}`;
@@ -308,7 +309,7 @@ export async function ocrDocument({ data, type, name }) {
     const dims = [l.thickness_mm, l.width_mm, l.length_mm].filter(v => v).join(' x ');
     const text = [l.product, l.section_size, dims, l.grade].filter(Boolean).join(' ') || l.description;
     const m = await matchItems(`${text} ${l.description}`, 3);
-    const best = m[0] && m[0].score >= 3 ? m[0] : null;
+    const best = m[0] && m[0].score >= SURE ? m[0] : null;
     const isWeight = /^(mt|ton|tons|tonne|tonnes)$/i.test(l.uom || '');
     const qty = l.weight_mt || (isWeight ? l.qty : /^kgs?$/i.test(l.uom || '') ? (l.qty || 0) / 1000 : l.qty) || 0;
     lines.push({ item_code: best?.item_code || null, description: best ? best.name : clean(l.description, 300), hsn: best?.hsn || null,

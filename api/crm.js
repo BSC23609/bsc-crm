@@ -10,7 +10,7 @@ import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
 import { autoEnquiry, toItems, enqSource, mailSource, ensureLead } from './_autoenq.js';
-import { searchItems, matchItems, itemByCode, priceOf, sapWeight } from './_items.js';
+import { searchItems, matchItems, itemByCode, itemsByCode, priceOf, sapWeight, SURE } from './_items.js';
 import { del as blobDel } from '@vercel/blob';
 import { blobReady, blobMode, blobAccess } from './_blob.js';
 import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote } from './_quotes.js';
@@ -287,6 +287,7 @@ export default route(async (req, res) => {
     return send(res, 200, { rows: out, synced });
   }
   if (b.action === 'item_match') return send(res, 200, { items: await matchItems(b.text, 5) });
+  if (b.action === 'item_info') return send(res, 200, { items: await itemsByCode((Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 60)).filter(Boolean).slice(0, 100)) });
   if (b.action === 'quote_list') {
     const rows = await sql`SELECT q.id, q.ref, q.base_ref, q.rev, q.enquiry_id, e.ref AS enquiry_ref, q.card_code, q.company, q.contact, q.city, q.quote_date, q.valid_until,
         q.status, q.total::float AS total, q.subtotal::float AS subtotal, q.total_qty::float AS total_qty, q.owner_email, q.sent_at, q.decided_at, q.reject_reason,
@@ -636,7 +637,7 @@ export default route(async (req, res) => {
         const text = [it.item, it.grade, it.size].filter(Boolean).join(' ');
         if (!text) continue;
         const m = await matchItems(text, 3);
-        const best = m[0] && m[0].score >= 3 ? m[0] : null;
+        const best = m[0] && m[0].score >= SURE ? m[0] : null;
         let qty = Number(String(it.qty ?? '').replace(/[^\d.]/g, '')) || 0, unit = String(it.unit || '');
         if (/^kgs?$/i.test(unit)) { qty = Math.round(qty) / 1000; unit = 'MT'; }
         else if (/^(mt|ton|tons|tonne|tonnes|t)$/i.test(unit)) unit = 'MT';
