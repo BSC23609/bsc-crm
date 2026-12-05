@@ -425,9 +425,25 @@ function matchCustomer(c, q) {
 })();
 
 /* ================================================================= DASHBOARD */
+// Dashboard date filter: this month so far by default; kept while the app is open
+const DF = { preset: 'month', from: '', to: '' };
+function dfRange(p) {
+  const t = today(), y = +t.slice(0, 4), m = +t.slice(5, 7), pad = n => String(n).padStart(2, '0'), iso = d => d.toISOString().slice(0, 10);
+  const fyY = m < 4 ? y - 1 : y;
+  if (p === 'month') return [t.slice(0, 8) + '01', t];
+  if (p === 'last') { const a = new Date(Date.UTC(y, m - 2, 1)), z = new Date(Date.UTC(y, m - 1, 0)); return [iso(a), iso(z)]; }
+  if (p === 'q') { const qm = Math.floor((m - 1) / 3) * 3 + 1; return [`${y}-${pad(qm)}-01`, t]; }
+  if (p === 'fy') return [`${fyY}-04-01`, t];
+  if (p === 'd30') return [iso(new Date(Date.parse(t) - 29 * 864e5)), t];
+  if (p === 'd90') return [iso(new Date(Date.parse(t) - 89 * 864e5)), t];
+  return [DF.from || t.slice(0, 8) + '01', DF.to || t];
+}
 async function viewDash() {
   loading();
-  const d = await api('/api/crm', { action: 'dashboard' }); setSap(d.sync);
+  if (DF.preset !== 'custom') [DF.from, DF.to] = dfRange(DF.preset);
+  const d = await api('/api/crm', { action: 'dashboard', from: DF.from, to: DF.to }); setSap(d.sync);
+  const P = d.period || {}, PC = P.crm || {}, pLbl = `${fdate(P.from)} – ${fdate(P.to)}`;
+  const pg = P.prev_sales ? Math.round(100 * (P.sales - P.prev_sales) / P.prev_sales) : null;
   const s = d.sap?.sales || {}, kyc = Object.fromEntries(d.kyc.map(k => [k.status, k.n]));
   const months = last13(); const sm = Object.fromEntries((d.sap?.monthly || []).map(m => [m.M, m]));
   const growth = s.SalesLastMonth ? Math.round((100 * (num(s.SalesMTD) - num(s.SalesLastMonth))) / num(s.SalesLastMonth)) : null;
@@ -436,6 +452,23 @@ async function viewDash() {
     <h1 class="pg">Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 17 ? 'afternoon' : 'evening'}, ${esc((S.me.name || '').split(' ')[0] || 'there')}</h1>
     <p class="pgsub">${d.sync.connected ? `SAP data as of ${fdt(d.sync.at)} · refreshed every 15 minutes` : 'No SAP data yet — set up the scheduled task on the SAP server (README, step 1).'}</p>
     ${sapWarn(d.sync)}
+    <div class="card" style="padding:10px 14px"><div class="toolbar" style="margin:0;flex-wrap:wrap;gap:8px">
+      <b style="margin-right:4px">📅 Period</b>
+      <div class="seg">${[['month', 'This month'], ['last', 'Last month'], ['q', 'This quarter'], ['fy', 'This FY'], ['d30', '30 days'], ['d90', '90 days']].map(([k, l]) => `<button data-df="${k}" class="${DF.preset === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <label class="small">From <input type="date" id="dfF" value="${esc(P.from || '')}"></label><label class="small">To <input type="date" id="dfT" value="${esc(P.to || '')}"></label>
+      <button class="btn sm" id="dfGo">Apply</button><span class="sp"></span><span class="small muted">${pLbl} · ${P.days} day${P.days === 1 ? '' : 's'}</span></div>
+      ${P.oldest && P.from < d10(P.oldest) ? `<div class="small" style="color:var(--bad);margin-top:6px">SAP invoices in the CRM start from ${fdate(P.oldest)} — sales before that date are not included.</div>` : ''}</div>
+    <h2 style="margin:6px 0 8px;font-size:15px">In this period <small class="muted">${pLbl}</small></h2>
+    <div class="kpis">
+      ${d.sap ? `<div class="kpi"><div class="l">Sales (taxable)</div><div class="v">${inrShort(P.sales)}</div><div class="s">${pg == null ? '' : `${pg >= 0 ? '▲' : '▼'} ${Math.abs(pg)}% vs previous ${P.days} days (${inrShort(P.prev_sales)})`}</div></div>
+      <div class="kpi"><div class="l">Quantity invoiced</div><div class="v">${mt(P.qty)}</div><div class="s">${P.invoices.toLocaleString('en-IN')} invoices · ${P.customers} customers</div></div>` : ''}
+      <a class="kpi" href="#/leads"><div class="l">New leads</div><div class="v">${PC.leads}</div><div class="s">created in the period</div></a>
+      <a class="kpi" href="#/enquiries"><div class="l">Enquiries</div><div class="v">${PC.enquiries}</div><div class="s">${Math.round(PC.enq_mt)} MT asked · ${PC.regrets} regret</div></a>
+      <a class="kpi" href="#/quotes"><div class="l">Quotations</div><div class="v">${PC.quotes}</div><div class="s">${inrShort(PC.quote_value)} quoted</div></a>
+      <a class="kpi" href="#/enquiries"><div class="l">Orders received</div><div class="v">${PC.orders}</div><div class="s">${PC.enquiries ? Math.round(100 * PC.orders / PC.enquiries) + '% of enquiries' : '—'}</div></a>
+      <a class="kpi" href="#/feedback"><div class="l">Feedback</div><div class="v">${PC.fb_avg != null ? PC.fb_avg.toFixed(2) + '<span class="muted" style="font-size:14px"> / 5</span>' : '—'}</div><div class="s">${PC.feedback} responses</div></a>
+    </div>
+    <h2 style="margin:6px 0 8px;font-size:15px">Today <small class="muted">live figures</small></h2>
     <div class="kpis">
       ${d.sap ? `<div class="kpi"><div class="l">Sales this month (taxable)</div><div class="v">${inrShort(s.SalesMTD)}</div><div class="s">Last month ${inrShort(s.SalesLastMonth)}</div></div>
       <div class="kpi"><div class="l">Sales this financial year</div><div class="v">${inrShort(s.SalesFYTD)}</div><div class="s">from 1 April</div></div>` : ''}
@@ -457,21 +490,23 @@ async function viewDash() {
       </div>
     </div>
     <div class="row">
-      <div class="card"><h2>Top customers <small>last 365 days</small></h2>
+      <div class="card"><h2>Top customers <small>${pLbl}</small></h2>
         <table><tr><th>Customer</th><th class="n">Sales</th><th class="n">Qty</th><th>Last invoice</th></tr>
-        ${d.top.map(c => `<tr class="click" data-go="#/c/${encodeURIComponent(c.card_code)}"><td>${esc(c.name)}<div class="ibar" style="width:${(100 * c.sales365) / (d.top[0]?.sales365 || 1)}%"></div></td><td class="n">${inrShort(c.sales365)}</td><td class="n">${mt(c.qty365)}</td><td class="nowrap">${fdate(c.last_invoice)}</td></tr>`).join('')}</table></div>
+        ${(P.top || []).length ? P.top.map(c => `<tr class="click" data-go="#/c/${encodeURIComponent(c.card_code)}"><td>${esc(c.name)}<div class="small muted">${c.n} invoice${c.n === 1 ? '' : 's'}</div><div class="ibar" style="width:${(100 * c.sales) / (P.top[0]?.sales || 1)}%"></div></td><td class="n">${inrShort(c.sales)}</td><td class="n">${mt(c.qty)}</td><td class="nowrap">${fdate(c.last_invoice)}</td></tr>`).join('') + '</table>' : '<tr><td colspan="4" class="muted small">No invoices in this period.</td></tr></table>'}</div>
       <div class="card"><h2>Win back <small>regular buyers who went quiet</small></h2>
         ${d.winback.length ? `<table><tr><th>Customer</th><th>Last invoice</th><th class="n">365-day sales</th><th></th></tr>${d.winback.map(c => `<tr><td><a href="#/c/${encodeURIComponent(c.card_code)}">${esc(c.name)}</a><div class="small muted">${esc(c.slp_name || '')}</div></td><td class="nowrap">${fdate(c.last_invoice)}<div class="small muted">${daysSince(c.last_invoice)} days</div></td><td class="n">${inrShort(c.sales365)}</td><td>${canEdit() ? `<button class="btn sm sec" data-log="${esc(c.card_code)}">Log call</button>` : ''}</td></tr>`).join('')}</table>` : '<div class="muted small">Nobody — good.</div>'}</div>
     </div>
     <div class="row">
-      <div class="card"><h2>Sales by industry segment <small>365 days, from ledger forms / profiles</small></h2>
-        ${segTable(d.segments)}
+      <div class="card"><h2>Sales by industry segment <small>${pLbl} · segment from ledger forms / profiles</small></h2>
+        ${segTable(P.segments || [])}
         ${d.cust.no_segment ? `<div class="small muted" style="margin-top:8px">${d.cust.no_segment} customers have no segment yet — it fills in from approved ledger forms, or set it on the customer page.</div>` : ''}</div>
       <div class="card"><h2>Feedback score by month <small>average of all answers, 1–5</small></h2>
         ${lineChart(lastN(12).map(m => { const f = d.fbMonthly.find(x => x.m === m); return { label: ym(m), value: f ? f.avg : null, tip: `<b>${ym(m)}</b><br>${f ? `Average ${f.avg.toFixed(2)} · ${f.n} responses` : 'No responses'}` }; }))}</div>
     </div>`;
   bindRowLinks();
   $$('[data-log]').forEach(b => b.onclick = () => activityModal({ card_code: b.dataset.log, type: 'call', subject: 'Win-back call' }, () => toast('Saved')));
+  $$('[data-df]').forEach(b => b.onclick = () => { DF.preset = b.dataset.df; viewDash(); });
+  $('#dfGo').onclick = () => { const f = $('#dfF').value, t = $('#dfT').value; if (!f || !t) return toast('Pick both dates'); DF.preset = 'custom'; DF.from = f; DF.to = t; viewDash(); };
 }
 const lastN = n => last13().slice(13 - n);
 function segTable(rows) {

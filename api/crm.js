@@ -125,8 +125,41 @@ export default route(async (req, res) => {
                                GROUP BY 1 ORDER BY sales DESC`;
     const fbMonthly = await sql`SELECT to_char(date_trunc('month', created_at), 'YYYY-MM') AS m, COUNT(*)::int AS n, ROUND(AVG(score), 2)::float AS avg
                                 FROM crm_feedback WHERE created_at >= date_trunc('month', now()) - interval '11 months' GROUP BY 1 ORDER BY 1`;
+    // ---- period figures (date filter at the top; default = this month so far, IST) ----
+    const ist = new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10), isD = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+    let from = isD(b.from) ? b.from : ist.slice(0, 8) + '01', to = isD(b.to) ? b.to : ist;
+    if (from > to) [from, to] = [to, from];
+    const days = Math.round((Date.parse(to) - Date.parse(from)) / 864e5) + 1;
+    const pTo = new Date(Date.parse(from) - 864e5).toISOString().slice(0, 10), pFrom = new Date(Date.parse(from) - days * 864e5).toISOString().slice(0, 10);
+    const [pd] = await sql`SELECT COALESCE(SUM((COALESCE((data->>'DocTotal')::numeric, 0) - COALESCE((data->>'VatSum')::numeric, 0))) FILTER (WHERE doc_date BETWEEN ${from} AND ${to}), 0)::float AS sales,
+        COALESCE(SUM((data->>'Qty')::numeric) FILTER (WHERE doc_date BETWEEN ${from} AND ${to}), 0)::float AS qty,
+        COUNT(*) FILTER (WHERE doc_date BETWEEN ${from} AND ${to})::int AS invoices,
+        COUNT(DISTINCT card_code) FILTER (WHERE doc_date BETWEEN ${from} AND ${to})::int AS customers,
+        COALESCE(SUM((COALESCE((data->>'DocTotal')::numeric, 0) - COALESCE((data->>'VatSum')::numeric, 0))) FILTER (WHERE doc_date BETWEEN ${pFrom} AND ${pTo}), 0)::float AS prev_sales,
+        MIN(doc_date) AS first_date
+      FROM crm_sap WHERE section = 'invoices' AND COALESCE(data->>'CANCELED', 'N') <> 'Y' AND doc_date >= ${pFrom}`;
+    const [{ oldest }] = await sql`SELECT MIN(doc_date) AS oldest FROM crm_sap WHERE section = 'invoices'`;
+    const topP = await sql`SELECT x.card_code, COALESCE(c.name, x.nm) AS name, x.sales, x.qty, x.n, c.last_invoice FROM (
+        SELECT card_code, MAX(data->>'CardName') AS nm, SUM((COALESCE((data->>'DocTotal')::numeric, 0) - COALESCE((data->>'VatSum')::numeric, 0)))::float AS sales, COALESCE(SUM((data->>'Qty')::numeric), 0)::float AS qty, COUNT(*)::int AS n
+        FROM crm_sap WHERE section = 'invoices' AND COALESCE(data->>'CANCELED', 'N') <> 'Y' AND doc_date BETWEEN ${from} AND ${to} GROUP BY card_code) x
+      LEFT JOIN crm_customers c ON c.card_code = x.card_code ORDER BY x.sales DESC LIMIT 10`;
+    const segP = await sql`SELECT COALESCE(p.segment, 'Not captured') AS segment, COUNT(DISTINCT i.card_code)::int AS n, COALESCE(SUM((COALESCE((i.data->>'DocTotal')::numeric, 0) - COALESCE((i.data->>'VatSum')::numeric, 0))), 0)::float AS sales
+      FROM crm_sap i LEFT JOIN crm_profiles p ON p.card_code = i.card_code WHERE i.section = 'invoices' AND COALESCE(i.data->>'CANCELED', 'N') <> 'Y' AND i.doc_date BETWEEN ${from} AND ${to}
+      GROUP BY 1 ORDER BY sales DESC`;
+    const mine = me.role === 'sales';
+    const [crmP] = await sql`SELECT
+        (SELECT COUNT(*)::int FROM crm_leads WHERE (created_at + interval '330 minutes')::date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS leads,
+        (SELECT COUNT(*)::int FROM crm_enquiries WHERE enq_date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS enquiries,
+        (SELECT COALESCE(SUM(total_qty), 0)::float FROM crm_enquiries WHERE enq_date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS enq_mt,
+        (SELECT COUNT(*)::int FROM crm_quotes WHERE quote_date BETWEEN ${from} AND ${to} AND parent_id IS NULL AND (${!mine} OR owner_email = ${me.email})) AS quotes,
+        (SELECT COALESCE(SUM(total), 0)::float FROM crm_quotes WHERE quote_date BETWEEN ${from} AND ${to} AND parent_id IS NULL AND (${!mine} OR owner_email = ${me.email})) AS quote_value,
+        (SELECT COUNT(*)::int FROM crm_enquiries WHERE (order_at + interval '330 minutes')::date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS orders,
+        (SELECT COUNT(*)::int FROM crm_enquiries WHERE status = 'rejected' AND (updated_at + interval '330 minutes')::date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS regrets,
+        (SELECT COUNT(*)::int FROM crm_feedback WHERE (created_at + interval '330 minutes')::date BETWEEN ${from} AND ${to}) AS feedback,
+        (SELECT ROUND(AVG(score), 2)::float FROM crm_feedback WHERE (created_at + interval '330 minutes')::date BETWEEN ${from} AND ${to}) AS fb_avg`;
+    const period = { from, to, days, prev_from: pFrom, prev_to: pTo, oldest, ...pd, crm: crmP, top: topP, segments: segP };
     return send(res, 200, { sap, sync,
-      cust, kyc, fb, fbOpen, fu, leads, top, winback, overCredit, segments, fbMonthly, dormantDays: dd });
+      cust, kyc, fb, fbOpen, fu, leads, top, winback, overCredit, segments, fbMonthly, dormantDays: dd, period });
   }
 
   /* ---------------- activities / follow-ups ---------------- */
