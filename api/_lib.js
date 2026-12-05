@@ -526,6 +526,7 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS category TEXT`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS contacts JSONB`;
     await sql`ALTER TABLE crm_files ADD COLUMN IF NOT EXISTS ocr JSONB`;
+    await sql`ALTER TABLE crm_mail ADD COLUMN IF NOT EXISTS spam_checked TIMESTAMPTZ`;   // earlier mails checked again for spam
     await sql`CREATE TABLE IF NOT EXISTS crm_mail_spam (addr TEXT PRIMARY KEY, by_email TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now(), note TEXT)`;   // blocked senders: an email or '@domain'   // what was read from the file (GST certificate details)   // more people at the customer: [{name, designation, phone, email}]
     await sql`ALTER TABLE crm_lead_events ADD COLUMN IF NOT EXISTS ip TEXT`;
     await sql`UPDATE crm_config SET data = jsonb_set(data, '{gadsKey}', to_jsonb(${crypto.randomBytes(15).toString('base64url')}::text)) WHERE id = 1 AND NOT (data ? 'gadsKey')`;

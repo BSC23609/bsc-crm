@@ -295,10 +295,10 @@ async function handle(sql, M, m, stats, opt = {}) {
   const bodyText = tidy(m.body?.contentType === 'html' ? htmlToText(m.body?.content) : m.body?.content);
   const base = { id, graph: m.id, at: m.receivedDateTime, from, fromName, subject: clean(m.subject, 300), snippet: clean(bodyText, 400), att: !!m.hasAttachments };
   const save = (status, reason, extra = {}) => sql`INSERT INTO crm_mail (id, graph_id, received_at, from_email, from_name, subject, snippet, has_attachments, attachments, status, reason,
-      category, is_customer, extracted, party_id, card_code, tokens)
+      category, is_customer, extracted, party_id, card_code, tokens, spam_checked)
     VALUES (${base.id}, ${base.graph}, ${base.at}, ${from}, ${clean(fromName, 160)}, ${base.subject}, ${base.snippet}, ${base.att}, ${JSON.stringify(extra.atts || [])}::jsonb, ${status}, ${reason || null},
-      ${extra.category || null}, ${!!extra.customer}, ${extra.x ? JSON.stringify(extra.x) : null}::jsonb, ${extra.party || null}, ${extra.card || null}, ${extra.tokens || 0})
-    ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, reason = EXCLUDED.reason, category = EXCLUDED.category, is_customer = EXCLUDED.is_customer, extracted = EXCLUDED.extracted,
+      ${extra.category || null}, ${!!extra.customer}, ${extra.x ? JSON.stringify(extra.x) : null}::jsonb, ${extra.party || null}, ${extra.card || null}, ${extra.tokens || 0}, now())
+    ON CONFLICT (id) DO UPDATE SET spam_checked = now(), status = EXCLUDED.status, reason = EXCLUDED.reason, category = EXCLUDED.category, is_customer = EXCLUDED.is_customer, extracted = EXCLUDED.extracted,
       party_id = EXCLUDED.party_id, card_code = EXCLUDED.card_code, tokens = crm_mail.tokens + EXCLUDED.tokens, attachments = EXCLUDED.attachments, snippet = EXCLUDED.snippet
     WHERE crm_mail.status = 'error'`;
   const skip = opt.force ? null : prefilter(m);   // a mail an admin asked to read again is never filtered out
@@ -375,6 +375,56 @@ export async function rereadMail(id, opt = {}) {
 }
 
 /* ---------------- run ---------------- */
+/* ---------------- spam ---------------- */
+// one mail -> Spam; the auto-made enquiry / lead from it (untouched) is closed. Returns what was closed.
+export async function markSpam(sql, m, { by = 'auto', reason = 'spam' } = {}) {
+  await sql`UPDATE crm_mail SET category = 'spam', is_customer = false, reason = ${clean(reason, 300)}, spam_checked = now() WHERE id = ${m.id}`;
+  const undone = [];
+  if (!m.party_id) return undone;
+  const [p] = await sql`SELECT id, enquiry_id, lead_id FROM crm_mail_party WHERE id = ${m.party_id}`;
+  const [o] = await sql`SELECT COUNT(*)::int AS n FROM crm_mail WHERE party_id = ${m.party_id} AND id <> ${m.id} AND is_customer AND category <> 'spam'`;
+  if (!p || o.n) return undone;
+  await sql`UPDATE crm_mail_party SET sap_status = 'ignored' WHERE id = ${p.id}`;
+  if (p.enquiry_id) {
+    const [e] = await sql`UPDATE crm_enquiries SET status = 'rejected', lost_reason = 'Spam mail', updated_at = now(),
+        stage_log = stage_log || ${JSON.stringify([{ status: 'rejected', at: new Date().toISOString(), by }])}::jsonb
+      WHERE id = ${p.enquiry_id} AND status = 'received' AND created_by = 'auto' AND NOT EXISTS (SELECT 1 FROM crm_quotes q WHERE q.enquiry_id = crm_enquiries.id) RETURNING ref`;
+    if (e) undone.push(e.ref + ' closed');
+  }
+  if (p.lead_id) {
+    const [l] = await sql`UPDATE crm_leads SET stage = 'lost', lost_reason = 'Spam', updated_at = now() WHERE id = ${p.lead_id} AND stage = 'new' AND created_by = 'auto'
+      AND NOT EXISTS (SELECT 1 FROM crm_enquiries e WHERE e.lead_id = crm_leads.id AND e.status <> 'rejected') RETURNING id`;
+    if (l) undone.push('lead closed');
+  }
+  return undone;
+}
+// Mails read before the spam rules existed: Claude looks again at sender + subject + first lines, 25 at a time.
+const SWEEP_TOOL = { name: 'spam_verdicts', description: 'Say for each mail whether it is spam', input_schema: { type: 'object', properties: {
+  verdicts: { type: 'array', items: { type: 'object', properties: { i: { type: 'number' }, spam: { type: 'boolean' }, why: { type: 'string', description: 'a few words' } }, required: ['i', 'spam'] } } }, required: ['verdicts'] } };
+export async function spamSweep(sql, { batches = 2 } = {}) {
+  if (!AI_KEY()) return { ok: false, error: 'Claude not connected' };
+  let checked = 0, found = 0; const closed = [];
+  for (let n = 0; n < batches; n++) {
+    const rows = await sql`SELECT id, from_email, from_name, subject, snippet, party_id, category FROM crm_mail
+      WHERE spam_checked IS NULL AND status = 'done' AND category IN ('customer_enquiry', 'customer_other', 'other', 'vendor_or_supplier') AND received_at > now() - interval '365 days'
+      ORDER BY received_at DESC LIMIT 25`;
+    if (!rows.length) break;
+    const list = rows.map((r, i) => `#${i}\nFrom: ${r.from_name || ''} <${r.from_email}>\nSubject: ${r.subject || ''}\n${String(r.snippet || '').slice(0, 400)}`).join('\n\n');
+    const { r, d } = await claudeMessages(AI_KEY(), { model: AI_MODEL(), max_tokens: 2000, tools: [SWEEP_TOOL], tool_choice: { type: 'tool', name: 'spam_verdicts' },
+      system: 'You sort mails that reached info@bharatsteels.in, the shared mailbox of Bharat Steel (Chennai), a steel stockist. Spam = unsolicited sales pitches TO us (SEO / website / app / software / digital marketing, loans, data lists, award or event invitations, "we are manufacturers / suppliers of …" offering their own products), scams and phishing (verify account, fake invoice or payment link, prize), and mass mailers. NOT spam = anyone asking us for a price, quotation or material, customers\' orders, payments, complaints or documents, and genuine vendors we deal with. When unsure, it is NOT spam.',
+      messages: [{ role: 'user', content: `Give a verdict for every mail:\n\n${list}` }] }, 90000);
+    if (!r.ok) return { ok: false, error: `Claude ${r.status}`, checked, found, closed };
+    const v = (d.content || []).find(c => c.type === 'tool_use')?.input?.verdicts || [];
+    for (const [i, row] of rows.entries()) {
+      const x = v.find(y => Number(y.i) === i);
+      if (x && x.spam) { found++; closed.push(...await markSpam(sql, row, { reason: 'spam (found by Claude): ' + clean(x.why || '', 120) })); }
+      else await sql`UPDATE crm_mail SET spam_checked = now() WHERE id = ${row.id}`;
+    }
+    checked += rows.length;
+  }
+  const [{ left }] = await sql`SELECT COUNT(*)::int AS left FROM crm_mail WHERE spam_checked IS NULL AND status = 'done' AND category IN ('customer_enquiry', 'customer_other', 'other', 'vendor_or_supplier') AND received_at > now() - interval '365 days'`;
+  return { ok: true, checked, found, closed, left };
+}
 export async function runMailSync({ budgetMs = 240000, who = 'cron' } = {}) {
   const t0 = Date.now(), sql = getSql(), r = mailReady();
   if (!r.graph) return { ok: false, error: 'Mailbox not connected — add MS_TENANT_ID, MS_CLIENT_ID and MS_CLIENT_SECRET in Vercel' };
@@ -426,6 +476,7 @@ export async function runMailSync({ budgetMs = 240000, who = 'cron' } = {}) {
       }
       if (page.length < 40) break;          // reached the newest mail
     }
+    if (Date.now() - t0 < budgetMs - 60000) { try { const sw = await spamSweep(sql, { batches: 1 }); stats.spamFound = sw.found || 0; } catch { /* next run */ } }
     if (Date.now() - t0 >= budgetMs) stats.more = true;
     await sql`INSERT INTO crm_mail_state (key, value, at) VALUES ('cursor', ${cursor}, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, at = now()`;
     await saveRun(sql, { ok: true, ...stats, ms: Date.now() - t0, who });

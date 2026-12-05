@@ -6,7 +6,7 @@ import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
 import { gstLookup } from './_gst.js';
 import { readGstCert } from './_gstcert.js';
-import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail, freshGraphId } from './_mail.js';
+import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail, freshGraphId, markSpam, spamSweep } from './_mail.js';
 import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
@@ -244,6 +244,10 @@ export default route(async (req, res) => {
     const blocked = await sql`SELECT addr, by_email, at FROM crm_mail_spam ORDER BY at DESC`;
     return send(res, 200, { rows, blocked });
   }
+  if (b.action === 'mail_spam_sweep') {   // check earlier mails for spam now (also runs a batch after every mail check)
+    if (!isAdmin(me)) throw fail(403, 'Admins only');
+    return send(res, 200, await spamSweep(sql, { batches: 3 }));
+  }
   if (b.action === 'mail_spam') {   // { id, spam: true|false, block: 'email' | 'domain' | '' }
     if (!canEdit(me)) throw fail(403, 'View-only access');
     const [m] = await sql`SELECT id, from_email, party_id, category FROM crm_mail WHERE id = ${String(b.id)}`;
@@ -251,30 +255,10 @@ export default route(async (req, res) => {
     const em = String(m.from_email || '').toLowerCase(), dom = em.split('@')[1] || '';
     const PUBLIC = /^(gmail|googlemail|yahoo|ymail|rediffmail|hotmail|outlook|live|msn|icloud|aol|zoho|proton(mail)?|gmx|mail)\./i;
     if (b.spam) {
-      await sql`UPDATE crm_mail SET category = 'spam', is_customer = false, reason = ${'marked spam by ' + (me.name || me.email)} WHERE id = ${m.id}`;
       let blockedAs = null;
       if (b.block === 'domain' && dom && !PUBLIC.test(dom)) blockedAs = '@' + dom; else if (b.block && em) blockedAs = em;
       if (blockedAs) await sql`INSERT INTO crm_mail_spam (addr, by_email) VALUES (${blockedAs}, ${me.email}) ON CONFLICT (addr) DO NOTHING`;
-      const undone = [];
-      if (m.party_id) {
-        const [p] = await sql`SELECT id, enquiry_id, lead_id, quote_id FROM crm_mail_party WHERE id = ${m.party_id}`;
-        const [others] = await sql`SELECT COUNT(*)::int AS n FROM crm_mail WHERE party_id = ${m.party_id} AND id <> ${m.id} AND is_customer AND category <> 'spam'`;
-        if (p && !others.n) {
-          await sql`UPDATE crm_mail_party SET sap_status = 'ignored' WHERE id = ${p.id}`;
-          // an enquiry / lead the CRM made by itself from this mail, nobody has worked on yet -> closed as spam
-          if (p.enquiry_id) {
-            const [e] = await sql`UPDATE crm_enquiries SET status = 'rejected', lost_reason = 'Spam mail', updated_at = now(),
-                stage_log = stage_log || ${JSON.stringify([{ status: 'rejected', at: new Date().toISOString(), by: me.email }])}::jsonb
-              WHERE id = ${p.enquiry_id} AND status = 'received' AND created_by = 'auto' AND NOT EXISTS (SELECT 1 FROM crm_quotes q WHERE q.enquiry_id = crm_enquiries.id) RETURNING ref`;
-            if (e) undone.push(e.ref + ' closed');
-          }
-          if (p.lead_id) {
-            const [l] = await sql`UPDATE crm_leads SET stage = 'lost', lost_reason = 'Spam', updated_at = now() WHERE id = ${p.lead_id} AND stage = 'new' AND created_by = 'auto'
-              AND NOT EXISTS (SELECT 1 FROM crm_enquiries e WHERE e.lead_id = crm_leads.id AND e.status <> 'rejected') RETURNING id`;
-            if (l) undone.push('lead closed');
-          }
-        }
-      }
+      const undone = await markSpam(sql, m, { by: me.email, reason: 'marked spam by ' + (me.name || me.email) });
       await audit(me.email, 'mail_spam', { id: m.id, blockedAs });
       return send(res, 200, { ok: true, blocked: blockedAs, undone });
     }

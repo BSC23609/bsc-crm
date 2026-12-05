@@ -1055,7 +1055,7 @@ async function viewMail() {
     $('#mBody').innerHTML = '<div class="card empty">Loading…</div>';
     const r = await api('/api/crm', { action: 'mail_spam_list' }); MF.rows = r.rows;
     const q = norm(MF.q).trim(), rows = r.rows.filter(m => !q || [m.from_email, m.from_name, m.subject].some(v => norm(v).includes(q)));
-    $('#mBody').innerHTML = `<p class="small muted">Spam and sales pitches from the last 120 days: marked by Outlook's spam filter, recognised by Claude, or marked by the team. They are kept out of Enquiries.${r.blocked.length ? ` · <a href="#" id="mBl">${r.blocked.length} blocked sender${r.blocked.length > 1 ? 's' : ''}</a>` : ''}</p>
+    $('#mBody').innerHTML = `<p class="small muted">Spam and sales pitches from the last 120 days: marked by Outlook's spam filter, recognised by Claude, or marked by the team. They are kept out of Enquiries. Earlier mails are checked again automatically, a batch after every mail check.${isAdmin() ? ' <button class="btn sm sec" id="mSw">🔍 Check earlier mails now</button>' : ''}${r.blocked.length ? ` · <a href="#" id="mBl">${r.blocked.length} blocked sender${r.blocked.length > 1 ? 's' : ''}</a>` : ''}</p>
       ${rows.length ? `<div class="tw flat"><table><colgroup><col style="width:110px"><col style="width:24%"><col><col style="width:150px"></colgroup><tr><th>Received</th><th>From</th><th>Subject</th><th></th></tr>
       ${rows.map(m => `<tr><td class="nowrap">${fdate(m.received_at)}</td><td>${esc(m.from_name || '')}<div class="small muted">${esc(m.from_email || '')}</div>${m.blocked ? `<span class="chip bad">blocked ${esc(m.blocked.startsWith('@') ? 'domain' : 'sender')}</span>` : ''}</td>
         <td><b>${esc(m.subject || '(no subject)')}</b><div class="small">${esc(m.summary || m.snippet || '').slice(0, 220)}</div><div class="small muted">${esc(m.category === 'marketing_or_spam' ? 'Claude: marketing / spam' : m.reason || 'spam')}</div></td>
@@ -1063,6 +1063,14 @@ async function viewMail() {
     $$('#mBody [data-ns]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Reading again…';
       try { const x = await api('/api/crm', { action: 'mail_spam', id: b.dataset.ns, spam: false }); toast(x.reread ? `Not spam — read again: ${(CAT_L[x.reread.category] || x.reread.category || x.reread.reason || '').toString()}` : 'Not spam — it will be read again on the next mail check', 6000); }
       catch (e) { toast(e.message, 6000); } drawSpam(); });
+    if ($('#mSw')) $('#mSw').onclick = async () => {
+      const bt = $('#mSw'); bt.disabled = true; let found = 0, checked = 0, closed = [];
+      try { for (let k = 0; k < 20; k++) { bt.textContent = `Checking… ${checked} mails, ${found} spam`; const x = await api('/api/crm', { action: 'mail_spam_sweep' });
+          if (!x.ok) { toast(x.error, 6000); break; } found += x.found; checked += x.checked; closed.push(...(x.closed || [])); if (!x.left || !x.checked) break; }
+        toast(`Checked ${checked} earlier mail${checked === 1 ? '' : 's'} — ${found} spam${closed.length ? ' · ' + closed.join(', ') : ''}`, 8000); }
+      catch (e) { toast(e.message, 6000); }
+      viewMail();
+    };
     if ($('#mBl')) $('#mBl').onclick = e => { e.preventDefault(); modal(`<h2>Blocked senders</h2><p class="small muted">Mail from these addresses / domains goes straight to Spam. Click “Not spam” on one of their mails to unblock.</p>
       <table><tr><th>Sender</th><th>Blocked by</th><th>When</th></tr>${r.blocked.map(x => `<tr><td>${esc(x.addr)}</td><td class="small">${esc(staffName(x.by_email) || x.by_email || '')}</td><td class="small nowrap">${fdt(x.at)}</td></tr>`).join('')}</table>
       <div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`); };
