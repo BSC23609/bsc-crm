@@ -127,6 +127,25 @@ function onGstin(k) {
   setHint(k, `<span class="ok-line">✓ Valid GSTIN · PAN ${g.slice(2, 12)} · ${esc(STATE_CODES[g.slice(0, 2)])}</span>`);
   const st = $('#f_' + (k === 'gstin' ? 'bill_state' : 'ship_state'));
   if (st && !st.value) st.value = STATE_CODES[g.slice(0, 2)];
+  gstFill(k, g);
+}
+// GST portal details -> fill the empty boxes (company, address, pincode, district, state)
+const gstDone = {}, gstMsg = {};
+async function gstFill(k, g) {
+  if (gstDone[k] === g) { if (gstMsg[k]) $('#h_' + k).innerHTML = gstMsg[k]; return; } gstDone[k] = g;
+  const pre = k === 'gstin' ? 'bill' : 'ship', hint = $('#h_' + k), base = hint ? hint.innerHTML : '';
+  if (hint) hint.innerHTML = base + ' <span style="color:var(--muted)">· ⏳ fetching company details…</span>';
+  let r; try { r = await api({ action: 'gst', gstin: g, t: T || undefined }); } catch (e) { if (hint) hint.innerHTML = base; return; }
+  if ($('#f_' + k).value !== g) return;
+  const x = r && r.gst;
+  if (!x) { if (hint) hint.innerHTML = base + (r && r.note ? ` <span style="color:var(--muted)">· ${esc(r.note)}</span>` : ''); return; }
+  const put = (name, v) => { const el = document.querySelector(`[name="${name}"]`); if (el && v && !el.value.trim()) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } };
+  const name = x.legal_name || x.trade_name;
+  if (k === 'gstin') { put('company', name); put('bank_name', name); } else put('ship_trade_name', x.trade_name || x.legal_name);
+  put(pre + '_address', x.address); put(pre + '_pincode', x.pincode); put(pre + '_district', x.district || x.city);
+  const stEl = $('#f_' + pre + '_state'), m = O.states.find(s => s.toLowerCase() === String(x.state || '').toLowerCase());
+  if (stEl && m && !stEl.value) stEl.value = m;
+  if (hint) hint.innerHTML = gstMsg[k] = base + `<br><span class="${/active/i.test(x.status || '') ? 'ok-line' : ''}" style="${/active/i.test(x.status || '') ? '' : 'color:var(--bad)'}">GST ${esc(x.status || '')}: <b>${esc(name || '')}</b></span> — details filled in below, please check them.`;
 }
 async function onPin(prefix) {
   const v = $('#f_' + prefix + '_pincode').value.trim();
