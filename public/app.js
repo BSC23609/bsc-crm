@@ -1458,8 +1458,9 @@ async function sapSoXlsx(q) {
   const MOUS = ['JSW H.R.COIL', 'OTHERS', 'RINL ROUNDS', 'RINL STRL', 'RINL TMT', 'SAIL H.R.PLATE', 'SAIL HR COIL', 'SAIL P.M.PLATE', 'SAIL STRUCTURAL', 'SAIL TMT', 'TATA', 'TENDER', 'TMT-EQR', 'NMDC'];
   const row = l => { const r = SAP_SO_DEFAULT.slice(), has = v => v !== '' && v != null, it = IT[l.item_code] || {};
     r[0] = l.item_code || ''; r[1] = l.description || ''; r[2] = l.ftext || ''; r[3] = QFORMS.includes(l.form) ? l.form : '';
-    const kg = /^kgs?$/i.test(l.uom || ''), k = kg ? 1000 : 1;   // SAP sells per MT: a Kg line goes in as tonnes at the per-MT rate
-    r[4] = has(l.qty) ? Math.round(num(qtyText(l.qty)) / k * 1000) / 1000 : null; r[5] = has(l.nos) ? num(l.nos) : 0; r[6] = has(l.rate) ? num(l.rate) * k : 0; r[10] = has(l.rate) ? Math.round(net(l) * k * 100) / 100 : null;
+    const kg = /^kgs?$/i.test(l.uom || ''), k = kg ? 1000 : 1;   // SAP sells per MT: a Kg line goes in as tonnes
+    r[4] = has(l.qty) ? Math.round(num(qtyText(l.qty)) / k * 1000) / 1000 : null; r[5] = has(l.nos) ? num(l.nos) : 0; // the quotation's Rate is the line amount itself, so SAP gets amount ÷ quantity as its per-MT price (SAP's line total = the quotation's amount)
+    { const qm = r[4] || 0, per = v => qm > 0 ? Math.round(v / qm * 100) / 100 : v; r[6] = has(l.rate) ? per(num(l.rate)) : 0; r[10] = has(l.rate) ? per(net(l)) : null; }
     r[9] = taxCode; put(r, 'WhsCode', '11');
     put(r, 'MOU', MOUS.includes(String(it.mou || '').trim()) ? String(it.mou).trim() : '');
     put(r, 'Item Grade', it.grade || ''); put(r, 'Thickness', n0(it.thick)); put(r, 'Width', n0(it.width));
