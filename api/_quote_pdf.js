@@ -43,7 +43,9 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
     if (hasFont) { doc.registerFont('R', fontR); doc.registerFont('B', fontB); } else { doc.registerFont('R', 'Helvetica'); doc.registerFont('B', 'Helvetica-Bold'); }
     const K = '#000000', G = '#444444';
     const F = 24, L = F, R = doc.page.width - F, T = F, B = doc.page.height - 30, W = R - L;   // the frame
-    const amt = n => (Number(n) || 0).toFixed(2), qty3 = n => (Number(n) || 0).toFixed(3);
+    // Indian grouping (1,89,00,000.00) without relying on the server's locale data
+    const indian = (n, d) => { const v = Number(n) || 0, [i, f] = Math.abs(v).toFixed(d).split('.'); const g = i.length > 3 ? i.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',') + ',' + i.slice(-3) : i; return (v < 0 ? '-' : '') + g + (f ? '.' + f : ''); };
+    const amt = n => indian(n, 2), qty3 = n => indian(n, 3);
     const dmyS = d => dmy(d).replace(/-/g, '/');
     const line = (x1, y1, x2, y2, w = 0.6) => doc.moveTo(x1, y1).lineTo(x2, y2).lineWidth(w).strokeColor(K).stroke();
     const txt = (t, x, y, o = {}) => doc.font(o.b ? 'B' : 'R').fontSize(o.s || 7.6).fillColor(o.c || K).text(String(t ?? ''), x, y, { width: o.w, align: o.a || 'left', lineGap: o.lg ?? 0.5, ...(o.h ? { height: o.h, ellipsis: true } : {}) });
@@ -129,7 +131,7 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
     });
     y += 2; line(L, y, R, y);
     txt('Total', xs[3] + 3, y + 4, { b: 1, s: 7.8, w: cols[3][1] - 6, a: 'center' });
-    txt(String(Number(q.total_qty) || ''), xs[4] + 3, y + 4, { b: 1, s: 7.8, w: cols[4][1] - 6, a: 'center' });
+    txt(Number(q.total_qty) ? qty3(q.total_qty) : '', xs[4] + 3, y + 4, { b: 1, s: 7.8, w: cols[4][1] - 6, a: 'center' });
     txt(amt(q.subtotal), xs[7] + 3, y + 4, { b: 1, s: 7.8, w: cols[7][1] - 6, a: 'right' });
     vlines(gridTop, y + 15); y += 15; line(L, y, R, y, 0.9);
 
@@ -138,7 +140,7 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
     const mid = xs[4], sumTop = y;
     const charges = Array.isArray(q.charges) && q.charges.length ? q.charges : (Number(q.freight) ? [{ label: `Transport charges${q.freight_note ? ' (' + q.freight_note + ')' : ''}`, amount: q.freight }] : []);
     let ry = y + 8;
-    for (const ch of charges) { txt(String(ch.label).toUpperCase() + (ch.basis === 'mt' && ch.rate ? ` @ ${Number(ch.rate).toLocaleString('en-IN')}/MT × ${Number(ch.qty || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 })}` : ''), mid + 6, ry, { s: 7.6, w: R - mid - 90 }); txt(amt(ch.amount), R - 90, ry, { s: 7.6, w: 84, a: 'right' }); ry += 13; }
+    for (const ch of charges) { txt(String(ch.label).toUpperCase() + (ch.basis === 'mt' && ch.rate ? ` @ ${amt(ch.rate)}/MT × ${qty3(ch.qty)}` : ''), mid + 6, ry, { s: 7.6, w: R - mid - 90 }); txt(amt(ch.amount), R - 90, ry, { s: 7.6, w: 84, a: 'right' }); ry += 13; }
     ry = Math.max(ry + 18, y + 70);
     const half = (Number(q.gst_pct) / 2).toFixed(2);
     const gst = q.gst_mode === 'inter' ? [[`IGST @ ${Number(q.gst_pct).toFixed(2)}%`, q.igst]] : [[`CGST @ ${half}%`, q.cgst], [`SGST @ ${half}%`, q.sgst]];
