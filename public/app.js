@@ -2327,6 +2327,20 @@ async function uploadFiles(kind, id, files, storage) {
   }
 }
 // Files box on a lead or an enquiry: files the team added, the lead's files and pictures the customer sent on WhatsApp
+// GST certificate details -> form boxes F = {company, gstin, address, city, state, pincode} (selectors). Empty boxes are filled;
+// boxes that already hold something different are listed with a link to replace them.
+function fillFromCert(c, F, out) {
+  const v = { company: c.legal_name || c.trade_name, gstin: c.gstin, address: c.address, city: c.city || c.district, state: c.state, pincode: c.pincode };
+  const filled = [], diff = [];
+  for (const [k, sel] of Object.entries(F)) { const el = $(sel); if (!el || !v[k]) continue;
+    if (!el.value.trim()) { el.value = v[k]; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); filled.push(k); }
+    else if (norm(el.value) !== norm(v[k])) diff.push(k); }
+  const L = { company: 'company', gstin: 'GSTIN', address: 'address', city: 'city', state: 'state', pincode: 'pincode' };
+  out.innerHTML = `<span class="chip ok">GST certificate</span> <b>${esc(v.company || '')}</b> · ${esc(c.gstin || '')}${c.gstin && !c.gstin_ok ? ' <span class="chip bad">GSTIN looks wrong</span>' : ''}${c.constitution ? ' · ' + esc(c.constitution) : ''}
+    <br>${filled.length ? `Filled: ${filled.map(k => L[k]).join(', ')}.` : 'Nothing empty to fill.'}${diff.length ? ` <a href="#" class="certuse">Replace ${diff.map(k => L[k]).join(', ')} with the certificate</a>` : ''} Save to keep it.`;
+  const use = out.querySelector('.certuse');
+  if (use) use.onclick = e => { e.preventDefault(); diff.forEach(k => { const el = $(F[k]); el.value = v[k]; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }); use.remove(); };
+}
 async function fileBox(kind, id, boxSel, inputSel) {
   const box = $(boxSel); if (!box) return;
   const d = await api('/api/crm', { action: kind + '_files', id });
@@ -2338,13 +2352,24 @@ async function fileBox(kind, id, boxSel, inputSel) {
       <div class="small" style="word-break:break-all"><a href="/api/files?id=${f.id}" target="_blank" rel="noopener">${esc(f.name)}</a></div>
       <div class="small muted">${f.kind === 'wa' ? '💬 sent on WhatsApp' : esc(f.by_name || f.uploaded_by || '')}${kind === 'enq' && f.kind === 'lead' ? ' · on the lead' : ''} · ${fdt(f.created_at)}${f.size ? ' · ' + size(f.size) : ''}
         ${f.uploaded_by === S.me.key || isAdmin() ? ` · <a href="#" data-fdel="${f.id}">delete</a>` : ''}</div>
-      ${canEdit() && /^(application\/pdf|image\/(jpeg|png|webp))$/.test(f.content_type || '') ? `<button type="button" class="btn sm sec" style="margin-top:4px" data-fq="${f.id}">📄 Make quotation</button>` : ''}</div>`).join('')}</div>`
+      ${canEdit() && /^(application\/pdf|image\/(jpeg|png|webp))$/.test(f.content_type || '') ? `<button type="button" class="btn sm sec" style="margin-top:4px" data-fq="${f.id}">📄 Make quotation</button> <button type="button" class="btn sm sec" style="margin-top:4px" data-fg="${f.id}" title="Read this GST registration certificate and fill the company name, GSTIN and address">🧾 Fill from GST certificate</button><div class="small" data-fgr="${f.id}"></div>` : ''}</div>`).join('')}</div>`
     : '<div class="small muted">No files yet.</div>')
     + (d.storage.ready ? '' : '<div class="small" style="color:var(--bad,#b42318);margin-top:4px">File storage is not connected in Vercel yet (Storage → Blob), so files cannot be added.</div>');
   box.querySelectorAll('[data-fq]').forEach(bt => bt.onclick = async () => {
     modal(`<h2>Reading the file…</h2><p class="muted">Claude is reading the items and matching them to the SAP item master. This can take up to a minute.</p><div class="empty">⏳</div>`);
     try { const r = await api('/api/crm', { action: 'quote_from_file', file_id: +bt.dataset.fq, ...(kind === 'enq' ? { enquiry_id: id } : { lead_id: id }) }); quoteEditor(r.draft); }
     catch (e) { modal(`<h2>Could not read the file</h2><p class="err">${esc(e.message)}</p><div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`); }
+  });
+  box.querySelectorAll('[data-fg]').forEach(bt => bt.onclick = async () => {
+    const out = box.querySelector(`[data-fgr="${bt.dataset.fg}"]`), F = kind === 'enq'
+      ? { company: '#eC', gstin: '#eG', address: '#eA', city: '#eCi', state: '#eSt', pincode: '#ePi' }
+      : { company: '#lc', gstin: '#lg', address: '#lad', city: '#lci', state: '#lstt', pincode: '#lpi' };
+    bt.disabled = true; out.innerHTML = '<span class="muted">⏳ Reading the certificate…</span>';
+    try {
+      const r = await api('/api/crm', { action: 'gst_cert_file', file_id: +bt.dataset.fg });
+      if (!r.ok) { out.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
+      fillFromCert(r.cert, F, out);
+    } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; } finally { bt.disabled = false; }
   });
   box.querySelectorAll('[data-fdel]').forEach(a => a.onclick = async e => { e.preventDefault(); if (!confirm('Delete this file?')) return;
     await api('/api/crm', { action: 'lead_file_delete', file_id: +a.dataset.fdel }); fileBox(kind, id, boxSel, inputSel); });
@@ -2422,7 +2447,7 @@ async function viewKyc(id) {
     <div class="card">${shareBox(origin() + '/kyc', 'Public ledger form link', kycText(origin() + '/kyc'))}</div>
     <div class="toolbar"><div class="seg">${[['open', 'To process'], ['invited', 'Links sent'], ['created', 'In SAP'], ['rejected', 'Rejected'], ['all', 'All']].map(([k, l]) => `<button data-k="${k}" class="${KF === k ? 'on' : ''}">${l} (${cnt(k)})</button>`).join('')}</div>
       <input type="search" id="kq" placeholder="Search company, GSTIN, ref"><span class="sp"></span>
-      ${canEdit() ? '<button class="btn" id="kInv">+ Send form to a customer</button><button class="btn sec" id="kImp">Import Google Form responses</button><button class="btn sec" id="kXl">SAP sheet (Excel)</button>' : ''}<button class="btn sec" id="kTest">🧪 Test &amp; log</button></div>
+      ${canEdit() ? '<button class="btn" id="kInv">+ Send form to a customer</button><button class="btn sec" id="kImp">Import Google Form responses</button><button class="btn sec" id="kXl">SAP sheet (Excel)</button><button class="btn sec" id="kCA" title="Read every uploaded GST certificate and list forms whose details differ">🧾 Check GST certificates</button>' : ''}<button class="btn sec" id="kTest">🧪 Test &amp; log</button></div>
     <div class="tw" id="ktab"></div>`;
   const draw = () => {
     const q = norm($('#kq').value);
@@ -2437,6 +2462,7 @@ async function viewKyc(id) {
   $$('.seg [data-k]').forEach(b => b.onclick = () => { KF = b.dataset.k; viewKyc(); });
   $('#kq').oninput = draw; draw();
   if ($('#kInv')) $('#kInv').onclick = () => inviteKyc({});
+  if ($('#kCA')) $('#kCA').onclick = checkAllCerts;
   $('#kTest').onclick = () => msgTestModal('kyc');
   if ($('#kImp')) $('#kImp').onclick = () => importModal('Import ledger form responses', 'In Google Forms open Responses → Link to Sheets (or the ⋮ menu → Download responses .csv). Upload that CSV or the Excel download of the sheet. Rows already imported are skipped; Drive links to the documents are kept.', async t => {
     const r = await api('/api/kyc', { action: 'import', headers: t.headers, rows: t.rows });
@@ -2475,7 +2501,7 @@ async function kycDetail(id) {
       <h2 style="margin-top:18px">Billing address</h2><dl class="kv">${F('Address', k.bill_address)}${F('District', k.bill_district)}${F('Pincode', k.bill_pincode)}${F('State', k.bill_state)}${F('GST Number', k.gstin)}${F('PAN', (k.gstin || '').slice(2, 12))}</dl>
       <h2 style="margin-top:18px">Bank details</h2><dl class="kv">${F('Bank Trade Name', k.bank_name)}${F('Account Number', k.bank_account)}${F('IFSC', k.ifsc)}</dl>
       <h2 style="margin-top:18px">Shipping address</h2><dl class="kv">${k.ship_same ? '<dt></dt><dd><span class="chip">Same as billing</span></dd>' : ''}${F('Trade Name', k.ship_trade_name)}${F('Address', k.ship_address)}${F('District', k.ship_district)}${F('Pincode', k.ship_pincode)}${F('State', k.ship_state)}${F('GST Number', k.ship_gstin)}</dl>
-      <h2 style="margin-top:18px">Documents</h2><div class="files">${files.length ? files.map(f => `<a href="/api/files?id=${f.id}" target="_blank" rel="noopener">📄 ${esc(docs[f.doc_type] || f.doc_type)}${f.external ? ' (Drive)' : ''}</a>`).join('') : '<span class="muted">No documents uploaded.</span>'}</div>
+      <h2 style="margin-top:18px">Documents ${ed && files.some(f => f.doc_type === 'gst_billing') ? '<button class="btn sm sec" id="kCert" style="margin-left:8px">🧾 Read GST certificate</button>' : ''}</h2><div id="kCertOut"></div><div class="files">${files.length ? files.map(f => `<a href="/api/files?id=${f.id}" target="_blank" rel="noopener">📄 ${esc(docs[f.doc_type] || f.doc_type)}${f.external ? ' (Drive)' : ''}</a>`).join('') : '<span class="muted">No documents uploaded.</span>'}</div>
     </div>
     <div class="card"><h2>Review</h2>
       ${sap ? `<div class="banner ok">Linked to SAP: <a href="#/c/${encodeURIComponent(sap.card_code)}"><b>${esc(sap.card_code)}</b> · ${esc(sap.name)}</a></div>` : ''}
@@ -2493,8 +2519,43 @@ async function kycDetail(id) {
     catch (e) { $('#kErr').textContent = e.message; }
   };
   if ($('#kEdit')) $('#kEdit').onclick = () => kycEditModal(r, () => kycDetail(id));
+  if ($('#kCert')) $('#kCert').onclick = async () => {
+    const out = $('#kCertOut'); $('#kCert').disabled = true; out.innerHTML = '<div class="small muted">⏳ Reading the GST certificate (up to a minute)…</div>';
+    try { const x = await api('/api/kyc', { action: 'gst_cert_read', id }); certCompare(x, r, out, () => kycDetail(id)); }
+    catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; } finally { if ($('#kCert')) $('#kCert').disabled = false; }
+  };
   if ($('#kRes')) $('#kRes').onclick = () => resendKyc(r, () => kycDetail(id));
   if ($('#kDel')) $('#kDel').onclick = async () => { if (confirm('Delete this ledger request and its documents?')) { await api('/api/kyc', { action: 'delete', id }); location.hash = '#/kyc'; } };
+}
+// certificate vs what the customer typed: tick the rows to take from the certificate, then apply
+function certCompare(x, r, out, done) {
+  if (!x.ok) { out.innerHTML = `<div class="banner warn">${esc(x.error)}</div>`; return; }
+  const c = x.cert;
+  const head = `<div class="banner ${x.diff.length ? 'warn' : 'ok'}" style="margin:8px 0"><b>GST certificate:</b> ${esc(c.legal_name || '')}${c.trade_name && c.trade_name !== c.legal_name ? ' (trade name ' + esc(c.trade_name) + ')' : ''} · ${esc(c.gstin || '')}${c.gstin && !c.gstin_ok ? ' <span class="chip bad">GSTIN looks wrong</span>' : ''}
+    <br><span class="small">${esc([c.address, c.district || c.city, c.state, c.pincode].filter(Boolean).join(', '))}${c.constitution ? ' · ' + esc(c.constitution) : ''}${c.liability_date ? ' · liable from ' + esc(c.liability_date) : ''}</span>
+    <br>${x.diff.length ? `<b>${x.diff.length} difference${x.diff.length > 1 ? 's' : ''}</b> with what the customer typed:` : '✅ Matches what the customer typed.'}</div>`;
+  out.innerHTML = head + (x.diff.length ? `<div class="tw"><table><tr><th></th><th>Field</th><th>Customer typed</th><th>GST certificate</th></tr>${x.diff.map((d, i) => `<tr><td><input type="checkbox" data-cd="${i}" checked></td>
+      <td>${esc(d.label)}</td><td>${esc(d.typed) || '<span class="muted">empty</span>'}</td><td><b>${esc(d.cert)}</b></td></tr>`).join('')}</table></div>
+    ${canEdit() ? '<button class="btn sm" id="kCertUse" style="margin-top:6px">Use certificate values for the ticked rows</button>' : ''}<div class="err" id="kCertErr"></div>` : '');
+  const use = out.querySelector('#kCertUse');
+  if (use) use.onclick = async () => {
+    const data = {}; out.querySelectorAll('[data-cd]').forEach(cb => { if (cb.checked) { const d = x.diff[+cb.dataset.cd]; data[d.field] = d.cert; } });
+    if (!Object.keys(data).length) return;
+    try { await api('/api/kyc', { action: 'update', id: r.id, data }); toast('Details corrected from the GST certificate'); done(); } catch (e) { out.querySelector('#kCertErr').textContent = e.message; }
+  };
+}
+async function checkAllCerts() {
+  modal(`<h2>Checking GST certificates…</h2><p class="muted" id="caMsg">Reading the certificates uploaded on ledger forms. A certificate is read only once.</p><div class="empty">⏳</div>`);
+  try {
+    let x, total = 0;
+    do { x = await api('/api/kyc', { action: 'gst_cert_all' }); total += x.read; if ($('#caMsg')) $('#caMsg').textContent = `Read ${total} certificate(s)… ${x.left} left.`; } while (x.left > 0 && x.read > 0 && $('#caMsg'));
+    const m = x.mismatches || [];
+    modal(`<h2>GST certificates checked</h2><p class="small muted">${x.checked} ledger form(s) with a certificate · ${m.filter(r => r.diff).length} with differences · ${m.filter(r => r.error).length} could not be read.</p>
+      ${m.length ? `<div class="tw" style="max-height:60vh;overflow:auto"><table><tr><th>Form</th><th>Differences</th></tr>${m.map(r => `<tr class="click" data-go="#/kyc/${r.id}"><td class="nowrap"><b>${esc(r.company || '')}</b><div class="small muted">${esc(r.ref || '#' + r.id)} · ${esc(KYC_L[r.status] || r.status)}</div></td>
+        <td class="small">${r.error ? `<span class="err">${esc(r.error)}</span>` : r.diff.map(d => `${esc(d.label)}: <span class="muted">${esc(d.typed) || 'empty'}</span> → <b>${esc(d.cert)}</b>`).join('<br>')}</td></tr>`).join('')}</table></div>` : '<div class="banner ok">✅ All certificates match what the customers typed.</div>'}
+      <div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`, 'wide');
+    $$('#modalRoot [data-go]').forEach(tr => tr.onclick = () => { closeModal(); location.hash = tr.dataset.go; });
+  } catch (e) { modal(`<h2>Could not check</h2><p class="err">${esc(e.message)}</p><div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`); }
 }
 function kycEditModal(r, done) {
   const k = r.data || {};

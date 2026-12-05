@@ -86,6 +86,9 @@
     },
     "api/feedback.js": {
       "maxDuration": 300
+    },
+    "api/kyc.js": {
+      "maxDuration": 120
     }
   }
 }

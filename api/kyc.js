@@ -8,6 +8,7 @@ import { del } from '@vercel/blob';
 import { sendKycEmail, sendKycWhatsApp, appUrl } from './_notify.js';
 import { blobReady, blobMode, blobAccess } from './_blob.js';
 import { gstLookup } from './_gst.js';
+import { readGstCert, certDiff } from './_gstcert.js';
 
 // SAP customer by code (a customer created in SAP reaches the CRM with the next 15-minute push).
 async function sapCustomer(sql, code) {
@@ -194,6 +195,22 @@ export default route(async (req, res) => {
       address: x.address, city: x.city, district: x.district, state: x.state, pincode: x.pincode } : null, note: x ? '' : (r.note ? 'Details could not be fetched — please type them.' : '') });
   }
 
+  // the customer uploaded their GST certificate: read it and hand back the details to fill the form
+  if (b.action === 'gst_cert') {
+    const [k] = await sql`SELECT id FROM crm_kyc WHERE id = ${Number(b.id)} AND draft_key = ${String(b.key || '')} AND status IN ('draft', 'invited')`;
+    if (!k) throw fail(404, 'This form is not open any more.');
+    const [f] = await sql`SELECT * FROM crm_files WHERE id = ${Number(b.file_id)} AND kind = 'kyc' AND ref = ${String(k.id)}`;
+    if (!f) throw fail(404, 'File not found');
+    const ip = clientIp(req) || '-', now = Date.now(), hits = (GST_HITS.get(ip) || []).filter(x => now - x < 3600e3);
+    if (hits.length >= 20) throw fail(429, 'Too many look-ups. Please fill the details by hand.');
+    hits.push(now); GST_HITS.set(ip, hits);
+    const r = await readGstCert(sql, f);
+    if (!r.ok) return send(res, 200, { ok: false, error: r.error });
+    const c = r.cert;
+    return send(res, 200, { ok: true, cert: { gstin: c.gstin, gstin_ok: c.gstin_ok, legal_name: c.legal_name, trade_name: c.trade_name, constitution: c.constitution,
+      address: c.address, city: c.city, district: c.district, state: c.state, pincode: c.pincode } });
+  }
+
   if (b.action === 'draft') {
     // A row to attach uploaded files to before the form is submitted. Invite links reuse their own row.
     const cfg = await loadConfig();
@@ -279,6 +296,32 @@ export default route(async (req, res) => {
   }
 
   if (!canEdit(me)) throw fail(403, 'You have view-only access');
+
+  // staff: read the GST certificate of a submitted form and compare it with what the customer typed
+  if (b.action === 'gst_cert_read') {
+    const [k] = await sql`SELECT id, data FROM crm_kyc WHERE id = ${Number(b.id)}`;
+    if (!k) return send(res, 404, { error: 'Not found' });
+    const [f] = await sql`SELECT * FROM crm_files WHERE kind = 'kyc' AND ref = ${String(k.id)} AND doc_type = 'gst_billing' ORDER BY id DESC LIMIT 1`;
+    if (!f) return send(res, 200, { ok: false, error: 'No GST certificate uploaded on this form' });
+    const r = await readGstCert(sql, f, { force: !!b.force });
+    if (!r.ok) return send(res, 200, r);
+    return send(res, 200, { ok: true, cert: r.cert, diff: certDiff(k.data || {}, r.cert) });
+  }
+  // staff: read every not-yet-read certificate, a few per call (the screen calls again until done)
+  if (b.action === 'gst_cert_all') {
+    const todo = await sql`SELECT f.*, k.data AS kdata, k.ref AS kref, k.company AS kcompany, k.id AS kid FROM crm_files f JOIN crm_kyc k ON f.ref = k.id::text
+      WHERE f.kind = 'kyc' AND f.doc_type = 'gst_billing' AND k.status <> 'draft' AND f.ocr IS NULL ORDER BY f.id DESC LIMIT 4`;
+    const done = [];
+    for (const f of todo) { const r = await readGstCert(sql, f); if (!r.ok) await sql`UPDATE crm_files SET ocr = ${JSON.stringify({ kind: 'error', error: r.error })}::jsonb WHERE id = ${f.id}`; done.push(f.id); }
+    const [{ left }] = await sql`SELECT COUNT(*)::int AS left FROM crm_files f JOIN crm_kyc k ON f.ref = k.id::text WHERE f.kind = 'kyc' AND f.doc_type = 'gst_billing' AND k.status <> 'draft' AND f.ocr IS NULL`;
+    const all = await sql`SELECT f.ocr, k.data, k.id, k.ref, k.company, k.status FROM crm_files f JOIN crm_kyc k ON f.ref = k.id::text
+      WHERE f.kind = 'kyc' AND f.doc_type = 'gst_billing' AND k.status <> 'draft' AND f.ocr IS NOT NULL ORDER BY k.id DESC`;
+    const seen = new Set(), report = [];
+    for (const x of all) { if (seen.has(x.id)) continue; seen.add(x.id);
+      if (x.ocr.kind !== 'gst') { report.push({ id: x.id, ref: x.ref, company: x.company, status: x.status, error: x.ocr.error }); continue; }
+      const diff = certDiff(x.data || {}, x.ocr); if (diff.length) report.push({ id: x.id, ref: x.ref, company: x.company, status: x.status, diff }); }
+    return send(res, 200, { ok: true, read: done.length, left, checked: seen.size, mismatches: report });
+  }
 
   if (b.action === 'update') {
     const id = Number(b.id);

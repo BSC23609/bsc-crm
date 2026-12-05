@@ -5,6 +5,7 @@ import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
 import { gstLookup } from './_gst.js';
+import { readGstCert } from './_gstcert.js';
 import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail, freshGraphId } from './_mail.js';
 import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
@@ -755,6 +756,12 @@ export default route(async (req, res) => {
       owner_email: me.email, source_doc: { name: clean(f.name, 120), type: f.type, doc_type: x.doc_type, doc_ref: x.doc_ref } };
     return send(res, 200, { draft: { ...d, ...computeQuote(cfg, d), lines: x.lines.map(l => ({ ...l, ...computeQuote(cfg, { lines: [l] }).lines[0], matches: l.matches })) },
       sap: { status: chk.status, code: chk.code || chk.suggest || null, name: chk.name || null } });
+  }
+  if (b.action === 'gst_cert_file') {   // a GST certificate attached to a lead / enquiry -> company, GSTIN and address for that form
+    const [f] = await sql`SELECT * FROM crm_files WHERE id = ${Number(b.file_id)} AND kind IN ('lead', 'wa', 'enq', 'kyc')`;
+    if (!f) return send(res, 404, { error: 'File not found' });
+    const r = await readGstCert(sql, f, { force: !!b.force });
+    return send(res, 200, r);
   }
   if (b.action === 'quote_from_file') {   // a file on a lead (customer's WhatsApp photo / PDF, or one the team attached) read into a quotation for that lead
     const [f] = await sql`SELECT * FROM crm_files WHERE id = ${Number(b.file_id)} AND kind IN ('lead', 'wa', 'enq')`;
