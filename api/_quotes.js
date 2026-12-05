@@ -67,6 +67,16 @@ async function nextRef(sql) {
 }
 
 // A new quote pre-filled from an enquiry: customer details, and each requirement line matched to a SAP item with its price
+// The customer's unit decides the rate: Kg asked → quantity stays in Kg and the SAP per-MT price becomes per Kg (₹58,000/MT → ₹58/Kg).
+// A "tonnes" quantity no single order line ever has (more than KG_IF_OVER MT) was really written in Kg.
+export const KG_IF_OVER = 300;
+export function fitUnit(qty, unit, best, cfg) {
+  const u = String(unit || '').trim(), q = Number(qty) || 0;
+  const kg = /^kgs?$/i.test(u) || ((MT_UNIT.test(u) || !u) && q > KG_IF_OVER);
+  const p = best ? priceOf(best) || 0 : 0;
+  if (kg) return { qty: q, uom: 'Kg', rate: Math.round(p / 1000 * 100) / 100 };
+  return { qty: q, uom: best?.uom || (MT_UNIT.test(u) || !u ? 'MT' : u) || cfg?.quote?.rateUnit || 'MT', rate: p };
+}
 export async function draftFromEnquiry(sql, cfg, enquiryId) {
   const [e] = await sql`SELECT * FROM crm_enquiries WHERE id = ${enquiryId}`;
   if (!e) return null;
@@ -80,11 +90,9 @@ export async function draftFromEnquiry(sql, cfg, enquiryId) {
     const text = [it.product, it.grade, it.size].filter(Boolean).join(' ');
     const m = text ? await matchItems(text, 3) : [];
     const best = m[0] && m[0].score >= SURE ? m[0] : null;
-    // enquiry in Kg but the SAP item is sold per tonne: convert, so 1700 Kg becomes 1.700 MT (not 1700 MT)
-    const uom = best?.uom || it.unit || cfg.quote.rateUnit;
-    const kgToMt = /^kgs?$/i.test(String(it.unit || '').trim()) && MT_UNIT.test(String(uom || '').trim());
-    lines.push({ item_code: best?.item_code || null, description: best ? best.name : text, hsn: best?.hsn || null, uom,
-      qty: kgToMt ? Math.round((Number(it.qty) || 0)) / 1000 : Number(it.qty) || 0, rate: best ? priceOf(best) || 0 : 0, disc: 0, src: text, matches: m, note: it.notes || null });
+    const fu = fitUnit(it.qty, it.unit, best, cfg);   // Kg stays Kg with a per-Kg rate
+    lines.push({ item_code: best?.item_code || null, description: best ? best.name : text, hsn: best?.hsn || null, uom: fu.uom,
+      qty: fu.qty, rate: fu.rate, disc: 0, src: text, matches: m, note: it.notes || null });
   }
   const today = istToday();
   return { enquiry_id: e.id, enquiry_ref: e.ref, lead_id: e.lead_id, card_code: e.card_code, company: e.company, contact: e.contact, phone: e.phone, email: e.email,
@@ -310,10 +318,10 @@ export async function ocrDocument({ data, type, name }) {
     const text = [l.product, l.section_size, dims, l.grade].filter(Boolean).join(' ') || l.description;
     const m = await matchItems(`${text} ${l.description}`, 3);
     const best = m[0] && m[0].score >= SURE ? m[0] : null;
-    const isWeight = /^(mt|ton|tons|tonne|tonnes)$/i.test(l.uom || '');
-    const qty = l.weight_mt || (isWeight ? l.qty : /^kgs?$/i.test(l.uom || '') ? (l.qty || 0) / 1000 : l.qty) || 0;
+    const isWeight = /^(mt|ton|tons|tonne|tonnes)$/i.test(l.uom || ''), isKg = /^kgs?$/i.test(l.uom || '');
+    const fu = l.weight_mt && !isKg ? fitUnit(l.weight_mt, 'MT', best, null) : isWeight || isKg ? fitUnit(l.qty, l.uom, best, null) : { qty: l.qty || 0, uom: best?.uom || l.uom || 'MT', rate: best ? priceOf(best) || 0 : 0 };
     lines.push({ item_code: best?.item_code || null, description: best ? best.name : clean(l.description, 300), hsn: best?.hsn || null,
-      uom: best?.uom || ((l.weight_mt || isWeight || /^kgs?$/i.test(l.uom || '')) ? 'MT' : (l.uom || 'MT')), qty, rate: best ? priceOf(best) || 0 : 0, disc: 0,
+      uom: fu.uom, qty: fu.qty, rate: fu.rate, disc: 0,
       src: clean(l.description, 300), matches: m,
       note: [l.weight_mt || isWeight ? '' : (l.qty ? `${l.qty} ${l.uom || ''} — enter weight in MT` : ''), l.notes].filter(Boolean).join('; ') || null });
   }

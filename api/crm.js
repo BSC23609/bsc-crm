@@ -13,7 +13,7 @@ import { autoEnquiry, toItems, enqSource, mailSource, ensureLead } from './_auto
 import { searchItems, matchItems, itemByCode, itemsByCode, priceOf, sapWeight, SURE } from './_items.js';
 import { del as blobDel } from '@vercel/blob';
 import { blobReady, blobMode, blobAccess } from './_blob.js';
-import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote } from './_quotes.js';
+import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote, fitUnit } from './_quotes.js';
 
 const TYPES = ['call', 'visit', 'whatsapp', 'email', 'meeting', 'complaint', 'note'];
 const STAGES = ['new', 'contacted', 'quoted', 'negotiation', 'won', 'lost'];
@@ -639,12 +639,12 @@ export default route(async (req, res) => {
         const m = await matchItems(text, 3);
         const best = m[0] && m[0].score >= SURE ? m[0] : null;
         let qty = Number(String(it.qty ?? '').replace(/[^\d.]/g, '')) || 0, unit = String(it.unit || '');
-        if (/^kgs?$/i.test(unit)) { qty = Math.round(qty) / 1000; unit = 'MT'; }
-        else if (/^(mt|ton|tons|tonne|tonnes|t)$/i.test(unit)) unit = 'MT';
+        if (/^(mt|ton|tons|tonne|tonnes|t)$/i.test(unit)) unit = 'MT';
         // pieces asked for: keep the count in Nos and leave the weight (MT) for sales to fill
         const pcs = /^(nos?|pcs?|pieces?|sheets?|plates?|numbers?)$/i.test(unit) ? qty : null;
-        lines.push({ item_code: best?.item_code || null, description: best ? best.name : text, hsn: best?.hsn || null, uom: pcs != null ? (best?.uom || 'MT') : (best?.uom || unit || cfg.quote.rateUnit),
-          nos: pcs, qty: pcs != null ? 0 : qty, rate: best ? priceOf(best) || 0 : 0, disc: 0, src: [text, it.qty && `${it.qty} ${it.unit || ''}`].filter(Boolean).join(' · '), matches: m });
+        const fu = pcs != null ? { qty: 0, uom: best?.uom || 'MT', rate: best ? priceOf(best) || 0 : 0 } : fitUnit(qty, unit, best, cfg);   // Kg (or an impossible tonnage) → Kg at a per-Kg rate
+        lines.push({ item_code: best?.item_code || null, description: best ? best.name : text, hsn: best?.hsn || null, uom: fu.uom,
+          nos: pcs, qty: fu.qty, rate: fu.rate, disc: 0, src: [text, it.qty && `${it.qty} ${it.unit || ''}`].filter(Boolean).join(' · '), matches: m });
       }
       const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
       if (d) d.lines = lines.length ? lines : [{ uom: 'MT', qty: 0, rate: 0 }];

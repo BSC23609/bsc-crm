@@ -1379,7 +1379,8 @@ async function sapSoXlsx(q) {
   const MOUS = ['JSW H.R.COIL', 'OTHERS', 'RINL ROUNDS', 'RINL STRL', 'RINL TMT', 'SAIL H.R.PLATE', 'SAIL HR COIL', 'SAIL P.M.PLATE', 'SAIL STRUCTURAL', 'SAIL TMT', 'TATA', 'TENDER', 'TMT-EQR', 'NMDC'];
   const row = l => { const r = SAP_SO_DEFAULT.slice(), has = v => v !== '' && v != null, it = IT[l.item_code] || {};
     r[0] = l.item_code || ''; r[1] = l.description || ''; r[2] = l.ftext || ''; r[3] = QFORMS.includes(l.form) ? l.form : '';
-    r[4] = has(l.qty) ? num(l.qty) : null; r[5] = has(l.nos) ? num(l.nos) : 0; r[6] = has(l.rate) ? num(l.rate) : 0; r[10] = has(l.rate) ? net(l) : null;
+    const kg = /^kgs?$/i.test(l.uom || ''), k = kg ? 1000 : 1;   // SAP sells per MT: a Kg line goes in as tonnes at the per-MT rate
+    r[4] = has(l.qty) ? Math.round(num(qtyText(l.qty)) / k * 1000) / 1000 : null; r[5] = has(l.nos) ? num(l.nos) : 0; r[6] = has(l.rate) ? num(l.rate) * k : 0; r[10] = has(l.rate) ? Math.round(net(l) * k * 100) / 100 : null;
     r[9] = taxCode; put(r, 'WhsCode', '11');
     put(r, 'MOU', MOUS.includes(String(it.mou || '').trim()) ? String(it.mou).trim() : '');
     put(r, 'Item Grade', it.grade || ''); put(r, 'Thickness', n0(it.thick)); put(r, 'Width', n0(it.width));
@@ -1715,6 +1716,13 @@ function quoteEditor(q0) {
   q.extra = q.extra || {}; q.extra.ship = q.extra.ship || { same: true };
   const ed = canEdit() && (!q.id || ['draft', 'sent'].includes(q.status));
   const M = S.meta;
+  // Kg check (Dec 2026): no order line is thousands of tonnes, so such a quantity was written in Kg; a Kg line must carry a per-Kg rate
+  const kgFix = [];
+  if (ed) q.lines.forEach((l, i) => {
+    const qn = num(qtyText(l.qty)), r = num(l.rate);
+    if (isMtUnit(l.uom || 'MT') && qn > 300) { l.uom = 'Kg'; kgFix.push(`line ${i + 1}: ${qn.toLocaleString('en-IN')} is Kg, not MT`); }
+    if (/^kgs?$/i.test(l.uom || '') && r >= 1000) { l.rate = Math.round(r / 1000 * 100) / 100; kgFix.push(`line ${i + 1}: rate ₹${r.toLocaleString('en-IN')}/MT → ₹${l.rate}/Kg`); }
+  });
   const hint = l => { const m = l._hint || (l.matches || []).find(x => x.item_code === l.item_code); if (!m) return '';
     return [m.last_price && `last ${inr2(m.last_price)}${m.last_sale ? ' (' + fdate(m.last_sale) + ')' : ''}`, m.avg_price90 && `90-day avg ${inr2(m.avg_price90)}`, m.list_price && `list ${inr2(m.list_price)}`].filter(Boolean).join(' · '); };
   // SAP stock of the selected item: free = in stock − committed to other orders; red when less than the quantity quoted
@@ -1744,6 +1752,7 @@ function quoteEditor(q0) {
       <td>${ed ? `<button class="btn sm sec" data-del="${i}" title="Remove line">✕</button>` : ''}</td></tr>`;
   const st = q.status || 'draft';
   modal(`<h2>${q.id ? esc(q.ref) : 'New quotation'} <span class="chip ${QT_C[st]}">${QT_L[st]}</span>${q.enquiry_ref ? ` <span class="small muted">for ${esc(q.enquiry_ref)}</span>` : ''}</h2>
+    ${kgFix.length ? `<div class="banner warn small" style="margin-bottom:8px"><b>Quantities read as Kg</b> — ${esc(kgFix.slice(0, 6).join(' · '))}${kgFix.length > 6 ? ` · +${kgFix.length - 6} more` : ''}. Check and <b>Save</b>. (Change a line's unit back to MT and its rate converts again.)</div>` : ''}
     ${q._sap ? `<div class="banner ${q._sap.status === 'existing' ? 'ok' : 'info'} small" style="margin-bottom:8px">Read from <b>${esc(q.source_doc?.name || 'the document')}</b>${q.source_doc?.doc_ref ? ` (their ref ${esc(q.source_doc.doc_ref)})` : ''}. ${q._sap.status === 'existing' ? `Customer found in SAP: <b>${esc(q._sap.code)}</b>.` : q._sap.status === 'possible' ? `Possibly SAP customer <b>${esc(q._sap.code)}</b> — check.` : 'New customer (not in SAP).'} Check every line before saving — an enquiry is opened for it when you save.</div>` : ''}
     <div class="fg">
       <div class="f" style="grid-column:span 2"><label>Customer / company *</label><input id="qC" value="${esc(q.company || '')}"></div>
@@ -1862,6 +1871,12 @@ function quoteEditor(q0) {
   function bindLines() {
     $$('#qL tr').forEach(tr => {
       const i = +tr.dataset.li, inp = tr.querySelector('[data-f="description"]'), dd = tr.querySelector('.qdd');
+      const us = tr.querySelector('[data-f="uom"]');
+      if (us) { let prev = us.value; us.addEventListener('change', () => {   // MT ⇄ Kg: the quantity stays as typed, the rate follows the unit (₹58,000/MT = ₹58/Kg)
+        const r = tr.querySelector('[data-f="rate"]'), v = num(r.value), now = us.value;
+        if (v > 0 && /^kgs?$/i.test(now) && isMtUnit(prev) && v >= 1000) r.value = String(Math.round(v / 1000 * 100) / 100);
+        else if (v > 0 && isMtUnit(now) && /^kgs?$/i.test(prev) && v < 1000) r.value = String(Math.round(v * 1000));
+        prev = now; recalc(); }); }
       tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) {
         if (x.dataset.f === 'tpc') q.lines[i].tpc_manual = !!x.value.trim();   // typed by hand → keep it; cleared → back to the SAP-style figure
         if (x.dataset.f === 'ftext' || (x.dataset.f === 'tpc' && !x.value.trim())) autoTpc(tr);
