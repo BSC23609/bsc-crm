@@ -107,6 +107,9 @@ function prefilter(m) {
   const h = Object.fromEntries((m.internetMessageHeaders || []).map(x => [String(x.name).toLowerCase(), String(x.value)]));
   if (h['list-unsubscribe'] || /bulk|list|junk/i.test(h.precedence || '')) return 'newsletter / bulk mail';
   if (/^auto-(generated|replied)/i.test(h['auto-submitted'] || '')) return 'auto-generated';
+  // Microsoft's own spam verdict on the mail (spam confidence level 5+ / filtered as spam or phishing)
+  const scl = Number(h['x-ms-exchange-organization-scl']);
+  if ((scl >= 5 && scl <= 9) || /SFV:(SPM|SKS)|CAT:(SPM|HSPM|PHSH|HPHSH|MALW)/i.test(h['x-forefront-antispam-report'] || '') || /^yes/i.test(h['x-spam-flag'] || '')) return 'spam (Outlook spam filter)';
   return null;
 }
 const htmlToText = h => String(h || '').replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d)>/gi, '\n').replace(/<[^>]+>/g, ' ')
@@ -153,6 +156,7 @@ Rules:
 - Take details from the sender's own latest message and email signature first; earlier quoted messages may help, but never extract OUR details: domains bharatsteels.in, metfraa.com, crayonroofings.com; phones 044 6791 7800, 94440 85016, 95006 80093; our Ponneri / Thirunilai / Coimbatore addresses; our GSTIN.
 - Use only what is written. Leave a field empty rather than guess. Copy GSTIN, PAN, phone numbers and emails exactly.
 - products: each item they ask about or order, with grade, size/thickness and quantity as written (e.g. item "HR Plate", grade "E250", size "10mm x 2500 x 6300", qty "15", unit "MT").
+- marketing_or_spam: unsolicited sales pitches TO us (SEO / website / app / software / digital marketing services, loans, business data lists, event or award invitations, "we are manufacturers / suppliers of …" offering their products), scams, phishing ("verify your account", fake invoices or payment links, prize or lottery), and mass mailers. These are never a customer_enquiry, even when they mention steel or ask for a reply; set is_customer false.
 - summary: one short line, e.g. "Enquiry for 20 MT E350 plates 12mm for a PEB project, Hosur".`;
 
 async function claude(content) {
@@ -298,7 +302,11 @@ async function handle(sql, M, m, stats, opt = {}) {
       party_id = EXCLUDED.party_id, card_code = EXCLUDED.card_code, tokens = crm_mail.tokens + EXCLUDED.tokens, attachments = EXCLUDED.attachments, snippet = EXCLUDED.snippet
     WHERE crm_mail.status = 'error'`;
   const skip = opt.force ? null : prefilter(m);   // a mail an admin asked to read again is never filtered out
-  if (skip) { stats.skipped++; return save('skipped', skip); }
+  if (skip) { stats.skipped++; return save('skipped', skip, /^spam/.test(skip) ? { category: 'spam' } : {}); }
+  if (!opt.force) {   // a sender the team marked as spam (the address, or the whole domain)
+    const [blk] = await sql`SELECT addr FROM crm_mail_spam WHERE addr = ${from} OR addr = ${'@' + from.split('@')[1]} LIMIT 1`;
+    if (blk) { stats.skipped++; return save('skipped', 'spam: sender marked as spam', { category: 'spam' }); }
+  }
 
   // attachment names first (cheap) so Claude knows what is attached
   let atts = [];

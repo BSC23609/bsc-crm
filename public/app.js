@@ -860,7 +860,7 @@ async function viewAR() {
 /* ================================================================= MAIL (info@bharatsteels.in read by Claude) */
 const CAT_L = { customer_enquiry: 'Enquiry', customer_order: 'Order / PO', customer_payment_or_accounts: 'Payment / accounts', customer_complaint_or_quality: 'Complaint / quality',
   customer_documents_or_kyc: 'Documents / KYC', customer_other: 'Customer – other', vendor_or_supplier: 'Vendor / supplier', transporter_or_logistics: 'Transporter', bank_or_finance: 'Bank / finance',
-  government_or_tax: 'Government / tax', job_application: 'Job application', marketing_or_spam: 'Marketing / spam', other: 'Other' };
+  government_or_tax: 'Government / tax', job_application: 'Job application', marketing_or_spam: 'Marketing / spam', spam: 'Spam', other: 'Other' };
 const catChip = c => `<span class="chip ${/complaint/.test(c || '') ? 'bad' : /order/.test(c || '') ? 'ok' : /enquiry/.test(c || '') ? 'info' : ''}">${esc(CAT_L[c] || c || '—')}</span>`;
 const sapChip = p => p.sap_status === 'existing' ? `<span class="chip ok">In SAP</span>` : p.sap_status === 'possible' ? '<span class="chip warn">Check match</span>'
   : p.sap_status === 'ignored' ? '<span class="chip">Not a customer</span>' : '<span class="chip info">New customer</span>';
@@ -890,6 +890,22 @@ async function quoteFromMail(id, again) {
 const REGRET_WHY = { 'MOQ not met': 'the quantity is below our minimum order quantity', 'Product not available': 'this material is currently not available with us',
   'Grade / size not available': 'the required grade / size is currently not available with us', 'Price not matching': 'we are unable to match the expected price',
   'Delivery timeline not possible': 'we will not be able to meet the required delivery schedule', 'Credit / payment terms': 'we are unable to accept the requested credit / payment terms' };
+// mark a mail as spam: optionally block the sender (address or, for a company domain, the whole domain)
+function spamModal(id, m = {}, done) {
+  const em = String(m.from_email || ''), dom = em.split('@')[1] || '', pub = /^(gmail|googlemail|yahoo|ymail|rediffmail|hotmail|outlook|live|msn|icloud|aol|zoho|proton(mail)?|gmx|mail)\./i.test(dom);
+  modal(`<h2>Mark as spam</h2><p><b>${esc(m.subject || '(no subject)')}</b><br><span class="small muted">${esc(m.from_name || '')} &lt;${esc(em)}&gt;</span></p>
+    <div class="f"><label>Future mails</label>
+      <label style="display:block;font-weight:500;margin:4px 0"><input type="radio" name="spb" value="email" checked> Block this sender (${esc(em)})</label>
+      ${dom && !pub ? `<label style="display:block;font-weight:500;margin:4px 0"><input type="radio" name="spb" value="domain"> Block the whole domain (@${esc(dom)})</label>` : ''}
+      <label style="display:block;font-weight:500;margin:4px 0"><input type="radio" name="spb" value=""> Only this mail</label></div>
+    <p class="small muted">An enquiry or lead the CRM created by itself from this mail, that nobody has worked on yet, is closed as “Spam”.</p>
+    <div class="err" id="spErr"></div><div class="acts"><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn danger" id="spGo">🚫 Mark as spam</button></div>`);
+  $('#spGo').onclick = async () => {
+    try { const r = await api('/api/crm', { action: 'mail_spam', id, spam: true, block: (document.querySelector('[name="spb"]:checked') || {}).value || '' });
+      closeModal(); toast(`Moved to Spam${r.blocked ? ' · ' + r.blocked + ' blocked' : ''}${r.undone && r.undone.length ? ' · ' + r.undone.join(', ') : ''}`, 5000); done && done(); }
+    catch (e) { $('#spErr').textContent = e.message; }
+  };
+}
 async function regretModal(id, done) {
   const { party: p, mails } = await api('/api/crm', { action: 'mail_party', id });
   const rs = S.meta.rejectReasons || ['Product not available', 'Grade / size not available', 'Other'];
@@ -960,7 +976,7 @@ async function viewMail() {
       <a class="kpi" href="#/mail" data-mt="po"><div class="l">PO received</div><div class="v">${d.enq.po30}</div><div class="s">in the last 30 days</div></a>
       <div class="kpi ${k.errors ? 'alert' : ''}"><div class="l">Mails checked</div><div class="v">${k.mails.toLocaleString('en-IN')}</div><div class="s">${k.errors ? `<span style="color:var(--bad)">${k.errors} errors</span>` : 'no errors'}</div></div>
     </div>
-    <div class="toolbar"><div class="seg">${[['enq', `Enquiries (${d.enq.n})`], ['po', `PO Received (${d.po || 0})`]].map(([t, l]) => `<button data-mt="${t}" class="${MF.tab === t ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="toolbar"><div class="seg">${[['enq', `Enquiries (${d.enq.n})`], ['po', `PO Received (${d.po || 0})`], ['spam', `🚫 Spam (${d.spam || 0})`]].map(([t, l]) => `<button data-mt="${t}" class="${MF.tab === t ? 'on' : ''}">${l}</button>`).join('')}</div>
       <input type="search" id="mq" placeholder="Search company, person, email, subject" value="${esc(MF.q)}"><span class="sp"></span>
       ${isAdmin() ? `<a href="#" class="small" id="mLog" style="margin-right:8px">${MF.tab === 'log' ? '← Back' : 'Mail log'}</a>` : ''}
       ${isAdmin() && st.graph && st.ai ? `<button class="btn sm sec" id="mSync" ${st.running ? 'disabled' : ''}>${st.running ? 'Checking mail…' : 'Check mail now'}</button>` : ''}<button class="btn sm sec" id="mX">Export Excel</button></div>
@@ -992,6 +1008,7 @@ async function viewMail() {
   const draw = async () => {
     if (MF.tab === 'log') return drawLog();
     if (MF.tab === 'po') return drawPo();
+    if (MF.tab === 'spam') return drawSpam();
     if (MF.tab === 'enq') return drawEnq();
     const rows = rowsNow();
     $('#mBody').innerHTML = rows.length ? `<div class="tw flat"><table><colgroup><col style="width:16%"><col style="width:19%"><col style="width:9%"><col><col style="width:9%"><col style="width:11%"><col style="width:140px"></colgroup>
@@ -1026,12 +1043,29 @@ async function viewMail() {
           ${att(m).length ? `<div class="muted">${att(m).map(n => `📎 ${esc(n)}`).join(' ')}</div>` : ''}</td>
         <td>${sapOf(m)}</td>
         <td class="small">${m.enquiry_ref ? `<div>📋 ${esc(m.enquiry_ref)} · ${esc(ENQ_L[m.enquiry_status] || m.enquiry_status || '')}</div>` : ''}${m.lead_id ? `<div><a href="#/leads?id=${m.lead_id}">Lead</a></div>` : ''}</td>
-        <td class="acts-col">${m.party_id ? mailActs({ ...m, id: m.party_id }) : ''}</td></tr>`).join('')}</table></div>`
+        <td class="acts-col">${m.party_id ? mailActs({ ...m, id: m.party_id }) : ''}${canEdit() ? `<div style="margin-top:4px"><button class="btn sm sec" data-ms="${esc(m.id)}" title="Not a real enquiry: move it to Spam (and stop mails from this sender)">🚫 Spam</button></div>` : ''}</td></tr>`).join('')}</table></div>`
       : `<div class="card empty">${MF.q ? 'No enquiry mail matches your search.' : 'No enquiry mails yet.'}</div>`;
     $$('#mBody [data-party]').forEach(t => t.onclick = e => { if (!e.target.closest('a,button')) partyModal(+t.dataset.party, viewMail); });
     $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq));
     $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail));
+    $$('#mBody [data-ms]').forEach(b => b.onclick = e => { e.stopPropagation(); spamModal(b.dataset.ms, r.rows.find(x => String(x.id) === b.dataset.ms), viewMail); });
     $$('#mBody [data-oq]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.oq); });
+  };
+  const drawSpam = async () => {
+    $('#mBody').innerHTML = '<div class="card empty">Loading…</div>';
+    const r = await api('/api/crm', { action: 'mail_spam_list' }); MF.rows = r.rows;
+    const q = norm(MF.q).trim(), rows = r.rows.filter(m => !q || [m.from_email, m.from_name, m.subject].some(v => norm(v).includes(q)));
+    $('#mBody').innerHTML = `<p class="small muted">Spam and sales pitches from the last 120 days: marked by Outlook's spam filter, recognised by Claude, or marked by the team. They are kept out of Enquiries.${r.blocked.length ? ` · <a href="#" id="mBl">${r.blocked.length} blocked sender${r.blocked.length > 1 ? 's' : ''}</a>` : ''}</p>
+      ${rows.length ? `<div class="tw flat"><table><colgroup><col style="width:110px"><col style="width:24%"><col><col style="width:150px"></colgroup><tr><th>Received</th><th>From</th><th>Subject</th><th></th></tr>
+      ${rows.map(m => `<tr><td class="nowrap">${fdate(m.received_at)}</td><td>${esc(m.from_name || '')}<div class="small muted">${esc(m.from_email || '')}</div>${m.blocked ? `<span class="chip bad">blocked ${esc(m.blocked.startsWith('@') ? 'domain' : 'sender')}</span>` : ''}</td>
+        <td><b>${esc(m.subject || '(no subject)')}</b><div class="small">${esc(m.summary || m.snippet || '').slice(0, 220)}</div><div class="small muted">${esc(m.category === 'marketing_or_spam' ? 'Claude: marketing / spam' : m.reason || 'spam')}</div></td>
+        <td>${canEdit() ? `<button class="btn sm sec" data-ns="${esc(m.id)}" title="Unblock the sender and let Claude read the mail again">✓ Not spam</button>` : ''}</td></tr>`).join('')}</table></div>` : '<div class="card empty">No spam. 🎉</div>'}`;
+    $$('#mBody [data-ns]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Reading again…';
+      try { const x = await api('/api/crm', { action: 'mail_spam', id: b.dataset.ns, spam: false }); toast(x.reread ? `Not spam — read again: ${(CAT_L[x.reread.category] || x.reread.category || x.reread.reason || '').toString()}` : 'Not spam — it will be read again on the next mail check', 6000); }
+      catch (e) { toast(e.message, 6000); } drawSpam(); });
+    if ($('#mBl')) $('#mBl').onclick = e => { e.preventDefault(); modal(`<h2>Blocked senders</h2><p class="small muted">Mail from these addresses / domains goes straight to Spam. Click “Not spam” on one of their mails to unblock.</p>
+      <table><tr><th>Sender</th><th>Blocked by</th><th>When</th></tr>${r.blocked.map(x => `<tr><td>${esc(x.addr)}</td><td class="small">${esc(staffName(x.by_email) || x.by_email || '')}</td><td class="small nowrap">${fdt(x.at)}</td></tr>`).join('')}</table>
+      <div class="acts"><button class="btn sec" onclick="closeModal()">Close</button></div>`); };
   };
   const drawPo = async () => {
     $('#mBody').innerHTML = '<div class="card empty">Loading purchase orders…</div>';

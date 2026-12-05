@@ -212,7 +212,8 @@ export default route(async (req, res) => {
         COUNT(*) FILTER (WHERE m.received_at > now() - interval '30 days' AND p.sap_status IN ('new', 'possible'))::int AS new30,
         (SELECT COUNT(*)::int FROM crm_mail WHERE category = 'customer_order' AND received_at > now() - interval '30 days') AS po30
       FROM crm_mail m LEFT JOIN crm_mail_party p ON p.id = m.party_id WHERE m.category = 'customer_enquiry' AND COALESCE(p.sap_status, '') <> 'ignored'`;
-    return send(res, 200, { status, k, parties, cats, po: po.n, enq: en });
+    const [sp] = await sql`SELECT COUNT(*)::int AS n FROM crm_mail WHERE category IN ('spam', 'marketing_or_spam') AND received_at > now() - interval '120 days'`;
+    return send(res, 200, { status, k, parties, cats, po: po.n, enq: en, spam: sp.n });
   }
   if (b.action === 'mail_party') {
     const [p] = await sql`SELECT p.*, c.name AS sap_name, s.name AS suggest_name, q.ref AS quote_ref, q.status AS quote_status FROM crm_mail_party p LEFT JOIN crm_customers c ON c.card_code = p.card_code
@@ -234,6 +235,55 @@ export default route(async (req, res) => {
       WHERE m.category = ${cat} AND COALESCE(p.sap_status, '') <> 'ignored' AND (${q} = '' OR m.from_email ILIKE ${'%' + q + '%'} OR m.subject ILIKE ${'%' + q + '%'} OR p.company ILIKE ${'%' + q + '%'} OR c.name ILIKE ${'%' + q + '%'})
       ORDER BY m.received_at DESC LIMIT 500`;
     return send(res, 200, { rows });
+  }
+  /* ---------------- spam ---------------- */
+  if (b.action === 'mail_spam_list') {
+    const rows = await sql`SELECT m.id, m.received_at, m.from_email, m.from_name, m.subject, m.reason, m.category, m.extracted->>'summary' AS summary, m.snippet,
+        (SELECT addr FROM crm_mail_spam s WHERE s.addr = m.from_email OR s.addr = '@' || split_part(m.from_email, '@', 2) LIMIT 1) AS blocked
+      FROM crm_mail m WHERE m.category IN ('spam', 'marketing_or_spam') AND m.received_at > now() - interval '120 days' ORDER BY m.received_at DESC LIMIT 400`;
+    const blocked = await sql`SELECT addr, by_email, at FROM crm_mail_spam ORDER BY at DESC`;
+    return send(res, 200, { rows, blocked });
+  }
+  if (b.action === 'mail_spam') {   // { id, spam: true|false, block: 'email' | 'domain' | '' }
+    if (!canEdit(me)) throw fail(403, 'View-only access');
+    const [m] = await sql`SELECT id, from_email, party_id, category FROM crm_mail WHERE id = ${String(b.id)}`;
+    if (!m) return send(res, 404, { error: 'Mail not found' });
+    const em = String(m.from_email || '').toLowerCase(), dom = em.split('@')[1] || '';
+    const PUBLIC = /^(gmail|googlemail|yahoo|ymail|rediffmail|hotmail|outlook|live|msn|icloud|aol|zoho|proton(mail)?|gmx|mail)\./i;
+    if (b.spam) {
+      await sql`UPDATE crm_mail SET category = 'spam', is_customer = false, reason = ${'marked spam by ' + (me.name || me.email)} WHERE id = ${m.id}`;
+      let blockedAs = null;
+      if (b.block === 'domain' && dom && !PUBLIC.test(dom)) blockedAs = '@' + dom; else if (b.block && em) blockedAs = em;
+      if (blockedAs) await sql`INSERT INTO crm_mail_spam (addr, by_email) VALUES (${blockedAs}, ${me.email}) ON CONFLICT (addr) DO NOTHING`;
+      const undone = [];
+      if (m.party_id) {
+        const [p] = await sql`SELECT id, enquiry_id, lead_id, quote_id FROM crm_mail_party WHERE id = ${m.party_id}`;
+        const [others] = await sql`SELECT COUNT(*)::int AS n FROM crm_mail WHERE party_id = ${m.party_id} AND id <> ${m.id} AND is_customer AND category <> 'spam'`;
+        if (p && !others.n) {
+          await sql`UPDATE crm_mail_party SET sap_status = 'ignored' WHERE id = ${p.id}`;
+          // an enquiry / lead the CRM made by itself from this mail, nobody has worked on yet -> closed as spam
+          if (p.enquiry_id) {
+            const [e] = await sql`UPDATE crm_enquiries SET status = 'rejected', lost_reason = 'Spam mail', updated_at = now(),
+                stage_log = stage_log || ${JSON.stringify([{ status: 'rejected', at: new Date().toISOString(), by: me.email }])}::jsonb
+              WHERE id = ${p.enquiry_id} AND status = 'received' AND created_by = 'auto' AND NOT EXISTS (SELECT 1 FROM crm_quotes q WHERE q.enquiry_id = crm_enquiries.id) RETURNING ref`;
+            if (e) undone.push(e.ref + ' closed');
+          }
+          if (p.lead_id) {
+            const [l] = await sql`UPDATE crm_leads SET stage = 'lost', lost_reason = 'Spam', updated_at = now() WHERE id = ${p.lead_id} AND stage = 'new' AND created_by = 'auto'
+              AND NOT EXISTS (SELECT 1 FROM crm_enquiries e WHERE e.lead_id = crm_leads.id AND e.status <> 'rejected') RETURNING id`;
+            if (l) undone.push('lead closed');
+          }
+        }
+      }
+      await audit(me.email, 'mail_spam', { id: m.id, blockedAs });
+      return send(res, 200, { ok: true, blocked: blockedAs, undone });
+    }
+    // not spam: unblock the sender and let Claude read the mail again
+    await sql`DELETE FROM crm_mail_spam WHERE addr = ${em} OR addr = ${'@' + dom}`;
+    if (m.party_id) await sql`UPDATE crm_mail_party SET sap_status = CASE WHEN card_code IS NOT NULL THEN 'existing' ELSE 'new' END WHERE id = ${m.party_id} AND sap_status = 'ignored'`;
+    let x = null; try { x = await rereadMail(m.id); } catch (e) { await sql`UPDATE crm_mail SET category = NULL, reason = 'not spam — read again on the next run', status = 'error', tries = 0 WHERE id = ${m.id}`; }
+    await audit(me.email, 'mail_not_spam', { id: m.id });
+    return send(res, 200, { ok: true, reread: x });
   }
   if (b.action === 'mail_log') {
     const f = String(b.filter || 'all');
