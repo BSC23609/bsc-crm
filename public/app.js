@@ -515,7 +515,7 @@ async function viewCustomers() {
         const ds = daysSince(c.last_invoice), over = c.credit_line > 0 && c.balance > c.credit_line;
         return `<tr class="click" data-go="#/c/${encodeURIComponent(c.card_code)}"><td><b>${esc(c.name)}</b> ${c.frozen ? '<span class="chip bad">Frozen</span>' : ''} ${c.open_followups ? `<span class="chip warn">${c.open_followups} follow-up</span>` : ''}<div class="small muted">${esc(c.card_code)}${c.gstin ? ' · ' + esc(c.gstin) : ''}</div></td>
         <td class="small nowrap">${c.phone ? String(c.phone).split(/[,\/;]+/).map(x => x.trim()).filter(Boolean).map(x => { const d = x.replace(/\D/g, '').replace(/^(91|0)(?=\d{10}$)/, ''); return d.length === 10 ? `<a href="tel:${d}" onclick="event.stopPropagation()">${esc(x)}</a>` : esc(x); }).join('<br>') : '<span class="muted">—</span>'}</td>
-        <td class="small nowrap">${c.email ? String(c.email).split(/[,;\s]+/).filter(Boolean).map(x => `<a href="mailto:${esc(x)}" onclick="event.stopPropagation()">${esc(x)}</a>`).join(', ') : '<span class="muted">—</span>'}</td>
+        <td class="small nowrap">${c.email ? String(c.email).split(/[,;\s]+/).filter(Boolean).map(x => `<a href="mailto:${esc(x)}" onclick="event.stopPropagation()">${esc(x)}</a>`).join('<br>') : '<span class="muted">—</span>'}</td>
         <td>${esc(c.city || '')}<div class="small muted">${esc(c.state || '')}</div></td><td>${esc(c.slp_name || '—')}</td><td>${esc(c.segment || '—')}</td>
         <td class="n">${c.sales365 ? inrShort(c.sales365) : '—'}</td><td class="n">${c.qty365 ? mt(c.qty365) : '—'}</td>
         <td class="nowrap">${fdate(c.last_invoice)}${ds != null ? `<div class="small ${ds > dd ? '' : 'muted'}" style="${ds > dd ? 'color:var(--bad)' : ''}">${ds} days ago</div>` : ''}</td>
