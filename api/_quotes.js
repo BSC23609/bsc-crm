@@ -221,7 +221,22 @@ export async function loadQuote(sql, where) {
   q.handler_mobile = h ? (h.mobile || '') : q.owner_mobile;
   q.handler_designation = hu.designation || '';
   q.handler_landline = hu.landline || '';
+  await fixAmounts(sql, q);
   return q;
+}
+
+// A line's amount is always Qty × Rate (less discount). A quotation saved with a different stored amount (e.g. during the short-lived
+// "Amount = Rate" change on 5 Dec 2026) printed / mailed that wrong figure while the app showed Qty × Rate — re-work and store it.
+async function fixAmounts(sql, q) {
+  const lines = Array.isArray(q.lines) ? q.lines : [];
+  const off = lines.some(l => Math.abs(r2((Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - Math.min(100, Number(l.disc) || 0) / 100)) - (Number(l.amount) || 0)) > 0.01);
+  if (!off || !['draft', 'sent'].includes(q.status)) return;
+  const c = computeQuote(await loadConfig(), q);
+  if (c.lines.length !== lines.length) return;
+  q.lines = lines.map((l, i) => ({ ...l, amount: c.lines[i].amount }));
+  Object.assign(q, { subtotal: c.subtotal, freight: c.freight, cgst: c.cgst, sgst: c.sgst, igst: c.igst, round_off: c.round_off, total: c.total, total_qty: c.total_qty, charges: c.charges });
+  await sql`UPDATE crm_quotes SET lines = ${JSON.stringify(q.lines)}::jsonb, subtotal = ${c.subtotal}, freight = ${c.freight}, cgst = ${c.cgst}, sgst = ${c.sgst}, igst = ${c.igst},
+    round_off = ${c.round_off}, total = ${c.total}, total_qty = ${c.total_qty}, charges = ${JSON.stringify(c.charges)}::jsonb WHERE id = ${q.id}`;
 }
 
 // The customer mail a quotation answers (so it goes back in the same mail thread): the mail it was made from (any revision),

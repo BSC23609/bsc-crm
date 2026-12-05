@@ -2020,7 +2020,7 @@ function quoteEditor(q0) {
   $('#qPrint').onclick = async () => {
     const btn = $('#qPrint'); btn.disabled = true; btn.textContent = 'Preparing…'; $('#qErr').textContent = '';
     try {
-      if (ed) { const r = await save(); toast(`${r.ref} saved`); }
+      if (ed) { const r = await save(); if (!r) { btn.disabled = false; btn.textContent = '🖨 Print'; return; } toast(`${r.ref} saved`); }
       if (!q.id) throw new Error('Save the quotation first');
       const g = await api('/api/crm', { action: 'quote_get', id: q.id });
       const path = '/q/' + g.quote.token + '?print=' + Date.now();
@@ -2040,7 +2040,7 @@ function quoteEditor(q0) {
     } catch (e) { $('#qErr').textContent = e.message; btn.disabled = false; btn.textContent = '👁 View'; }
   };
   if ($('#qSave')) $('#qSave').onclick = async () => { try { const r = await save(); toast(`${r.ref} saved`); closeModal(); route(); } catch (e) { $('#qErr').textContent = e.message; } };
-  if ($('#qSend')) $('#qSend').onclick = async () => { try { await save(); sendQuoteModal(q.id); } catch (e) { $('#qErr').textContent = e.message; } };
+  if ($('#qSend')) $('#qSend').onclick = async () => { try { const r = await save(); if (!r) return; sendQuoteModal(q.id); } catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qDel')) $('#qDel').onclick = async () => { if (!confirm(`Delete draft ${q.ref}?`)) return; await api('/api/crm', { action: 'quote_delete', id: q.id }); closeModal(); route(); };
   if ($('#qRev')) $('#qRev').onclick = async () => {
     if (!confirm(`Make a new revision of ${q.ref}? This one stays on record as "Revised".`)) return;
