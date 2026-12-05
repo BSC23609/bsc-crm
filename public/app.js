@@ -1648,7 +1648,7 @@ let QDEF = { chargeLabels: ['Cutting charges', 'Loading charges', 'Transport cha
 // Totals exactly as the server works them out (server recomputes on save)
 function quoteTotals(q) {
   const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
-  const lines = q.lines.map(l => ({ ...l, amount: r2((Number(l.rate) || 0) * (1 - Math.min(100, Number(l.disc) || 0) / 100))   /* the Rate is the line amount itself — not multiplied by quantity */ }));
+  const lines = q.lines.map(l => ({ ...l, amount: r2((Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - Math.min(100, Number(l.disc) || 0) / 100)) }));
   const mtq = q.lines.reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? (Number(l.qty) || 0) / 1000 : Number(l.qty) || 0), 0);   // charges on the total quantity of all lines (Kg lines in tonnes)
   // cutting charges: plates and sheets are not charged for cutting, so their tonnage is left out
   const cutq = q.lines.filter(l => !/\b(plates?|sheets?|plt|chequered)\b/i.test(`${l.description || ''} ${l.item_code || ''}`)).reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? (Number(l.qty) || 0) / 1000 : Number(l.qty) || 0), 0);
@@ -1801,7 +1801,7 @@ function quoteEditor(q0) {
   const kgFix = [], askUnit = l => ed && !l.unit_ok && isMtUnit(l.uom || 'MT') && num(qtyText(l.qty)) > 300;
   if (ed) q.lines.forEach((l, i) => {
     const r = num(l.rate);
-    // the Rate is the line amount as entered (Dec 2026) — never rescaled for Kg
+    if (/^kgs?$/i.test(l.uom || '') && r >= 1000) { l.rate = Math.round(r / 1000 * 100) / 100; kgFix.push(`line ${i + 1}: rate ₹${r.toLocaleString('en-IN')}/MT → ₹${l.rate}/Kg`); }
   });
   const hint = l => { const m = l._hint || (l.matches || []).find(x => x.item_code === l.item_code); if (!m) return '';
     return [m.last_price && `last ${inr2(m.last_price)}${m.last_sale ? ' (' + fdate(m.last_sale) + ')' : ''}`, m.avg_price90 && `90-day avg ${inr2(m.avg_price90)}`, m.list_price && `list ${inr2(m.list_price)}`].filter(Boolean).join(' · '); };
@@ -1955,12 +1955,13 @@ function quoteEditor(q0) {
     $$('#qL tr').forEach(tr => {
       const i = +tr.dataset.li, inp = tr.querySelector('[data-f="description"]'), dd = tr.querySelector('.qdd');
       tr.querySelectorAll('[data-unit]').forEach(btn => btn.onclick = e => { e.preventDefault(); readLines(); const l = q.lines[i];
-        if (btn.dataset.unit === 'Kg') l.uom = 'Kg';   // the Rate (= amount) stays as typed
+        if (btn.dataset.unit === 'Kg') { l.uom = 'Kg'; const r = num(l.rate); if (r >= 1000) l.rate = Math.round(r / 1000 * 100) / 100; }
         l.unit_ok = true; redraw(false); });
       const us = tr.querySelector('[data-f="uom"]');
       if (us) { let prev = us.value; us.addEventListener('change', () => {   // MT ⇄ Kg: the quantity stays as typed, the rate follows the unit (₹58,000/MT = ₹58/Kg)
         const r = tr.querySelector('[data-f="rate"]'), v = num(r.value), now = us.value;
-        void r; void v;   // the Rate is the line amount as entered — not rescaled when the unit changes
+        if (v > 0 && /^kgs?$/i.test(now) && isMtUnit(prev) && v >= 1000) r.value = String(Math.round(v / 1000 * 100) / 100);
+        else if (v > 0 && isMtUnit(now) && /^kgs?$/i.test(prev) && v < 1000) r.value = String(Math.round(v * 1000));
         prev = now; q.lines[i].unit_ok = true; recalc(); }); }
       tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) {
         if (x.dataset.f === 'tpc') q.lines[i].tpc_manual = !!x.value.trim();   // typed by hand → keep it; cleared → back to the SAP-style figure

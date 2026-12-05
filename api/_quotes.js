@@ -30,7 +30,7 @@ export function computeQuote(cfg, q) {
     const qty = Math.max(0, Number(l.qty) || 0), rate = Math.max(0, Number(l.rate) || 0), disc = Math.min(100, Math.max(0, Number(l.disc) || 0));
     return { item_code: clean(l.item_code, 50) || null, description: clean(l.description, 300), hsn: String(l.hsn || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 12) || null, uom: clean(l.uom, 12) || cfg.quote.rateUnit,
       nos: l.nos === '' || l.nos == null ? null : Math.max(0, Math.round(Number(l.nos) || 0)),
-      qty: r2(qty * 1000) / 1000, rate: r2(rate), disc: r2(disc), amount: r2(rate * (1 - disc / 100))   /* Rate = line amount as entered, not × quantity */, note: clean(l.note, 200) || null,
+      qty: r2(qty * 1000) / 1000, rate: r2(rate), disc: r2(disc), amount: r2(qty * rate * (1 - disc / 100)), note: clean(l.note, 200) || null,
       src: clean(l.src, 300) || null, tpc: clean(l.tpc, 30) || null, tpc_manual: !!l.tpc_manual || undefined, unit_ok: !!l.unit_ok || undefined,   // tpc: Tonnage / pc
       ftext: clean(l.ftext, 60) || null, form: clean(l.form, 40) || null };   // SAP-style Free text (e.g. X6300) and Form (Cut to Length…)
   }).filter(l => l.description || l.item_code);
