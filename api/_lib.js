@@ -52,7 +52,7 @@ export const DEFAULT_CFG = {
   // WhatsApp lead capture (WATI webhook) — edited in Admin → WATI
   // One WhatsApp number serves BSC, Metfraa and Crayon: each chat is sorted (WATI operator > ad > keywords > Claude > by hand)
   // and only BSC chats become leads, routed by BSC category.
-  wati: { capture: false, skipCustomers: true, skipStaff: true, ignoreWords: ['resume', 'vacancy', 'career', 'internship'],
+  wati: { capture: true, skipCustomers: true, skipStaff: true, ignoreWords: ['resume', 'vacancy', 'career', 'internship'],
           notifyOwner: false, followUp: true, autoAssign: true, useAi: true,
           categories: [
             { key: 'plates', label: 'HR Plate & Structurals', owners: [], words: ['hr plate', 'plate', 'plates', 'ms plate', 'chequered', 'base plate', 'beam', 'beams', 'ismb', 'ismc', 'isa', 'npb', 'wpb', 'channel', 'angle', 'joist', 'structural', 'structurals', 'flat', 'flats', 'flange', 'web', 'e250', 'e350', 'e450', 'e550', 'is2062', 'is 2062', 'cut to length', 'ctl', 'slitting', 'shearing', 'profile cutting', 'job work', 'hr sheet'] },
@@ -562,6 +562,9 @@ export function ensureSchema() {
     // GSTIN lookups (GST portal via Apify), cached so the same GSTIN is never paid for twice within 90 days
     await sql`CREATE TABLE IF NOT EXISTS crm_gst_cache (gstin TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`CREATE TABLE IF NOT EXISTS crm_gst_sess (sid TEXT PRIMARY KEY, cookie TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    // Dec 2026: WATI lead capture was never switched on (every WhatsApp message logged as "capture is off") — switched on once
+    const [wc] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_wati_capture_on', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
+    if (wc) await sql`UPDATE crm_config SET data = jsonb_set(data, '{wati,capture}', 'true'::jsonb, true) WHERE id = 1 AND data ? 'wati'`;
     // Lead validation (Dec 2026): online leads (WATI / website / Google Ads) wait for the online-leads owner (Vijayalakshmi) to forward or mark spam;
     // review: 'pending' | 'spam' | 'not_bsc' | NULL (validated / normal). hidden: contact added by itself from a mail / enquiry / quotation — kept, not listed.
     // a broker's own mailbox (vb@bharatsteels.in) is read too; NULL = the main mailbox (info@)

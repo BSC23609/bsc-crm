@@ -194,6 +194,25 @@ export default route(async (req, res) => {
     await audit(me.email, 'gads_key_new', {});
     return send(res, 200, { ok: true });
   }
+  // catch up WATI messages that arrived while lead capture was off: run them again, oldest first, without alerts;
+  // a lead made from them keeps the date of the customer's first message. Call again while 'left' > 0.
+  if (b.action === 'wati_replay') {
+    const cfg = await loadConfig();
+    if (!cfg.wati.capture) throw fail(400, 'Turn on lead capture first (Admin → WATI)');
+    const days = Math.min(60, Math.max(1, Number(b.days) || 30)), t0 = Date.now();
+    const rows = await sql`SELECT id, payload, received_at FROM crm_lead_events WHERE channel = 'wati' AND result LIKE 'not captured: lead capture is off%'
+      AND received_at > now() - make_interval(days => ${days}) ORDER BY id LIMIT 400`;
+    let n = 0, leads = 0;
+    for (const r of rows) {
+      if (Date.now() - t0 > 45000) break;
+      const out = await handleWati(r.payload, { replayId: r.id }).catch(e => ({ result: 'error: ' + e.message }));
+      if (out.lead_id && /^new lead/.test(out.result || '')) { leads++; await sql`UPDATE crm_leads SET created_at = LEAST(created_at, ${r.received_at}) WHERE id = ${out.lead_id}`; }
+      n++;
+    }
+    const [left] = await sql`SELECT COUNT(*)::int AS n FROM crm_lead_events WHERE channel = 'wati' AND result LIKE 'not captured: lead capture is off%' AND received_at > now() - make_interval(days => ${days})`;
+    await audit(me.email, 'wati_replay', { days, done: n, leads, left: left.n });
+    return send(res, 200, { done: n, leads, left: left.n });
+  }
   if (b.action === 'web_test') {   // made-up website / Google Ads lead through the same steps (works with capture off)
     const num = phoneDigits(b.phone);
     if (!/^[6-9]\d{9}$/.test(num)) return send(res, 400, { error: 'Enter a 10-digit mobile number' });

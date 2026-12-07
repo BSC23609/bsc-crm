@@ -231,7 +231,7 @@ async function saveWaMedia(sql, p, p10) {
 }
 
 /* ---------------- webhook ---------------- */
-export async function handleWati(payload, { test = false } = {}) {
+export async function handleWati(payload, { test = false, replayId = null } = {}) {
   const sql = getSql();
   const p = payload || {};
   const ev = String(p.eventType || '');
@@ -244,15 +244,17 @@ export async function handleWati(payload, { test = false } = {}) {
   const operator = clean(p.operatorEmail || p.operatorName, 160).toLowerCase() || null;
   const ad = clean(p.sourceId || p.sourceUrl, 300) || null;
   const ext = String(p.whatsappMessageId || p.id || `${p.waId}-${p.timestamp || p.created || Date.now()}`) + (ev === 'message' ? '' : ':new');
-  const ins = await sql`INSERT INTO crm_lead_events (channel, ext_id, phone, name, text, operator, ad, payload)
+  // replayId: a message logged earlier but not processed (e.g. while capture was off) is run again on its own log line
+  const ins = replayId ? [{ id: replayId }] : await sql`INSERT INTO crm_lead_events (channel, ext_id, phone, name, text, operator, ad, payload)
     VALUES (${test ? 'wati-test' : 'wati'}, ${ext}, ${phone}, ${name || null}, ${text || null}, ${operator}, ${ad}, ${JSON.stringify(p)}::jsonb)
     ON CONFLICT (channel, ext_id) DO NOTHING RETURNING id`;
   if (!ins.length) return { result: 'duplicate (already received)', logged: false };
   const evId = ins[0].id;
   const done = async (result, leadId = null) => { await sql`UPDATE crm_lead_events SET result = ${result}, lead_id = ${leadId} WHERE id = ${evId}`; return { result, lead_id: leadId, logged: true }; };
 
-  const cfg = await loadConfig();
+  let cfg = await loadConfig();
   if (!cfg.wati.capture && !test) return done('not captured: lead capture is off (Admin → WATI)');
+  if (replayId) cfg = { ...cfg, wati: { ...cfg.wati, notifyOwner: false } };   // catching up old messages: no WhatsApp alert per lead
   const p10 = phone.replace(/\D/g, '').slice(-10);
 
   if (cfg.wati.skipStaff) {
