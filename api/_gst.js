@@ -23,6 +23,8 @@ async function startActor(token, i, g) {
 const apifyErr = (st, d) => `GST portal lookup failed (Apify ${st}${st === 401 ? ' — APIFY_TOKEN wrong' : st === 402 || st === 403 ? ' — Apify free credit used up or actor not allowed' : ''}${d?.error?.message ? ': ' + clean(d.error.message, 120) : ''})`;
 const title = s => String(s || '').toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase()).replace(/\b(Pvt|Ltd|Llp|Opc)\b/g, m => m.toUpperCase() === 'LLP' || m.toUpperCase() === 'OPC' ? m.toUpperCase() : m);
 
+const addrOf = r => { const v = r && (r.address ?? r.principal_address ?? r.principalAddress ?? r.principal_place_address ?? r.registered_address ?? r.pradr?.adr ?? '');
+  return v && typeof v === 'object' ? Object.values(v).filter(x => typeof x === 'string' && x.trim()).join(', ') : String(v || ''); };
 function splitAddr(full, g) {   // "..., Chennai, Tamil Nadu, 600103" -> address / city / state / pincode
   const fa = String(full || ''), pin = fa.match(/\b([1-9]\d{5})\b/)?.[1] || '';
   const parts = fa.replace(/\b[1-9]\d{5}\b/, '').split(',').map(x => x.trim()).filter(Boolean);
@@ -40,7 +42,7 @@ function fromPortal(r, g = '') {
   if (r.business_name || (r.verification_status && !r.legal_name_of_business)) {   // thirdwatch/gst-verification-scraper
     if (!r.business_name && !r.trade_name) return { message: clean(r.verification_status || 'not found', 120) };
     return { legal_name: clean(r.business_name, 200), trade_name: clean(r.trade_name, 200), status: clean(r.status, 40), constitution: clean(r.constitution, 80),
-      taxpayer_type: clean(r.taxpayer_type, 40), registered: clean(r.registration_date, 20), ...splitAddr(r.address, g || r.gstin), valid: true };
+      taxpayer_type: clean(r.taxpayer_type, 40), registered: clean(r.registration_date, 20), ...splitAddr(addrOf(r), g || r.gstin), valid: true };
   }
   if (r.taxpayerDetails && !r.lgnm) {   // mikolabs/gstin without rawData
     const t = r.taxpayerDetails, ad = typeof r.address === 'string' ? r.address : (r.address?.full || r.address?.fullAddress || Object.values(r.address || {}).filter(v => typeof v === 'string').join(', '));
@@ -84,15 +86,17 @@ export async function gstLookup(sql, raw, { online = true, refresh = false } = {
       address: clean([d.Address, d.Block, d.Street].filter(Boolean).join(', '), 300), pincode: String(d.ZipCode || '') };
   }
   out.own = await ownRecords(sql, g).catch(() => null);   // free: what we already have for this GSTIN (certificate, ledger form, lead, enquiry, quote)
-  const [hit] = refresh ? [] : await sql`SELECT data, fetched_at FROM crm_gst_cache WHERE gstin = ${g} AND fetched_at > now() - interval '90 days'`;
-  if (hit) { out.gst = hit.data; out.cached = hit.fetched_at; return out; }
+  const [hit] = await sql`SELECT data, fetched_at FROM crm_gst_cache WHERE gstin = ${g} AND fetched_at > now() - interval '90 days'`;
+  const noAddr = hit && !hit.data?.address && !hit.data?.pincode;   // name only (e.g. from the Razorpay index): the address still has to be fetched
+  if (hit && !refresh) { out.gst = hit.data; out.cached = hit.fetched_at; if (noAddr) out.need_address = true; return out; }
+  if (hit && noAddr) await sql`UPDATE crm_gst_cache SET data = data || '{"partial": true}'::jsonb WHERE gstin = ${g}`;   // keep the name; later tools add the address
   if (!online) return out;
   const token = env('APIFY_TOKEN');
   if (!token) { out.note = 'GST portal lookup not set up (add APIFY_TOKEN in Vercel)'; return out; }
   // start the first Apify tool and return at once; the app checks back with gstPoll() every few seconds
   try {
     let st = null;
-    for (let k = 0; k < ACTORS().length; k++) { st = await startActor(token, k, g); if (st.run) break; }   // a tool that will not start → next one
+    for (let k = noAddr && ACTORS().length > 1 ? 1 : 0; k < ACTORS().length; k++) { st = await startActor(token, k, g); if (st.run) break; }   // name already known → skip the name-only source   // a tool that will not start → next one
     if (st?.run) out.pending = st.run; else out.note = st?.error || 'Apify did not start the lookup — try again';
   } catch (e) { out.note = 'GST portal lookup failed: ' + (e.name === 'TimeoutError' ? 'Apify did not answer, try again' : e.message); }
   return out;
@@ -143,6 +147,16 @@ export async function gstPoll(sql, raw, runRef) {
     gst = fromPortal(rec, g);
     if (!gst || (!gst.legal_name && !gst.trade_name)) { why = gst?.message || (rec ? 'no details' : 'no result'); gst = null; }
   } else why = String(st || 'failed').toLowerCase();
+  const [prev] = await sql`SELECT data FROM crm_gst_cache WHERE gstin = ${g}`;
+  const part = prev?.data?.partial ? prev.data : null;   // name found earlier, address still missing
+  if (gst && part) for (const k of Object.keys(part)) if (!gst[k] && part[k] && k !== 'partial') gst[k] = part[k];
+  if (gst && !gst.address && !gst.pincode && idx + 1 < ACTORS().length) {   // name but no address: keep it, ask the next tool for the address
+    await sql`INSERT INTO crm_gst_cache (gstin, data) VALUES (${g}, ${JSON.stringify({ ...gst, partial: true })}::jsonb) ON CONFLICT (gstin) DO UPDATE SET data = EXCLUDED.data, fetched_at = now()`;
+    const nx = await startActor(token, idx + 1, g).catch(e => ({ error: e.message }));
+    if (nx.run) return { ok: true, done: false, run: nx.run, step: idx + 2, of: ACTORS().length, partial: gst };
+  }
+  if (!gst && part) gst = { ...part };   // later tools found nothing more: use what we have
+  if (gst) delete gst.partial;
   if (!gst) {
     if (idx + 1 < ACTORS().length) {   // try the next Apify tool
       const nx = await startActor(token, idx + 1, g).catch(e => ({ error: e.message }));

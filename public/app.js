@@ -1542,7 +1542,7 @@ function gstAuto(f) {
     R = r; set('state', r.state, true);
     if (r.gst) fillGst(r.gst, false);                       // fetched from the GST portal before: fill straight away
     show();
-    if (!r.gst) fetchPortal();                               // new GSTIN: open the portal check straight away
+    if (!r.gst || r.need_address) fetchPortal();   // new GSTIN, or only the name known so far: fetch (the address)                               // new GSTIN: open the portal check straight away
   };
   gi.addEventListener('input', () => { clearTimeout(gi._gt); gi._gt = setTimeout(run, 400); });
   gi.addEventListener('change', run);
