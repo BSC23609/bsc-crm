@@ -76,7 +76,7 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
     // ================= page 1 =================
     let y = letterhead();
     line(L, y + 4, R, y + 4);
-    txt('QUOTATION', L, y + 9, { b: 1, s: 10, w: W, a: 'center' });
+    txt(q.doc_type === 'proforma' ? 'PROFORMA INVOICE' : 'QUOTATION', L, y + 9, { b: 1, s: 10, w: W, a: 'center' });
     line(L, y + 23, R, y + 23);
     y += 23;
     if (C.tagline) { txt(C.tagline, L, y + 5, { b: 1, s: 7.4, w: W, a: 'center' }); y += 17; line(L, y, R, y); }

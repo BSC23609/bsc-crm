@@ -54,12 +54,13 @@ export function computeQuote(cfg, q) {
     total_qty: mtQty };
 }
 
-async function nextRef(sql) {
-  const yy = istToday().slice(2, 4);
-  const [r] = await sql`SELECT COUNT(*)::int + 1 AS n FROM crm_quotes WHERE rev = 0 AND ref LIKE ${'QT-' + yy + '-%'}`;
+export const DOC_L = { quote: 'Quotation', proforma: 'Proforma Invoice' };
+async function nextRef(sql, type = 'quote') {
+  const yy = istToday().slice(2, 4), pre = type === 'proforma' ? 'PI' : 'QT';
+  const [r] = await sql`SELECT COUNT(*)::int + 1 AS n FROM crm_quotes WHERE ref ~ ${'^' + pre + '-' + yy + '-[0-9]{4}$'}`;
   let n = r.n;
   for (;;) {   // skip a number already taken (deleted drafts leave gaps)
-    const ref = `QT-${yy}-${String(n).padStart(4, '0')}`;
+    const ref = `${pre}-${yy}-${String(n).padStart(4, '0')}`;
     const [x] = await sql`SELECT 1 FROM crm_quotes WHERE ref = ${ref}`;
     if (!x) return ref;
     n++;
@@ -159,7 +160,8 @@ export async function saveQuote(sql, cfg, me, b) {
       updated_at = now() WHERE id = ${old.id}`;
     return { id: old.id, ref: old.ref, ...c };
   }
-  const ref = await nextRef(sql);
+  const docType = b.doc_type === 'proforma' ? 'proforma' : 'quote';
+  const ref = await nextRef(sql, docType);
   const [r] = await sql`INSERT INTO crm_quotes (ref, base_ref, rev, enquiry_id, lead_id, card_code, company, contact, phone, email, gstin, address, city, state, pincode,
       quote_date, valid_until, status, lines, subtotal, freight, freight_note, gst_pct, gst_mode, cgst, sgst, igst, round_off, total, total_qty, terms, notes, delivery, payment,
       owner_email, created_by, token, source_doc)
@@ -168,26 +170,37 @@ export async function saveQuote(sql, cfg, me, b) {
       ${c.cgst}, ${c.sgst}, ${c.igst}, ${c.round_off}, ${c.total}, ${c.total_qty}, ${v.terms}, ${v.notes}, ${v.delivery}, ${v.payment}, ${v.owner_email}, ${me.email},
       ${randomToken(18)}, ${b.source_doc ? JSON.stringify(b.source_doc) : null}::jsonb)
     RETURNING id`;
-  await sql`UPDATE crm_quotes SET charges = ${JSON.stringify(c.charges)}::jsonb, extra = ${JSON.stringify(extra)}::jsonb WHERE id = ${r.id}`;
-  await audit(me.email, 'quote_create', { id: r.id, ref, enquiry: v.enquiry_id });
+  await sql`UPDATE crm_quotes SET charges = ${JSON.stringify(c.charges)}::jsonb, extra = ${JSON.stringify(extra)}::jsonb, doc_type = ${docType} WHERE id = ${r.id}`;
+  await audit(me.email, 'quote_create', { id: r.id, ref, enquiry: v.enquiry_id, doc_type: docType });
   return { id: r.id, ref, ...c };
 }
 
-// A revision copies the quote as QT-…-R1 (editable draft) and marks the old one superseded
-export async function reviseQuote(sql, me, id) {
+// A revision copies the quote as QT-…-R1 (editable draft) and marks the old one superseded.
+// toType: 'proforma' turns a quotation into a Proforma Invoice (its own number PI-yy-nnnn, kept in the same revision chain),
+// 'quote' turns a Proforma Invoice back into a quotation; same type: …-R1, -R2 on the document's own number.
+export async function reviseQuote(sql, me, id, toType = null) {
   const [q] = await sql`SELECT * FROM crm_quotes WHERE id = ${id}`;
   if (!q) throw new Error('Quotation not found');
+  const from = q.doc_type === 'proforma' ? 'proforma' : 'quote', to = toType === 'proforma' || toType === 'quote' ? toType : from;
   const [{ n }] = await sql`SELECT COALESCE(MAX(rev), 0)::int + 1 AS n FROM crm_quotes WHERE base_ref = ${q.base_ref}`;
-  const ref = `${q.base_ref}-R${n}`;
+  let ref;
+  if (to !== from) ref = await nextRef(sql, to);   // QT → PI or PI → QT: a fresh number of that kind
+  else {
+    const root = String(q.ref).replace(/-R\d+$/, '');
+    const [{ k }] = await sql`SELECT COUNT(*)::int + 1 AS k FROM crm_quotes WHERE ref ~ ${'^' + root.replace(/[-]/g, '\\-') + '-R[0-9]+$'}`;
+    ref = `${root}-R${k}`;
+    for (let i = 0; (await sql`SELECT 1 FROM crm_quotes WHERE ref = ${ref}`).length && i < 50; i++) ref = `${root}-R${k + i + 1}`;
+  }
   const [r] = await sql`INSERT INTO crm_quotes (ref, base_ref, rev, parent_id, enquiry_id, lead_id, card_code, company, contact, phone, email, gstin, address, city, state, pincode,
       quote_date, valid_until, status, lines, subtotal, freight, freight_note, gst_pct, gst_mode, cgst, sgst, igst, round_off, total, total_qty, terms, notes, delivery, payment,
       owner_email, created_by, token, source_doc, charges, extra, mail_id)
     SELECT ${ref}, base_ref, ${n}, id, enquiry_id, lead_id, card_code, company, contact, phone, email, gstin, address, city, state, pincode,
       CURRENT_DATE, valid_until, 'draft', lines, subtotal, freight, freight_note, gst_pct, gst_mode, cgst, sgst, igst, round_off, total, total_qty, terms, notes, delivery, payment,
       owner_email, ${me.email}, ${randomToken(18)}, source_doc, charges, extra, mail_id FROM crm_quotes WHERE id = ${id} RETURNING id`;
+  await sql`UPDATE crm_quotes SET doc_type = ${to} WHERE id = ${r.id}`;
   if (['draft', 'sent'].includes(q.status)) await sql`UPDATE crm_quotes SET status = 'superseded', updated_at = now() WHERE id = ${id}`;
-  await audit(me.email, 'quote_revise', { from: q.ref, to: ref });
-  return { id: r.id, ref };
+  await audit(me.email, 'quote_revise', { from: q.ref, to: ref, doc_type: to });
+  return { id: r.id, ref, doc_type: to };
 }
 
 export async function setQuoteStatus(sql, me, id, status, reason) {

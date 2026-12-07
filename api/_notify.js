@@ -558,19 +558,19 @@ export async function sendQuoteEmail({ to, q, pdf, link, ownerName, sig = {}, th
   <tr><td style="padding:22px 28px 6px">${logoUrl ? `<img src="${esc(logoUrl)}" alt="Bharat Steel (Chennai) Pvt. Ltd." height="44" style="display:block;height:44px">` : ''}</td></tr>
   <tr><td style="padding:10px 28px 0;font-size:15px;line-height:1.55">
     <p style="margin:0 0 12px">Dear ${esc(q.contact || 'Sir / Madam')},</p>
-    <p style="margin:0 0 12px">Thank you for your enquiry. Please find attached our quotation <b>${esc(q.ref)}</b> for <b>${esc(q.company)}</b>, for a total of <b>${inr(q.total)}</b> including GST, valid till <b>${esc(dmy(q.valid_until))}</b>.</p>
+    <p style="margin:0 0 12px">Thank you for your enquiry. Please find attached our ${q.doc_type === 'proforma' ? 'Proforma Invoice' : 'quotation'} <b>${esc(q.ref)}</b> for <b>${esc(q.company)}</b>, for a total of <b>${inr(q.total)}</b> including GST, valid till <b>${esc(dmy(q.valid_until))}</b>.</p>
   </td></tr>
   <tr><td style="padding:4px 28px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;border-collapse:collapse">
     <tr style="background:#0A2B66;color:#ffffff"><th align="left" style="padding:7px 8px">Item</th><th align="right" style="padding:7px 8px">Qty</th><th align="right" style="padding:7px 8px">Rate</th></tr>
     ${lines}</table></td></tr>
-  <tr><td style="padding:16px 28px 24px;font-size:14px;line-height:1.55">The full quotation with GST, terms and conditions is attached as a PDF${link ? `, and can also be viewed <a href="${esc(link)}" style="color:#01578C">here</a>` : ''}.<br><br>
+  <tr><td style="padding:16px 28px 24px;font-size:14px;line-height:1.55">The full ${q.doc_type === 'proforma' ? 'Proforma Invoice' : 'quotation'} with GST, terms and conditions is attached as a PDF${link ? `, and can also be viewed <a href="${esc(link)}" style="color:#01578C">here</a>` : ''}.<br><br>
     To confirm the order or for any clarification, reply to this email${phones.length ? ' or call ' + phones.map(esc).join(' / ') : ''}.<br><br>
     Regards,<br><b>${esc(name)}</b>${sig.designation ? `<br>${esc(sig.designation)}` : ''}<br>Bharat Steel (Chennai) Pvt. Ltd.
     ${sig.mobile ? `<br>Mobile: ${esc(fmtMob(sig.mobile))}` : ''}${sig.landline ? `<br>Landline: ${esc(sig.landline)}` : ''}</td></tr>
   <tr><td style="background:#F4F6F8;padding:14px 28px;font-size:11.5px;color:#5b6475;line-height:1.5">No.147, Survey No. 133, Thirunilai Village, Ponneri Taluk, Chennai - 600103 · ${esc(fromBox || 'info@bharatsteels.in')} · www.bharatsteels.in</td></tr>
 </table></td></tr></table></body></html>`;
-  const text = `Dear ${q.contact || 'Sir / Madam'},\n\nPlease find attached our quotation ${q.ref} for ${q.company}, total ${inr(q.total)} incl. GST, valid till ${dmy(q.valid_until)}.${link ? '\nView: ' + link : ''}\n\nTo confirm the order or for any clarification, reply to this email${phones.length ? ' or call ' + phones.join(' / ') : ''}.\n\nRegards,\n${name}${sig.designation ? '\n' + sig.designation : ''}\nBharat Steel (Chennai) Pvt. Ltd.${sig.mobile ? '\nMobile: ' + fmtMob(sig.mobile) : ''}${sig.landline ? '\nLandline: ' + sig.landline : ''}`;
-  const subject = thread?.subject ? (/^re:/i.test(thread.subject) ? thread.subject : 'Re: ' + thread.subject) : `Quotation ${q.ref} – Bharat Steel (Chennai) Pvt. Ltd.`;
+  const text = `Dear ${q.contact || 'Sir / Madam'},\n\nPlease find attached our ${q.doc_type === 'proforma' ? 'Proforma Invoice' : 'quotation'} ${q.ref} for ${q.company}, total ${inr(q.total)} incl. GST, valid till ${dmy(q.valid_until)}.${link ? '\nView: ' + link : ''}\n\nTo confirm the order or for any clarification, reply to this email${phones.length ? ' or call ' + phones.join(' / ') : ''}.\n\nRegards,\n${name}${sig.designation ? '\n' + sig.designation : ''}\nBharat Steel (Chennai) Pvt. Ltd.${sig.mobile ? '\nMobile: ' + fmtMob(sig.mobile) : ''}${sig.landline ? '\nLandline: ' + sig.landline : ''}`;
+  const subject = thread?.subject ? (/^re:/i.test(thread.subject) ? thread.subject : 'Re: ' + thread.subject) : `${q.doc_type === 'proforma' ? 'Proforma Invoice' : 'Quotation'} ${q.ref} – Bharat Steel (Chennai) Pvt. Ltd.`;
   return sendThreaded({ list, subject, text, html, thread, fromBox,
     attachments: pdf ? [{ filename: `${q.ref} - ${String(q.company).replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf`, content: pdf, contentType: 'application/pdf' }] : [] });
 }

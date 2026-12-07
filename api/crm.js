@@ -397,7 +397,7 @@ export default route(async (req, res) => {
     return send(res, 200, { from, to, rows, so: so[0] });
   }
   if (b.action === 'quote_list') {
-    const rows = await sql`SELECT q.id, q.ref, q.base_ref, q.rev, q.enquiry_id, e.ref AS enquiry_ref, q.card_code, q.company, q.contact, q.city, q.quote_date, q.valid_until,
+    const rows = await sql`SELECT q.id, q.ref, q.base_ref, q.rev, q.doc_type, q.enquiry_id, e.ref AS enquiry_ref, q.card_code, q.company, q.contact, q.city, q.quote_date, q.valid_until,
         q.status, q.total::float AS total, q.subtotal::float AS subtotal, q.total_qty::float AS total_qty, q.owner_email, q.sent_at, q.decided_at, q.reject_reason,
         q.viewed_at, COALESCE(q.data_viewed, 0) AS views, q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at,
         (SELECT COALESCE(a.follow_up_ts, a.follow_up_at::timestamptz) FROM crm_activities a WHERE a.quote_id = q.id AND NOT a.done ORDER BY a.id DESC LIMIT 1) AS fu_at
@@ -416,7 +416,7 @@ export default route(async (req, res) => {
   if (b.action === 'quote_get') {
     const q = await loadQuote(sql, { id: Number(b.id) });
     if (!q) return send(res, 404, { error: 'Quotation not found' });
-    const revs = await sql`SELECT id, ref, status, total::float AS total, created_at FROM crm_quotes WHERE base_ref = ${q.base_ref} ORDER BY rev`;
+    const revs = await sql`SELECT id, ref, doc_type, status, total::float AS total, created_at FROM crm_quotes WHERE base_ref = ${q.base_ref} ORDER BY rev`;
     delete q.token_hidden;
     const [fu] = await sql`SELECT id, follow_up_at, follow_up_ts, subject, notes, owner_email, reminded_at, remind_result FROM crm_activities
       WHERE quote_id = ${q.id} AND NOT done ORDER BY id DESC LIMIT 1`;
@@ -1024,7 +1024,7 @@ export default route(async (req, res) => {
     try { await setQuoteStatus(sql, me, Number(b.id), String(b.status), b.reason); return send(res, 200, { ok: true }); } catch (e) { return send(res, 400, { error: e.message }); }
   }
   if (b.action === 'quote_revise') {
-    try { return send(res, 200, await reviseQuote(sql, me, Number(b.id))); } catch (e) { return send(res, 400, { error: e.message }); }
+    try { return send(res, 200, await reviseQuote(sql, me, Number(b.id), b.to_type || null)); } catch (e) { return send(res, 400, { error: e.message }); }
   }
   if (b.action === 'quote_delete') {
     const [q] = await sql`SELECT id, ref, status, parent_id FROM crm_quotes WHERE id = ${Number(b.id)}`;

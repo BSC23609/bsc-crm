@@ -579,6 +579,8 @@ export function ensureSchema() {
       ref TEXT, canceled BOOLEAN NOT NULL DEFAULT false, items JSONB, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`CREATE INDEX IF NOT EXISTS crm_sap_so_card ON crm_sap_so(card_code, doc_date)`;
     await sql`ALTER TABLE crm_sap_so ADD COLUMN IF NOT EXISTS run_id TEXT`;
+    // Dec 2026: a document is a Quotation (QT-…) or a Proforma Invoice (PI-…); a revision can turn one into the other
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS doc_type TEXT NOT NULL DEFAULT 'quote'`;
     await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_entry INT`;
     await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_num TEXT`;
     await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_date DATE`;

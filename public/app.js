@@ -1683,7 +1683,7 @@ async function viewQuotes() {
       <select id="qo">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], QF.owner, null)}</select>
       <span class="small muted" id="qcnt"></span><span class="sp"></span>
       <button class="btn sec" id="qx">Export Excel</button><a class="btn sec" href="#/conversion">📈 Conversion</a>
-      ${canEdit() ? `<button class="btn sec" id="qOcr">📄 Read PDF / photo</button><button class="btn sec" id="qEnq">From enquiry</button><button class="btn" id="qNew">+ New quotation</button>` : ''}</div>
+      ${canEdit() ? `<button class="btn sec" id="qOcr">📄 Read PDF / photo</button><button class="btn sec" id="qEnq">From enquiry</button><button class="btn" id="qNew">+ New quotation</button><button class="btn" id="qNewPI">+ New Proforma Invoice</button>` : ''}</div>
     <input type="file" id="qFile" accept="application/pdf,image/jpeg,image/png,image/webp" class="hidden">
     <div id="qt"></div>`;
   let shown = [];
@@ -1712,7 +1712,7 @@ async function viewQuotes() {
     $('#qt').innerHTML = hidNote + (shown.length ? `<div class="tw"><table><tr><th>Date</th><th>Quotation</th><th>Company</th><th>Items</th><th class="r">Qty (MT)</th><th class="r">Total (incl. GST)</th><th>Owner</th><th>Status</th><th>Valid until</th><th></th></tr>
       ${shown.map(r => { const a = age(r); const exp = r.status === 'sent' && r.valid_until && d10(r.valid_until) < today(); return `<tr class="click" data-qid="${r.id}">
         <td class="nowrap">${fdate(r.quote_date)}${r.status === 'sent' && a !== null ? `<div class="small ${a > 7 ? 'err' : 'muted'}">sent ${a}d ago</div>` : ''}</td>
-        <td class="nowrap"><b>${esc(r.ref)}</b>${r.enquiry_ref ? `<div class="small muted">${esc(r.enquiry_ref)}</div>` : ''}</td>
+        <td class="nowrap"><b>${esc(r.ref)}</b>${r.doc_type === 'proforma' ? ' <span class="chip info" title="Proforma Invoice">PI</span>' : ''}${r.enquiry_ref ? `<div class="small muted">${esc(r.enquiry_ref)}</div>` : ''}</td>
         <td><b>${esc(r.company)}</b><div class="small muted">${esc([r.contact, r.city].filter(Boolean).join(' · '))}</div></td>
         <td class="small">${esc((r.lines || []).slice(0, 2).map(l => l.description).join('; '))}${r.n_lines > 2 ? ` +${r.n_lines - 2} more` : ''}</td>
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
@@ -1740,9 +1740,11 @@ async function viewQuotes() {
     { h: 'Status', v: r => QT_L[r.status], w: 11 }, { h: 'Reject reason', k: 'reject_reason', w: 18 }, { h: 'Valid until', k: 'valid_until', fmt: 'date', w: 12 }],
     QF.stage === 'manual' ? [] : shown, 'Bharat Steel — quotations');
   QDEF = d.defaults || QDEF;
-  if ($('#qNew')) $('#qNew').onclick = () => { const D = d.defaults || {}, v = new Date(Date.now() + (D.validityDays || 7) * 864e5).toISOString().slice(0, 10);
-    quoteEditor({ company: '', lines: [{ uom: 'MT', qty: '', rate: '' }], quote_date: today(), valid_until: v, owner_email: S.me.key, status: 'draft',
+  const newDoc = doc_type => { const D = d.defaults || {}, v = new Date(Date.now() + (D.validityDays || 7) * 864e5).toISOString().slice(0, 10);
+    quoteEditor({ doc_type, company: '', lines: [{ uom: 'MT', qty: '', rate: '' }], quote_date: today(), valid_until: v, owner_email: S.me.key, status: 'draft',
       terms: D.terms, delivery: D.delivery, payment: D.payment, gst_pct: D.gst_pct ?? 18 }); };
+  if ($('#qNew')) $('#qNew').onclick = () => newDoc('quote');
+  if ($('#qNewPI')) $('#qNewPI').onclick = () => newDoc('proforma');
   if ($('#qEnq')) $('#qEnq').onclick = () => pickEnquiryForQuote();
   if ($('#qOcr')) { $('#qOcr').onclick = () => $('#qFile').click(); $('#qFile').onchange = () => { const f = $('#qFile').files[0]; $('#qFile').value = ''; if (f) quoteFromFile(f); }; }
   const focus = S.hq.get('id'); if (focus) openQuote(+focus);
@@ -1982,7 +1984,12 @@ function quoteEditor(q0) {
       <td class="r b nowrap" data-amt style="min-width:110px">${inr2(0)}</td>
       <td>${ed ? `<button class="btn sm sec" data-del="${i}" title="Remove line">✕</button>` : ''}</td></tr>`;
   const st = q.status || 'draft';
-  modal(`<h2>${q.id ? esc(q.ref) : 'New quotation'} <span class="chip ${QT_C[st]}">${QT_L[st]}</span>${q.enquiry_ref ? ` <span class="small muted">for ${esc(q.enquiry_ref)}</span>` : ''}</h2>
+  q.doc_type = q.doc_type === 'proforma' ? 'proforma' : 'quote';
+  const DOCN = { quote: 'Quotation', proforma: 'Proforma Invoice' };
+  modal(`<h2>${q.id ? esc(q.ref) + ` <span class="chip ${q.doc_type === 'proforma' ? 'info' : ''}">${DOCN[q.doc_type]}</span>` : `New <span id="qDocT">${DOCN[q.doc_type].toLowerCase()}</span>`} <span class="chip ${QT_C[st]}">${QT_L[st]}</span>${q.enquiry_ref ? ` <span class="small muted">for ${esc(q.enquiry_ref)}</span>` : ''}</h2>
+    ${!q.id ? `<div class="toolbar" style="margin:-4px 0 10px;gap:6px"><span class="small b">Raise as:</span>
+      <button class="btn sm ${q.doc_type === 'quote' ? '' : 'sec'}" data-doct="quote">Quotation</button><button class="btn sm ${q.doc_type === 'proforma' ? '' : 'sec'}" data-doct="proforma">Proforma Invoice</button>
+      <span class="small muted">— a Quotation can later be revised into a Proforma Invoice (and back)</span></div>` : ''}
     ${kgFix.length ? `<div class="banner warn small" style="margin-bottom:8px"><b>Rates changed to per Kg</b> — ${esc(kgFix.slice(0, 6).join(' · '))}${kgFix.length > 6 ? ` · +${kgFix.length - 6} more` : ''}. Check and <b>Save</b>.</div>` : ''}
     <div id="qAskAll"></div>
     ${q._sap ? `<div class="banner ${q._sap.status === 'existing' ? 'ok' : 'info'} small" style="margin-bottom:8px">Read from <b>${esc(q.source_doc?.name || 'the document')}</b>${q.source_doc?.doc_ref ? ` (their ref ${esc(q.source_doc.doc_ref)})` : ''}. ${q._sap.status === 'existing' ? `Customer found in SAP: <b>${esc(q._sap.code)}</b>.` : q._sap.status === 'possible' ? `Possibly SAP customer <b>${esc(q._sap.code)}</b> — check.` : 'New customer (not in SAP).'} Check every line before saving — an enquiry is opened for it when you save.</div>` : ''}
@@ -2035,7 +2042,7 @@ function quoteEditor(q0) {
     <div class="err" id="qErr"></div>
     <div class="acts">
       ${q.id && st === 'draft' && canEdit() ? '<button class="btn danger" id="qDel">Delete draft</button>' : ''}
-      ${q.id && canEdit() && ['draft', 'sent', 'accepted', 'rejected', 'expired'].includes(st) ? '<button class="btn sec" id="qRev">↻ Revise (new version)</button>' : ''}
+      ${q.id && canEdit() && ['draft', 'sent', 'accepted', 'rejected', 'expired'].includes(st) ? `<button class="btn sec" id="qRev">↻ Revise (new version)</button><button class="btn sec" id="qRevT" data-to="${q.doc_type === 'proforma' ? 'quote' : 'proforma'}">↻ Revise as ${q.doc_type === 'proforma' ? 'Quotation' : 'Proforma Invoice'}</button>` : ''}
       ${q.id && canEdit() && ['sent', 'expired'].includes(st) ? '<button class="btn sec" id="qRej">Rejected…</button><button class="btn sec" id="qAcc">✓ Accepted (order received)</button>' : ''}
       <span class="sp"></span>
       <button class="btn sec" id="qView" title="Save and view the quotation PDF here, then send it">👁 View</button>
@@ -2156,7 +2163,7 @@ function quoteEditor(q0) {
     if (ask.length) { redraw(false); throw new Error(`Line ${ask.join(', ')}: choose Kg or MT for the quantity first`); }
     const big = bigQty();
     if (big.length && !confirm(`Please check the quantity:\n${big.map(b => `Line ${b.n}: ${num(b.qty).toLocaleString('en-IN')} MT`).join('\n')}\n\nThat is very large for one quotation — was it entered in Kg? Click OK to save as it is, Cancel to correct it.`)) return;
-    const body = { action: 'quote_save', id: q.id || null, enquiry_id: q.enquiry_id || null, lead_id: q.lead_id || null, card_code: q.card_code || null,
+    const body = { action: 'quote_save', id: q.id || null, doc_type: q.doc_type, enquiry_id: q.enquiry_id || null, lead_id: q.lead_id || null, card_code: q.card_code || null,
       create_enquiry: !!q.create_enquiry, source_doc: q.source_doc || null, mail_party_id: q.mail_party_id || null, mail_id: q.mail_id || null, ...readTop(),
       lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note, ftext: l.ftext, form: l.form, tpc: l.tpc, unit_ok: l.unit_ok })) };
     const r = await api('/api/crm', body);
@@ -2189,6 +2196,12 @@ function quoteEditor(q0) {
   if ($('#qSave')) $('#qSave').onclick = async () => { try { const r = await save(); toast(`${r.ref} saved`); closeModal(); route(); } catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qSend')) $('#qSend').onclick = async () => { try { const r = await save(); if (!r) return; sendQuoteModal(q.id); } catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qDel')) $('#qDel').onclick = async () => { if (!confirm(`Delete draft ${q.ref}?`)) return; await api('/api/crm', { action: 'quote_delete', id: q.id }); closeModal(); route(); };
+  $$('[data-doct]').forEach(b => b.onclick = () => { q.doc_type = b.dataset.doct; $$('[data-doct]').forEach(x => x.className = 'btn sm ' + (x.dataset.doct === q.doc_type ? '' : 'sec')); $('#qDocT').textContent = DOCN[q.doc_type].toLowerCase(); });
+  if ($('#qRevT')) $('#qRevT').onclick = async () => {
+    const to = $('#qRevT').dataset.to;
+    if (!confirm(`Make ${DOCN[to]} from ${q.ref}? It gets its own ${to === 'proforma' ? 'PI' : 'QT'} number as a new draft; ${q.ref} stays on record as "Revised".`)) return;
+    try { if (ed) await save(); const r = await api('/api/crm', { action: 'quote_revise', id: q.id, to_type: to }); toast(`${r.ref} (${DOCN[to]}) created — check and send it`); openQuote(r.id); }
+    catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qRev')) $('#qRev').onclick = async () => {
     if (!confirm(`Make a new revision of ${q.ref}? This one stays on record as "Revised".`)) return;
     try { if (ed) await save(); const r = await api('/api/crm', { action: 'quote_revise', id: q.id }); toast(`${r.ref} created — edit and send it`); openQuote(r.id); }
@@ -2267,7 +2280,7 @@ function leadFuModal(l, back) {
 
 async function sendQuoteModal(id) {
   const r = await api('/api/crm', { action: 'quote_get', id }), q = r.quote;
-  modal(`<h2>Send ${esc(q.ref)}</h2>
+  modal(`<h2>Send ${q.doc_type === 'proforma' ? 'Proforma Invoice' : 'quotation'} ${esc(q.ref)}</h2>
     <p class="small muted">${esc(q.company)} · <b>${inr2(q.total)}</b> incl. GST · valid till ${fdate(q.valid_until)}. Email carries the PDF; WhatsApp carries a link to it (template <code>bsc_quotation</code>).</p>
     <div class="fg"><div class="f"><label><input type="checkbox" id="sqE" ${q.email ? 'checked' : ''}> Email</label><input id="sqEm" value="${esc(q.email || '')}" placeholder="customer@company.com"></div>
       <div class="f"><label><input type="checkbox" id="sqW" ${q.phone ? 'checked' : ''}> WhatsApp</label><input id="sqPh" value="${esc(q.phone || '')}" placeholder="10-digit mobile"></div></div>
