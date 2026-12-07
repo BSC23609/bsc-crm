@@ -33,17 +33,18 @@ export async function previousOwner(sql, x) {
 }
 
 // First owner by channel (Dec 2026): every online lead (website form, Google Ads form, WhatsApp / WATI) goes to Vijayalakshmi,
-// every mail to info@ to Varsha. Admin → WATI → "First owner of new leads" can change or switch this off ('' = off,
+// every mail to info@ to Varsha (mails into VB's mailbox, or sent by VB: Aarthi). Admin → WATI → "First owner of new leads" can change the person ('' = off for online leads only,
 // then the old rules apply: same customer → previous owner, else by category). Not set yet → found by name.
 const CH_DEFAULT = { online: 'vijayalakshmi', mail: 'varsha' };
 export async function channelOwner(sql, cfg, kind) {
   const set = cfg?.wati?.[kind + 'Owner'];
-  if (set === '') return null;
-  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker')`;
-  if (set) return staff.some(u => u.k === set) ? set : null;
+  // Dec 2026: every mail into info@ goes to Varsha — "off" is not allowed for mail any more
+  if (set === '' && kind !== 'mail') return null;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY id`;
+  if (set && staff.some(u => u.k === set)) return set;
   const want = CH_DEFAULT[kind];
   const hit = staff.filter(u => String(u.name || '').toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/).includes(want));
-  return hit.length === 1 ? hit[0].k : null;
+  return hit.length ? hit[0].k : null;
 }
 
 // lead / form source text -> the Enquiries source list
