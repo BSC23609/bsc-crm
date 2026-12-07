@@ -1853,9 +1853,9 @@ const QFORMS = ['Bend', 'Std/Full Length', 'Cut Length', 'Coil', 'Sheet/Plate', 
 // Tonnage per piece the way SAP works it out: item size + the Free text length (e.g. "HR COIL 5MMX1250" + "X6300"
 // → 5 × 1250 × 6300 mm × 7.85 = 0.309 MT; section kg/m × length). Null when the size is not readable.
 // Form "Std/Full Length" with no length typed = standard 12 m, as SAP does (22.3 kg/m channel × 12 m = 0.2676 MT a piece)
-const STD_LEN = 'X12000';
-const isStd = form => /^std|full\s*length/i.test(String(form || ''));
-const effLen = (desc, ftext, form) => String(ftext || '').trim() || !isStd(form) || (pieceWeight(String(desc || ''), desc, '')?.mt) ? ftext : STD_LEN;
+// Structurals (priced per metre) with no length typed: Std/Full Length = 12 m, Cut to Length / Cut Length = 6 m
+const formLen = form => /^std|full\s*length/i.test(String(form || '')) ? 'X12000' : /cut/i.test(String(form || '')) ? 'X6000' : '';
+const effLen = (desc, ftext, form) => String(ftext || '').trim() || !formLen(form) || (pieceWeight(String(desc || ''), desc, '')?.mt) ? ftext : formLen(form);
 function sapPieceMt(desc, ftext, form) {
   ftext = effLen(desc, ftext, form);
   const w = pieceWeight(`${desc || ''} ${ftext || ''}`, desc, ftext);
@@ -1863,12 +1863,12 @@ function sapPieceMt(desc, ftext, form) {
 }
 // the line under the item: "4.5 × 6 = 0.0270 MT per piece" (× Nos = Qty)
 function wtText(desc, ftext, nos, form) {
-  const std = effLen(desc, ftext, form) === STD_LEN && !String(ftext || '').trim(); ftext = effLen(desc, ftext, form);
+  const std = !String(ftext || '').trim() && effLen(desc, ftext, form) ? (effLen(desc, ftext, form) === 'X12000' ? 12 : 6) : 0; ftext = effLen(desc, ftext, form);
   const w = pieceWeight(`${desc || ''} ${ftext || ''}`, desc, ftext);
   if (!w) return '';
   if (!w.mt) return `⚠ ${+(+w.kgm).toFixed(2)} kg/m — type the length in Free text (e.g. X6000 = 6 m); Qty is worked out from it`;
   const n = Number(nos) > 0 ? ` · ${Number(nos)} nos = ${(Math.round(w.mt * 10000) / 10000 * Number(nos)).toFixed(3)} MT` : '';
-  return `${w.calc}${n}${std ? ' (standard 12 m length — type the length in Free text if different)' : ''}`;
+  return `${w.calc}${n}${std ? ` (${std === 12 ? 'standard' : 'cut to length'} ${std} m — type the length in Free text if different)` : ''}`;
 }
 // red Free-text box + red note while a per-metre item has no length (so Qty cannot be worked out)
 function lenMark(tr) {
