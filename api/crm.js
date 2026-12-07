@@ -288,6 +288,17 @@ export default route(async (req, res) => {
 
 
   /* ---------- WhatsApp / email: setup status, test send, log (Ledger forms, Receivables, Feedback) ---------- */
+  if (b.action === 'delivery_log') {   // every WhatsApp / email the CRM sent, with its delivery status
+    const q = clean(b.q, 80), via = ['whatsapp', 'email'].includes(b.via) ? b.via : null, st = clean(b.status, 20) || null;
+    const rows = await sql`SELECT id, at, via, kind, to_addr, subject, ok, status, status_at, detail FROM crm_msg_log
+      WHERE (${via}::text IS NULL OR via = ${via}) AND (${st}::text IS NULL OR status = ${st})
+        AND (${q} = '' OR to_addr ILIKE ${'%' + q + '%'} OR subject ILIKE ${'%' + q + '%'} OR kind ILIKE ${'%' + q + '%'})
+      ORDER BY id DESC LIMIT 500`;
+    const [c] = await sql`SELECT count(*) FILTER (WHERE at > now() - interval '7 days')::int AS week,
+      count(*) FILTER (WHERE at > now() - interval '7 days' AND status IN ('failed', 'bounced'))::int AS bad,
+      count(*) FILTER (WHERE at > now() - interval '7 days' AND status IN ('delivered', 'read', 'replied'))::int AS delivered FROM crm_msg_log`;
+    return send(res, 200, { rows, counts: c });
+  }
   if (b.action === 'msg_log') {
     const kind = ['kyc', 'ar', 'feedback'].includes(b.kind) ? b.kind : 'kyc';
     const E = (k, d) => String(process.env[k] || d).trim();
@@ -400,7 +411,7 @@ export default route(async (req, res) => {
   if (b.action === 'quote_list') {
     const rows = await sql`SELECT q.id, q.ref, q.base_ref, q.rev, q.doc_type, q.enquiry_id, e.ref AS enquiry_ref, q.card_code, q.company, q.contact, q.city, q.quote_date, q.valid_until,
         q.status, q.total::float AS total, q.subtotal::float AS subtotal, q.total_qty::float AS total_qty, q.owner_email, q.sent_at, q.decided_at, q.reject_reason,
-        q.viewed_at, COALESCE(q.data_viewed, 0) AS views, q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at,
+        q.viewed_at, COALESCE(q.data_viewed, 0) AS views, q.sent_log, q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at,
         (SELECT COALESCE(a.follow_up_ts, a.follow_up_at::timestamptz) FROM crm_activities a WHERE a.quote_id = q.id AND NOT a.done ORDER BY a.id DESC LIMIT 1) AS fu_at
       FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id ORDER BY q.created_at DESC LIMIT 3000`;
     // quotes entered on an enquiry by hand (no CRM quotation made for it)

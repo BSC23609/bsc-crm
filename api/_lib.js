@@ -561,6 +561,10 @@ export function ensureSchema() {
     await sql`CREATE TABLE IF NOT EXISTS crm_item_alias (phrase TEXT NOT NULL, item_code TEXT NOT NULL, n INT NOT NULL DEFAULT 1, last_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (phrase, item_code))`;
     // GSTIN lookups (GST portal via Apify), cached so the same GSTIN is never paid for twice within 90 days
     await sql`CREATE TABLE IF NOT EXISTS crm_gst_cache (gstin TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    await sql`CREATE TABLE IF NOT EXISTS crm_msg_log (id BIGSERIAL PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now(), via TEXT NOT NULL, kind TEXT, to_addr TEXT, subject TEXT,
+      ok BOOLEAN, status TEXT, status_at TIMESTAMPTZ, detail TEXT, ext_id TEXT)`;
+    await sql`CREATE INDEX IF NOT EXISTS crm_msg_log_at ON crm_msg_log (at DESC)`;
+    await sql`CREATE INDEX IF NOT EXISTS crm_msg_log_ext ON crm_msg_log (ext_id)`;
     await sql`CREATE TABLE IF NOT EXISTS crm_gst_sess (sid TEXT PRIMARY KEY, cookie TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     // Dec 2026: WATI lead capture was never switched on (every WhatsApp message logged as "capture is off") — switched on once
     const [wc] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_wati_capture_on', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;

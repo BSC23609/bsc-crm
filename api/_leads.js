@@ -235,6 +235,21 @@ export async function handleWati(payload, { test = false, replayId = null } = {}
   const sql = getSql();
   const p = payload || {};
   const ev = String(p.eventType || '');
+  // delivery log: WATI status events for the messages we sent (tick these events in WATI → Webhooks)
+  const st = /fail/i.test(ev + (p.statusString || '')) ? 'failed' : /read/i.test(ev + (p.statusString || '')) ? 'read' : /deliver/i.test(ev + (p.statusString || '')) ? 'delivered'
+    : /replied/i.test(ev) ? 'replied' : null;
+  if (st && ev !== 'message') {
+    const ids = [p.localMessageId, p.id, p.whatsappMessageId].filter(Boolean).map(String), wa = waPhone(p.waId);
+    const rank = { sent: 0, delivered: 1, read: 2, replied: 3, failed: 9 };
+    let rows = ids.length ? await sql`SELECT id, status FROM crm_msg_log WHERE via = 'whatsapp' AND ext_id = ANY(${ids}) ORDER BY id DESC LIMIT 1` : [];
+    if (!rows.length && wa) rows = await sql`SELECT id, status FROM crm_msg_log WHERE via = 'whatsapp' AND right(regexp_replace(to_addr, '\D', '', 'g'), 10) = ${String(wa).slice(-10)}
+      AND at > now() - interval '3 days' AND ok ORDER BY id DESC LIMIT 1`;
+    const r = rows[0];
+    if (r && (st === 'failed' || (rank[st] ?? 0) > (rank[r.status] ?? 0)))
+      await sql`UPDATE crm_msg_log SET status = ${st}, status_at = now(), ok = ${st !== 'failed'},
+        detail = CASE WHEN ${st === 'failed'} THEN ${String(p.failedDetail || p.failedReason || p.statusString || 'failed').slice(0, 300)} ELSE detail END WHERE id = ${r.id}`;
+    return { result: r ? `delivery status ${st}` : `status ${st} (message not in the log)`, logged: false };
+  }
   if (!['message', 'newContactMessageReceived'].includes(ev)) return { result: `ignored (${ev || 'no eventType'})`, logged: false };
   if (p.owner === true || p.owner === 'true') return { result: 'ignored (our own outgoing message)', logged: false };
   const phone = waPhone(p.waId);

@@ -6,7 +6,7 @@ import nodemailer from 'nodemailer';
 import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { BSC_MARK } from './_logo.js';
-import { loadConfig } from './_lib.js';
+import { loadConfig, getSql } from './_lib.js';
 
 // WhatsApp template names: Admin → WATI override > Vercel env var > default
 export const TEMPLATES = {
@@ -156,7 +156,8 @@ export async function sendKycWhatsApp({ phone, name, company }) {
     if (!r.ok) return { ok: false, message: `WhatsApp failed: WATI HTTP ${r.status}${r.status === 401 ? ' (WATI_TOKEN wrong or expired)' : ''} ${text.slice(0, 120)}` };
     if (d.result === false || d.result === 'false' || d.validWhatsAppNumber === false)
       return { ok: false, message: 'WhatsApp failed: ' + waWhy(d, text, to) };
-    return { ok: true, message: 'WhatsApp sent to +' + to };
+    const rc = (d.receivers || [])[0] || {};
+    return { ok: true, message: 'WhatsApp sent to +' + to, ext_id: String(rc.localMessageId || d.localMessageId || d.id || d.messageId || '') || null };
   } catch (e) { return { ok: false, message: 'WhatsApp failed: ' + e.message }; }
 }
 
@@ -244,7 +245,26 @@ async function fitParams(template, params) {
   if (info.vars.every(n => n in params)) return info.vars.map(n => ({ name: n, value: String(params[n] ?? '') || '-' }));
   return info.vars.map((n, i) => ({ name: n, value: (n in params ? String(params[n]) : (ours[i]?.value ?? '')) || '-' }));   // never blank: WATI refuses blank text
 }
+// Delivery log (Dec 2026): every WhatsApp template and email the CRM sends. WhatsApp rows are moved on to delivered / read / failed by
+// WATI's status webhook; email rows to "bounced" when an Undeliverable report comes back to the mailbox (see _mail.js).
+const KIND = { crm_quote: 'Quotation', crm_ar: 'Payment reminder', crm_kyc: 'Ledger form', crm_fb: 'Feedback', crm_regret: 'Enquiry regret', crm_lead: 'Lead alert', crm: 'Other' };
+export async function logMsg(r) {
+  try {
+    await getSql()`INSERT INTO crm_msg_log (via, kind, to_addr, subject, ok, status, status_at, detail, ext_id)
+      VALUES (${r.via}, ${r.kind || null}, ${String(r.to || '').slice(0, 300)}, ${String(r.subject || '').slice(0, 300)}, ${!!r.ok}, ${r.ok ? 'sent' : 'failed'}, now(),
+        ${String(r.detail || '').slice(0, 500)}, ${r.ext_id || null})`;
+  } catch { /* logging never blocks sending */ }
+}
+const subjKind = s => /quotation|proforma/i.test(s) ? 'Quotation' : /reminder|outstanding|overdue|statement/i.test(s) ? 'Payment reminder' : /ledger/i.test(s) ? 'Ledger form'
+  : /feedback/i.test(s) ? 'Feedback' : /regret/i.test(s) ? 'Enquiry regret' : /lead|enquiry/i.test(s) ? 'Lead / enquiry' : 'Other';
+
 export async function watiTemplate(phone, template, params, tag = 'crm') {
+  const res = await watiTemplate0(phone, template, params, tag);
+  await logMsg({ via: 'whatsapp', kind: KIND[tag] || KIND[String(tag).replace(/_.*$/, '')] || tag, to: waNumber(phone) ? '+' + waNumber(phone) : phone, subject: (await watiTplVars(template).catch(() => null))?.name || template,
+    ok: res.ok, detail: res.ok ? '' : res.message, ext_id: res.ext_id });
+  return res;
+}
+async function watiTemplate0(phone, template, params, tag = 'crm') {
   if (!whatsappReady()) return { ok: false, message: 'WhatsApp is not set up (WATI_* settings)' };
   const to = waNumber(phone);
   if (!to) return { ok: false, message: 'No valid mobile number' };
@@ -328,8 +348,17 @@ async function graphSend(m) {
   throw await gFail(r, 'send');
 }
 // every customer mail goes through here: SMTP when it works, else Graph
-function mailer() {
+// every mail through here is written to the delivery log (sendThreaded logs its own, so it calls mailer(true))
+function mailer(nolog = false) {
   return { sendMail: async m => {
+    if (nolog) return mailer0(m);
+    const to = [m.to, m.cc].flat().filter(Boolean).map(x => typeof x === 'string' ? x : x.address).join(', ');
+    try { const r = await mailer0(m); await logMsg({ via: 'email', kind: subjKind(m.subject || ''), to, subject: m.subject, ok: true }); return r; }
+    catch (e) { await logMsg({ via: 'email', kind: subjKind(m.subject || ''), to, subject: m.subject, ok: false, detail: e.message }); throw e; }
+  } };
+}
+async function mailer0(m) {
+  {
     let smtpErr = null;
     if (smtpReady()) { try { return await smtp().sendMail(m); } catch (e) { smtpErr = e; _tx = null; } }
     if (graphReady()) {
@@ -337,7 +366,7 @@ function mailer() {
       catch (e) { throw new Error(smtpErr ? `SMTP: ${String(smtpErr.message).slice(0, 120)} · ${e.message}` : e.message); }
     }
     throw smtpErr || new Error('Email is not set up');
-  } };
+  }
 }
 // Regret / any plain staff-written mail to a customer, from the info@ mailbox
 // thread: { id (internetMessageId), graph_id } of the customer's mail — the regret then goes as a reply in that same mail thread
@@ -351,7 +380,12 @@ export async function sendPlainEmail({ to, cc, subject, text, replyTo, thread })
 }
 // Send as a reply in the customer's own mail thread when we know their mail (Outlook reply via Microsoft 365,
 // else SMTP with In-Reply-To / References); a normal new mail otherwise.
-async function sendThreaded({ list, ccl = [], subject, text, html, replyTo, thread, attachments = [], fromBox = null }) {
+async function sendThreaded(o) {
+  const r = await sendThreaded0(o);
+  await logMsg({ via: 'email', kind: subjKind(o.subject || ''), to: [...(o.list || []), ...(o.ccl || [])].join(', '), subject: o.subject, ok: r.ok, detail: r.ok ? (r.threaded ? 'in the customer\'s mail thread' : '') : r.message });
+  return r;
+}
+async function sendThreaded0({ list, ccl = [], subject, text, html, replyTo, thread, attachments = [], fromBox = null }) {
   try {
     const from = env('SMTP_FROM', 'info@bharatsteels.in');
     let gErr = null;
@@ -367,7 +401,7 @@ async function sendThreaded({ list, ccl = [], subject, text, html, replyTo, thre
     if (fromBox) {
       const hdr = thread?.id ? { inReplyTo: thread.id, references: thread.id } : {};
       const cc2 = [...new Set([...ccl, fromBox])];
-      await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: fromBox, to: list, cc: cc2, subject, text, html, ...hdr, ...(attachments.length ? { attachments } : {}) });
+      await mailer(true).sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: fromBox, to: list, cc: cc2, subject, text, html, ...hdr, ...(attachments.length ? { attachments } : {}) });
       return { ok: true, threaded: !!thread?.id, message: `Sent from ${from} (could not send from ${fromBox}${gErr ? ': ' + String(gErr.message).slice(0, 120) : ' — Microsoft 365 sending is not set up'}), ${fromBox} copied, to ${list.join(', ')}` };
     }
     if (thread?.graph_id && graphReady()) {
@@ -376,7 +410,7 @@ async function sendThreaded({ list, ccl = [], subject, text, html, replyTo, thre
     }
     // SMTP (or Graph sendMail) with In-Reply-To / References, so the customer's mail app still files it in the same thread
     const hdr = thread?.id ? { inReplyTo: thread.id, references: thread.id } : {};
-    await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: replyTo || from, to: list, ...(ccl.length ? { cc: ccl } : {}), subject, text, html, ...hdr,
+    await mailer(true).sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: replyTo || from, to: list, ...(ccl.length ? { cc: ccl } : {}), subject, text, html, ...hdr,
       ...(attachments.length ? { attachments } : {}) });
     return { ok: true, threaded: !!thread?.id, message: (thread?.id ? 'Sent as a reply to the customer\'s mail, to ' : 'Email sent to ') + list.join(', ') + (gErr ? ` (Outlook thread reply failed: ${String(gErr.message).slice(0, 120)})` : '') };
   } catch (e) {

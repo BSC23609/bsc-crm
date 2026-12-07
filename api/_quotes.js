@@ -303,7 +303,8 @@ export async function sendQuote(sql, cfg, me, id, opt) {
     if (!to.phone) out.push({ via: 'whatsapp', ok: false, message: 'No mobile number' });
     else out.push({ via: 'whatsapp', ...(await sendQuoteWhatsApp(to.phone, { name: (q.contact || 'Sir / Madam').split(' ')[0], ref: q.ref, total: q.total, valid: q.valid_until, link, proforma: q.doc_type === 'proforma' })) });
   }
-  const log = out.map(x => ({ via: x.via, ok: x.ok, message: x.message, at: new Date().toISOString(), by: me.email }));
+  const log = out.map(x => ({ via: x.via, ok: x.ok, message: x.message, at: new Date().toISOString(), by: me.email, by_name: me.name || '',
+    to: x.via === 'email' ? to.email || '' : to.phone || '', ...(x.via === 'whatsapp' ? { pdf: !!x.pdf } : {}) }));
   const anyOk = out.some(x => x.ok);
   await sql`UPDATE crm_quotes SET sent_log = sent_log || ${JSON.stringify(log)}::jsonb,
     status = CASE WHEN ${anyOk} AND status = 'draft' THEN 'sent' ELSE status END,

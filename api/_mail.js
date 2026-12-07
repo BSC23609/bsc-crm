@@ -298,6 +298,12 @@ async function handle(sql, M, m, stats, opt = {}) {
   if (seen && seen.status !== 'error') return;
   const from = (m.from?.emailAddress?.address || m.sender?.emailAddress?.address || '').toLowerCase(), fromName = m.from?.emailAddress?.name || '';
   const bodyText = tidy(m.body?.contentType === 'html' ? htmlToText(m.body?.content) : m.body?.content);
+  // delivery log: an "Undeliverable" report for a mail the CRM sent → that mail is marked bounced
+  if (/^(undeliverable|delivery (status notification|has failed)|mail delivery (failed|subsystem)|returned mail|failure notice)/i.test(m.subject || '') || /mailer-daemon|postmaster|microsoftexchange/i.test(from)) {
+    const addrs = [...new Set((bodyText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || []).map(a => a.toLowerCase()).filter(a => !/bharatsteels\.in$|mailer-daemon|postmaster|microsoft|outlook\.com$/.test(a)))].slice(0, 5);
+    for (const a of addrs) await sql`UPDATE crm_msg_log SET status = 'bounced', ok = false, status_at = now(), detail = ${'Bounced: ' + clean(String(m.subject || ''), 150)}
+      WHERE id = (SELECT id FROM crm_msg_log WHERE via = 'email' AND lower(to_addr) LIKE ${'%' + a + '%'} AND at > now() - interval '7 days' AND status <> 'bounced' ORDER BY id DESC LIMIT 1)`.catch(() => null);
+  }
   const base = { id, graph: m.id, at: m.receivedDateTime, from, fromName, subject: clean(m.subject, 300), snippet: clean(bodyText, 400), att: !!m.hasAttachments };
   const BOX = opt.mailbox || G().mailbox, boxCol = opt.mailbox || null;
   const save = (status, reason, extra = {}) => sql`INSERT INTO crm_mail (id, graph_id, received_at, from_email, from_name, subject, snippet, has_attachments, attachments, status, reason,

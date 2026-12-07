@@ -1711,7 +1711,7 @@ async function viewQuotes() {
     const hidNote = hid.length && (q || QF.owner) ? `<div class="banner small" style="margin-bottom:8px">${hid.length} more quotation${hid.length === 1 ? '' : 's'}${q ? ' matching your search' : ''} ${hid.length === 1 ? 'is' : 'are'} hidden by the ${[QF.stage !== 'all' ? 'Status' : '', QF.owner ? 'Owner (' + esc(staffName(QF.owner)) + ')' : ''].filter(Boolean).join(' / ')} filter${hid.length <= 3 ? ` — ${hid.slice(0, 3).map(r => `<b>${esc(r.ref)}</b> ${esc(r.company)} (${QT_L[r.status] || r.status}, ${esc(staffName(r.owner_email))})`).join('; ')}` : ''}. <a href="#" id="qAllF">Show all</a></div>` : '';
     $('#qt').innerHTML = hidNote + (shown.length ? `<div class="tw"><table><tr><th>Date</th><th>Quotation</th><th>Company</th><th>Items</th><th class="r">Qty (MT)</th><th class="r">Total (incl. GST)</th><th>Owner</th><th>Status</th><th>Valid until</th><th></th></tr>
       ${shown.map(r => { const a = age(r); const exp = r.status === 'sent' && r.valid_until && d10(r.valid_until) < today(); return `<tr class="click" data-qid="${r.id}">
-        <td class="nowrap">${fdate(r.quote_date)}${r.status === 'sent' && a !== null ? `<div class="small ${a > 7 ? 'err' : 'muted'}">sent ${a}d ago</div>` : ''}</td>
+        <td class="nowrap">${fdate(r.quote_date)}${r.status === 'sent' && a !== null ? `<div class="small ${a > 7 ? 'err' : 'muted'}">sent ${a}d ago</div>` : ''}${(r.sent_log || []).length ? `<div><a href="#" class="small" data-qlog="${r.id}" title="Send log — WhatsApp and email">📨 ${r.sent_log.length} send${r.sent_log.length > 1 ? 's' : ''}${r.sent_log.some(x => !x.ok) ? ' ⚠️' : ''}</a></div>` : ''}</td>
         <td class="nowrap"><b>${esc(r.ref)}</b>${r.doc_type === 'proforma' ? ' <span class="chip info" title="Proforma Invoice">PI</span>' : ''}${r.enquiry_ref ? `<div class="small muted">${esc(r.enquiry_ref)}</div>` : ''}</td>
         <td><b>${esc(r.company)}</b><div class="small muted">${esc([r.contact, r.city].filter(Boolean).join(' · '))}</div></td>
         <td class="small">${esc((r.lines || []).slice(0, 2).map(l => l.description).join('; '))}${r.n_lines > 2 ? ` +${r.n_lines - 2} more` : ''}</td>
@@ -1721,7 +1721,8 @@ async function viewQuotes() {
         <td>${canEdit() && ['sent', 'accepted'].includes(r.status) ? `<button class="btn sm sec" data-qfu="${r.id}" title="Set the date and time to follow up — the quote owner gets a WhatsApp reminder" style="margin-bottom:4px">📅 ${r.fu_at ? 'Follow-up' : 'Fix Follow-up'}</button><br>` : ''}${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
       : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`);
     if ($('#qAllF')) $('#qAllF').onclick = e => { e.preventDefault(); $('#qs').value = 'all'; $('#qo').value = ''; draw(); };
-    $$('[data-qid]').forEach(r => r.onclick = e => { if (!e.target.closest('button')) openQuote(+r.dataset.qid); });
+    $$('[data-qid]').forEach(r => r.onclick = e => { if (!e.target.closest('button') && !e.target.closest('[data-qlog]')) openQuote(+r.dataset.qid); });
+    $$('[data-qlog]').forEach(x => x.onclick = e => { e.preventDefault(); e.stopPropagation(); const q = d.rows.find(r => r.id === +x.dataset.qlog); if (q) sendLogModal(q); });
     $$('[data-qdel]').forEach(b => b.onclick = async () => {
       if (!confirm(`Delete ${b.dataset.ref} for good? This cannot be undone.`)) return;
       try { await api('/api/crm', { action: 'quote_delete', id: +b.dataset.qdel }); toast(`${b.dataset.ref} deleted`); route(); } catch (err) { toast(err.message, 5000); }
@@ -2038,7 +2039,7 @@ function quoteEditor(q0) {
       </div>
       <div class="card" style="margin:0;align-self:start" id="qTot"></div>
     </div>
-    ${q.id ? `<div class="small muted" style="margin-top:6px">${(q.sent_log || []).map(x => `${x.ok ? '✅' : '⚠️'} ${esc(x.message)} — ${fdt(x.at)}`).join('<br>')}</div>
+    ${q.id ? `<div class="small" style="margin-top:6px">${(q.sent_log || []).length ? `<a href="#" id="qLog">📨 Send log (${q.sent_log.length})</a> · last: ${(x => `${x.ok ? '✅' : '⚠️'} ${x.via === 'email' ? 'Email' : 'WhatsApp'} ${fdt(x.at)}`)(q.sent_log[q.sent_log.length - 1])}` : '<span class="muted">📨 Not sent yet</span>'}</div>
       ${(q._revisions || []).length > 1 ? `<div class="small" style="margin-top:4px">Revisions: ${q._revisions.map(r => r.id === q.id ? `<b>${esc(r.ref)}</b>` : `<a href="#" data-rev="${r.id}">${esc(r.ref)}</a> (${QT_L[r.status]})`).join(' · ')}</div>` : ''}` : ''}
     <div class="err" id="qErr"></div>
     <div class="acts">
@@ -2199,6 +2200,7 @@ function quoteEditor(q0) {
     } catch (e) { $('#qErr').textContent = e.message; btn.disabled = false; btn.textContent = '👁 View'; }
   };
   if ($('#qSave')) $('#qSave').onclick = async () => { try { const r = await save(); toast(`${r.ref} saved`); closeModal(); route(); } catch (e) { $('#qErr').textContent = e.message; } };
+  if ($('#qLog')) $('#qLog').onclick = e => { e.preventDefault(); sendLogModal(q); };
   if ($('#qSend')) $('#qSend').onclick = async () => { try { const r = await save(); if (!r) return; sendQuoteModal(q.id); } catch (e) { $('#qErr').textContent = e.message; } };
   if ($('#qDel')) $('#qDel').onclick = async () => { if (!confirm(`Delete draft ${q.ref}?`)) return; await api('/api/crm', { action: 'quote_delete', id: q.id }); closeModal(); route(); };
   $$('[data-doct]').forEach(b => b.onclick = () => { q.doc_type = b.dataset.doct; $$('[data-doct]').forEach(x => x.className = 'btn sm ' + (x.dataset.doct === q.doc_type ? '' : 'sec')); $('#qDocT').textContent = DOCN[q.doc_type].toLowerCase(); });
@@ -3192,8 +3194,33 @@ async function viewAdmin() {
   loading();
   const [u, c] = await Promise.all([api('/api/users', { action: 'list' }), api('/api/users', { action: 'config' })]);
   const cfg = c.config, slpOpts = u.slps.map(s => [s.slp_code, `${s.slp_name || 'Code ' + s.slp_code} (${s.customers})`]);
-  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['web', 'Website & Google Ads'], ['quote', 'Quotation'], ['weights', 'SAP item weights'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
+  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['web', 'Website & Google Ads'], ['quote', 'Quotation'], ['weights', 'SAP item weights'], ['dlog', 'Delivery log'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
   $$('[data-ad]').forEach(b => b.onclick = () => { ADtab = b.dataset.ad; viewAdmin(); });
+  if (ADtab === 'dlog') {   // every WhatsApp / email the CRM sent, with delivery status from WATI and bounce reports
+    let f = { q: '', via: '', status: '' };
+    const ST = { sent: ['Sent', ''], delivered: ['✓✓ Delivered', 'ok'], read: ['✓✓ Read', 'ok'], replied: ['↩ Replied', 'ok'], failed: ['✕ Failed', 'bad'], bounced: ['✕ Bounced', 'bad'] };
+    const load = async () => {
+      const d = await api('/api/crm', { action: 'delivery_log', ...f });
+      $('#dlS').innerHTML = `Last 7 days: <b>${d.counts.week}</b> sent · <b style="color:var(--ok)">${d.counts.delivered}</b> delivered / read · <b style="color:var(--bad)">${d.counts.bad}</b> failed / bounced`;
+      $('#dlT').innerHTML = `<tr><th>When</th><th>Via</th><th>What</th><th>To</th><th>Template / subject</th><th>Status</th><th>Detail</th></tr>` + (d.rows.map(r => `<tr>
+        <td class="nowrap small">${fdt(r.at)}</td><td>${r.via === 'whatsapp' ? '💬 WhatsApp' : '✉️ Email'}</td><td class="small">${esc(r.kind || '')}</td>
+        <td class="small" style="max-width:220px;word-break:break-all">${esc(r.to_addr || '')}</td><td class="small" style="max-width:260px">${esc(r.subject || '')}</td>
+        <td class="nowrap"><span class="chip ${(ST[r.status] || ['', ''])[1]}">${esc((ST[r.status] || [r.status])[0])}</span>${r.status_at && r.status !== 'sent' && r.status !== 'failed' ? `<div class="small muted">${fdt(r.status_at)}</div>` : ''}</td>
+        <td class="small err" style="max-width:280px">${esc(r.detail || '')}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Nothing sent yet.</td></tr>');
+    };
+    $('#adb').innerHTML = `<div class="card"><h2>Delivery log <span class="small muted">— every WhatsApp and email sent by the CRM</span></h2>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin:8px 0"><input id="dlQ" placeholder="Search number, email, template, subject…" style="width:280px">
+        <select id="dlV"><option value="">WhatsApp + Email</option><option value="whatsapp">WhatsApp</option><option value="email">Email</option></select>
+        <select id="dlSt"><option value="">Any status</option>${Object.entries(ST).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select>
+        <button class="btn sec" id="dlR">↻ Refresh</button></div>
+      <div class="small muted" id="dlS" style="margin-bottom:8px"></div>
+      <div style="overflow:auto"><table class="tbl" id="dlT"></table></div>
+      <p class="small muted" style="margin-top:10px">WhatsApp: <b>Sent</b> = accepted by WATI; <b>Delivered</b> / <b>Read</b> come from WATI — in WATI → Webhooks, tick the message status events (Delivered, Read, Failed) for the CRM webhook.
+      Email: <b>Sent</b> = accepted by Microsoft 365; <b>Bounced</b> when an "Undeliverable" report comes back to info@bharatsteels.in (email has no read receipt).</p></div>`;
+    let tm; $('#dlQ').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { f.q = e.target.value.trim(); load(); }, 350); };
+    $('#dlV').onchange = e => { f.via = e.target.value; load(); }; $('#dlSt').onchange = e => { f.status = e.target.value; load(); }; $('#dlR').onclick = load;
+    return load();
+  }
   if (ADtab === 'weights') {   // how SAP gives the tonnage of each item (UoM group, sales weight, user-defined fields)
     const d = await api('/api/crm', { action: 'item_weights' });
     const withW = d.rows.filter(r => r.wt).length;
@@ -3541,4 +3568,23 @@ function brokerLead(l) {
       S.mBase = null; closeModal(); toast(r.created ? 'Lead saved and sent to the BSC sales team' : 'Lead saved'); brokerHome();
     } catch (e) { $('#bkErr').textContent = e.message; $('#bkGo').disabled = false; }
   };
+}
+
+
+// Send log of a quotation / proforma invoice: every WhatsApp and email send, newest first
+function sendLogModal(q) {
+  const L = [...(q.sent_log || [])].reverse();
+  const okW = L.filter(x => x.via === 'whatsapp' && x.ok).length, okE = L.filter(x => x.via === 'email' && x.ok).length;
+  const prev = $('#modal') && !$('#modal').classList.contains('hidden') ? $('#mBody').innerHTML : null;
+  const html = `<h2>📨 Send log — ${esc(q.ref)}</h2>
+    <p class="small muted">${esc(q.company || '')} · WhatsApp sent ${okW}× · Email sent ${okE}×${L.some(x => !x.ok) ? ` · <span class="err">${L.filter(x => !x.ok).length} failed</span>` : ''}</p>
+    <div style="overflow:auto"><table class="tbl"><tr><th>Date &amp; time</th><th>Via</th><th>To</th><th>Sent by</th><th>Result</th></tr>
+    ${L.map(x => `<tr><td class="nowrap">${fdt(x.at)}</td>
+      <td class="nowrap">${x.via === 'email' ? '✉️ Email' : '💬 WhatsApp'}${x.via === 'whatsapp' && x.ok ? `<div class="small muted">${x.pdf ? 'PDF attached' : 'as link'}</div>` : ''}</td>
+      <td class="small">${esc(x.to || '—')}</td><td class="small">${esc(x.by_name || staffName(x.by) || x.by || '')}</td>
+      <td class="small">${x.ok ? '<span class="chip ok">✓ Sent</span>' : '<span class="chip bad">✗ Failed</span>'}<div class="muted">${esc(x.message || '')}</div></td></tr>`).join('')
+      || '<tr><td colspan="5" class="empty">Not sent yet.</td></tr>'}</table></div>
+    <div class="acts"><span class="sp"></span><button class="btn sec" id="slBack">${prev ? '← Back' : 'Close'}</button></div>`;
+  if (prev) { $('#mBody').innerHTML = html; $('#slBack').onclick = () => openQuote(q.id); }
+  else { modal(html); $('#slBack').onclick = () => closeModal(); }
 }
