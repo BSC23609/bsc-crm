@@ -1501,17 +1501,22 @@ function gstAuto(f) {
     let r; try { r = await api('/api/crm', { action: 'gst_lookup', gstin: g }); } catch (e) { box.innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
     if (gi.value.toUpperCase() !== g) return;
     if (!r.ok) { box.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
-    const x = r.gst, sp = r.sap;
-    const v = { company: (x && (x.legal_name || x.trade_name)) || sp?.name || '', address: (x && x.address) || sp?.address || '', city: (x && x.city) || sp?.city || '',
-      state: (x && x.state) || sp?.state || r.state || '', pincode: (x && x.pincode) || sp?.pincode || '' };
+    const x = r.gst, sp = r.sap, ow = r.own;
+    const v = { company: (x && (x.legal_name || x.trade_name)) || sp?.name || ow?.name || '', address: (x && x.address) || sp?.address || ow?.address || '', city: (x && x.city) || sp?.city || ow?.city || '',
+      state: (x && x.state) || sp?.state || ow?.state || r.state || '', pincode: (x && x.pincode) || sp?.pincode || ow?.pincode || '',
+      contact: ow?.contact || '', phone: ow?.phone || '', email: ow?.email || '' };
     const diff = [];
+    for (const k of ['contact', 'phone', 'email']) { const el = f[k] && $(f[k]); if (el && v[k] && !el.value.trim()) { el.value = v[k]; el.dispatchEvent(new Event('input')); } }
     for (const k of ['company', 'address', 'city', 'state', 'pincode']) { const el = f[k] && $(f[k]); if (!el || !v[k]) continue;
-      if (!el.value.trim()) { el.value = v[k]; el.dispatchEvent(new Event('input')); } else if (el.value.trim().toLowerCase() !== String(v[k]).toLowerCase()) diff.push(k); }
+      // the GSTIN's first two digits fix the state, so State always follows it (replaces the form's default "Tamil Nadu")
+      if (!el.value.trim() || (k === 'state' && r.state)) { const nv = k === 'state' && r.state ? r.state : v[k]; if (el.value !== nv) { el.value = nv; el.dispatchEvent(new Event('input')); } }
+      else if (el.value.trim().toLowerCase() !== String(v[k]).toLowerCase()) diff.push(k); }
     box.innerHTML = [
       sp ? `<span class="chip ok">In SAP</span> <a href="#/c/${encodeURIComponent(sp.card_code)}">${esc(sp.name)} (${esc(sp.card_code)})</a>` : '',
       x ? `<span class="chip ${/active/i.test(x.status || '') ? 'ok' : 'bad'}">GST ${esc(x.status || '?')}</span> <b>${esc(x.legal_name || '')}</b>${x.trade_name && x.trade_name !== x.legal_name ? ` · trade name ${esc(x.trade_name)}` : ''}${x.constitution ? ` · ${esc(x.constitution)}` : ''}` : '',
-      !x && !sp ? `<span class="muted">${esc(r.note || 'No details found')} · state ${esc(r.state)}, PAN ${esc(r.pan)}</span>` : '',
-      diff.length ? `<a href="#" class="gstuse">Use GST details for ${diff.join(', ')}</a>` : ''].filter(Boolean).join('<br>');
+      !x && !sp && ow ? `<span class="chip info">Filled from ${esc(ow.from)}</span> <b>${esc(ow.name)}</b>` : '',
+      !x && !sp && !ow ? `<span class="muted">New GSTIN — not in SAP or any earlier form. State ${esc(r.state)} filled; type the other details. (PAN ${esc(r.pan)})</span>` : '',
+      diff.length ? `<a href="#" class="gstuse">Use ${x ? 'GST' : sp ? 'SAP' : 'these'} details for ${diff.join(', ')}</a>` : ''].filter(Boolean).join('<br>');
     const use = box.querySelector('.gstuse');
     if (use) use.onclick = e => { e.preventDefault(); diff.forEach(k => { const el = $(f[k]); el.value = v[k]; el.dispatchEvent(new Event('input')); }); use.remove(); };
   };
@@ -1946,11 +1951,11 @@ function quoteEditor(q0) {
     <div id="qAskAll"></div>
     ${q._sap ? `<div class="banner ${q._sap.status === 'existing' ? 'ok' : 'info'} small" style="margin-bottom:8px">Read from <b>${esc(q.source_doc?.name || 'the document')}</b>${q.source_doc?.doc_ref ? ` (their ref ${esc(q.source_doc.doc_ref)})` : ''}. ${q._sap.status === 'existing' ? `Customer found in SAP: <b>${esc(q._sap.code)}</b>.` : q._sap.status === 'possible' ? `Possibly SAP customer <b>${esc(q._sap.code)}</b> — check.` : 'New customer (not in SAP).'} Check every line before saving — an enquiry is opened for it when you save.</div>` : ''}
     <div class="fg">
+      <div class="f"><label>GSTIN <span class="muted small">— type it to fill the details</span></label><input id="qG" value="${esc(q.gstin || '')}" maxlength="15" style="text-transform:uppercase" placeholder="33AAAAA0000A1Z5"></div>
       <div class="f" style="grid-column:span 2"><label>Customer / company *</label><input id="qC" value="${esc(q.company || '')}"></div>
       <div class="f"><label>Contact person</label><input id="qP" value="${esc(q.contact || '')}"></div>
       <div class="f"><label>Mobile (WhatsApp)</label><input id="qM" value="${esc(q.phone || '')}" maxlength="13"></div>
       <div class="f"><label>Email</label><input id="qE" value="${esc(q.email || '')}"></div>
-      <div class="f"><label>GSTIN</label><input id="qG" value="${esc(q.gstin || '')}" maxlength="15" style="text-transform:uppercase"></div>
       <div class="f" style="grid-column:span 2"><label>Address</label><input id="qA" value="${esc(q.address || '')}"></div>
       <div class="f"><label>City</label><input id="qCi" value="${esc(q.city || '')}"></div>
       <div class="f"><label>State</label><input id="qSt" value="${esc(q.state || '')}" placeholder="Tamil Nadu"></div>
@@ -2102,7 +2107,7 @@ function quoteEditor(q0) {
   ['#qGp', '#qG', '#qSt'].forEach(s => $(s).oninput = recalc);
   const bindCh = () => $$('#qCh input, #qCh select').forEach(x => { x.oninput = recalc; x.onchange = recalc; }); bindCh();
   if ($('#qChAdd')) $('#qChAdd').onclick = () => { $('#qCh').insertAdjacentHTML('beforeend', chRow({ label: '', basis: 'mt', rate: '' }, $$('#qCh tr').length)); bindCh(); };
-  if (ed) gstAuto({ g: '#qG', company: '#qC', address: '#qA', city: '#qCi', state: '#qSt', pincode: '#qPi' });
+  if (ed) gstAuto({ g: '#qG', company: '#qC', address: '#qA', city: '#qCi', state: '#qSt', pincode: '#qPi', contact: '#qP', phone: '#qM', email: '#qE' });
   $('#qShS').onchange = () => { $('#qShB').style.display = $('#qShS').checked ? 'none' : ''; };
   if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'MT' }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
   $$('[data-rev]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.rev); });
@@ -2275,12 +2280,12 @@ async function enquiryModal(id, d, pre = {}) {
     ${!id && pre._ocr ? `<div class="banner" style="margin:0 0 8px">📄 Filled from <b>${esc(pre._ocr.name)}</b> — ${pre._ocr.lines} product line${pre._ocr.lines === 1 ? '' : 's'} read. Check every field and quantity before creating.</div>` : ''}
     ${!id && !pre._ocr && canEdit() ? `<div class="toolbar" style="margin:-4px 0 6px"><button class="btn sm sec" id="eOcrIn">📄 Fill from PDF / photo</button><input type="file" id="eOcrInF" accept="application/pdf,image/*" hidden><span class="small muted">RFQ, BOM, PO, handwritten note or WhatsApp screenshot</span></div>` : ''}
     <h3>Customer</h3>
-    <div class="fg"><div class="f"><label>Company *</label><input id="eC" value="${esc(e.company || '')}"></div>
+    <div class="fg"><div class="f"><label>GSTIN <span class="muted small">— type it to fill the details</span></label><input id="eG" value="${esc(e.gstin || '')}" maxlength="15" style="text-transform:uppercase" placeholder="33AAAAA0000A1Z5"></div>
+      <div class="f"><label>Company *</label><input id="eC" value="${esc(e.company || '')}"></div>
       <div class="f"><label>Contact person</label><input id="eP" value="${esc(e.contact || '')}"></div>
       <div class="f"><label>Designation</label><input id="eDs" value="${esc(e.designation || '')}"></div>
       <div class="f"><label>Mobile <span class="muted small">(or email)</span></label><input id="eM" inputmode="tel" value="${esc(e.phone || '')}"></div>
       <div class="f"><label>Email</label><input id="eE" type="email" value="${esc(e.email || '')}"></div>
-      <div class="f"><label>GSTIN</label><input id="eG" value="${esc(e.gstin || '')}" maxlength="15" style="text-transform:uppercase"></div>
       <div class="f" style="grid-column:1/-1"><label>Address</label><input id="eA" value="${esc(e.address || '')}"></div>
       <div class="f"><label>City</label><input id="eCi" value="${esc(e.city || '')}"></div><div class="f"><label>State</label><input id="eSt" value="${esc(e.state || 'Tamil Nadu')}"></div>
       <div class="f"><label>Pincode</label><input id="ePi" inputmode="numeric" maxlength="6" value="${esc(e.pincode || '')}"></div></div>
@@ -2342,7 +2347,7 @@ async function enquiryModal(id, d, pre = {}) {
     try { const r = await api('/api/crm', { action: 'sap_check', id, company: $('#eC').value, gstin: $('#eG').value, phone: $('#eM').value, email: $('#eE').value, city: $('#eCi').value, pincode: $('#ePi').value });
       if ($('#eSap') && $('#eSap').dataset.k === mk) $('#eSap').innerHTML = sapBox(r); } catch { /* ignore */ } }, 500); };
   ['#eC', '#eG', '#eM', '#eE', '#eCi', '#ePi'].forEach(s => $(s).addEventListener('change', check));
-  if (canEdit()) gstAuto({ g: '#eG', company: '#eC', address: '#eA', city: '#eCi', state: '#eSt', pincode: '#ePi' });
+  if (canEdit()) gstAuto({ g: '#eG', company: '#eC', address: '#eA', city: '#eCi', state: '#eSt', pincode: '#ePi', contact: '#eP', phone: '#eM', email: '#eE' });
   if (!id && (pre.company || pre.phone)) check();
   if ($('#eOcrIn')) { $('#eOcrIn').onclick = () => $('#eOcrInF').click(); $('#eOcrInF').onchange = () => { const f = $('#eOcrInF').files[0]; if (f) enquiryFromFile(f, d); }; }
   if ($('#eLog')) $('#eLog').onclick = () => activityModal({ enquiry_id: id, card_code: e.card_code, type: 'call', owner_email: e.owner_email }, () => enquiryModal(id, d));
@@ -2696,7 +2701,7 @@ async function viewKyc(id) {
     <div class="card">${shareBox(origin() + '/kyc', 'Public ledger form link', kycText(origin() + '/kyc'))}</div>
     <div class="toolbar"><div class="seg">${[['open', 'To process'], ['invited', 'Links sent'], ['created', 'In SAP'], ['rejected', 'Rejected'], ['all', 'All']].map(([k, l]) => `<button data-k="${k}" class="${KF === k ? 'on' : ''}">${l} (${cnt(k)})</button>`).join('')}</div>
       <input type="search" id="kq" placeholder="Search company, GSTIN, ref"><span class="sp"></span>
-      ${canEdit() ? '<button class="btn" id="kInv">+ Send form to a customer</button><button class="btn sec" id="kImp">Import Google Form responses</button><button class="btn sec" id="kXl">SAP sheet (Excel)</button><button class="btn sec" id="kCA" title="Read every uploaded GST certificate and list forms whose details differ">🧾 Check GST certificates</button>' : ''}<button class="btn sec" id="kTest">🧪 Test &amp; log</button></div>
+      ${canEdit() ? '<button class="btn" id="kInv">+ Send form to a customer</button><button class="btn sec" id="kImp">Import Google Form responses</button><button class="btn sec" id="kXl">SAP sheet (Excel)</button>' : ''}<button class="btn sec" id="kTest">🧪 Test &amp; log</button></div>
     <div class="tw" id="ktab"></div>`;
   const draw = () => {
     const q = norm($('#kq').value);

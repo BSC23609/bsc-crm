@@ -34,6 +34,7 @@ export async function gstLookup(sql, raw, { online = true } = {}) {
     out.sap = { card_code: c.card_code, name: c.name, city: c.city || d.City || '', state: c.state || '',
       address: clean([d.Address, d.Block, d.Street].filter(Boolean).join(', '), 300), pincode: String(d.ZipCode || '') };
   }
+  out.own = await ownRecords(sql, g).catch(() => null);   // free: what we already have for this GSTIN (certificate, ledger form, lead, enquiry, quote)
   const [hit] = await sql`SELECT data, fetched_at FROM crm_gst_cache WHERE gstin = ${g} AND fetched_at > now() - interval '90 days'`;
   if (hit) { out.gst = hit.data; out.cached = hit.fetched_at; return out; }
   if (!online) return out;
@@ -55,3 +56,25 @@ export async function gstLookup(sql, raw, { online = true } = {}) {
   return out;
 }
 export const gstTitle = title;
+
+
+// Details we already hold for a GSTIN, best source first: a GST certificate already read, a ledger (KYC) form, then a lead / enquiry / quotation.
+async function ownRecords(sql, g) {
+  const pick = (from, o) => (o.name ? { from, name: clean(o.name, 200), address: clean(o.address || '', 300), city: clean(o.city || '', 80), state: clean(o.state || '', 60),
+    pincode: String(o.pincode || '').match(/[1-9]\d{5}/)?.[0] || '', contact: clean(o.contact || '', 120), phone: clean(o.phone || '', 20), email: clean(o.email || '', 160) } : null);
+  const [c] = await sql`SELECT ocr FROM crm_files WHERE upper(ocr->>'gstin') = ${g} ORDER BY id DESC LIMIT 1`;
+  const cert = c ? pick('the GST certificate', { name: c.ocr.legal_name || c.ocr.trade_name, address: c.ocr.address, city: c.ocr.city || c.ocr.district, state: c.ocr.state, pincode: c.ocr.pincode }) : null;
+  const [k] = await sql`SELECT ref, company, data FROM crm_kyc WHERE upper(gstin) = ${g} ORDER BY (status = 'in_sap') DESC, id DESC LIMIT 1`;
+  const kyc = k ? pick('ledger form ' + (k.ref || ''), { name: k.company || k.data?.company, address: k.data?.bill_address, city: k.data?.bill_district, state: k.data?.bill_state,
+    pincode: k.data?.bill_pincode, contact: k.data?.contact_person, phone: k.data?.phone, email: k.data?.email }) : null;
+  const [o] = await sql`SELECT * FROM (
+      SELECT 'lead' AS kind, id::text AS ref, company, contact, phone, email, address, city, state, pincode, updated_at AS at FROM crm_leads WHERE upper(gstin) = ${g}
+      UNION ALL SELECT 'enquiry', ref, company, contact, phone, email, address, city, state, pincode, updated_at FROM crm_enquiries WHERE upper(gstin) = ${g}
+      UNION ALL SELECT 'quotation', ref, company, contact, phone, email, address, city, state, pincode, updated_at FROM crm_quotes WHERE upper(gstin) = ${g}
+    ) x ORDER BY (address IS NOT NULL AND address <> '') DESC, at DESC NULLS LAST LIMIT 1`;
+  const rec = o ? pick(`${o.kind} ${o.kind === 'lead' ? '#' + o.ref : o.ref || ''}`.trim(), o) : null;
+  // the certificate gives the official name/address; fill contact details from the form or earlier record
+  const best = cert || kyc || rec; if (!best) return null;
+  for (const k2 of ['address', 'city', 'state', 'pincode', 'contact', 'phone', 'email']) if (!best[k2]) best[k2] = (kyc && kyc[k2]) || (rec && rec[k2]) || '';
+  return best;
+}
