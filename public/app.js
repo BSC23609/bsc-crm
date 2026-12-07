@@ -3278,6 +3278,9 @@ async function adminWati() {
   const chk = (id, on, label, hint) => `<label style="display:block;margin:0 0 8px"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${label}${hint ? `<div class="small muted" style="margin-left:22px">${hint}</div>` : ''}</label>`;
   const evChip = r => /^new lead/.test(r || '') ? 'ok' : /^existing/.test(r || '') ? 'info' : /^(ignored|not captured|duplicate)/.test(r || '') ? '' : 'bad';
   $('#adb').innerHTML = `
+  ${(d.events || []).some(e => /capture is off/.test(e.result || '')) ? `<div class="card" style="max-width:980px"><h2>Missed WhatsApp messages</h2>
+    <p class="small muted">Messages that came in while lead capture was off were logged but not turned into leads. Catch them up now: they are read again oldest first (no WhatsApp alert per lead), BSC chats become leads in Vijayalakshmi's <b>To validate</b> list, Metfraa / Crayon / job seekers are sorted out.</p>
+    <button class="btn" id="wReplay">Catch up missed messages (last 30 days)</button> <span class="small" id="wReplayR"></span></div>` : ''}
   <div class="card" style="max-width:980px"><h2>Connection <span class="sp"></span><button class="btn sm sec" id="wTest">Test connection</button></h2>
     <p class="small">WATI_BASE_URL: ${d.baseSet ? '<span class="chip ok">set</span>' : '<span class="chip bad">missing</span>'} &nbsp; WATI_TOKEN: ${d.tokenSet ? '<span class="chip ok">set</span>' : '<span class="chip bad">missing</span>'}
       <span class="muted">— these two stay in Vercel → Settings → Environment Variables (the token is a password, never paste it here or in chat).</span></p>
@@ -3346,6 +3349,13 @@ async function adminWati() {
   $('#wCopy').onclick = () => { $('#wUrl').select(); navigator.clipboard?.writeText($('#wUrl').value); toast('Copied'); };
   $('#wNewTok').onclick = async () => { if (!confirm('Make a new webhook address? The old one stops working at once, so you must update it in WATI.')) return; await api('/api/users', { action: 'wati_token_new' }); toast('New address made — update it in WATI'); viewAdmin(); };
   $('#wRef').onclick = () => viewAdmin();
+  if ($('#wReplay')) $('#wReplay').onclick = async () => {
+    const b = $('#wReplay'), out = $('#wReplayR'); b.disabled = true; let done = 0, leads = 0;
+    try { for (let i = 0; i < 60; i++) { const r = await api('/api/users', { action: 'wati_replay', days: 30 }); done += r.done; leads += r.leads;
+        out.textContent = `${done} message${done === 1 ? '' : 's'} read, ${leads} new lead${leads === 1 ? '' : 's'}${r.left ? ` — ${r.left} left…` : ' — all caught up ✓'}`; if (!r.left || !r.done) break; } }
+    catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span> — click again to continue`; }
+    b.disabled = false;
+  };
   $('#wTest').onclick = async () => {
     $('#wTestR').innerHTML = '<div class="small muted">Checking…</div>';
     const r = await api('/api/users', { action: 'wati_test' });
