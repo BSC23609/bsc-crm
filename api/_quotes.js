@@ -242,15 +242,15 @@ async function fixAmounts(sql, q) {
 // The customer mail a quotation answers (so it goes back in the same mail thread): the mail it was made from (any revision),
 // else the latest mail of the Mail-tab party linked to this quotation or its enquiry, else the latest mail from the recipient (90 days)
 export async function quoteThread(sql, q, toEmail) {
-  const pick = async id => id ? (await sql`SELECT id, graph_id, subject FROM crm_mail WHERE id = ${id}`)[0] || null : null;
+  const pick = async id => id ? (await sql`SELECT id, graph_id, subject, mailbox FROM crm_mail WHERE id = ${id}`)[0] || null : null;
   const [m] = await sql`SELECT mail_id FROM crm_quotes WHERE (id = ${q.id} OR (base_ref = ${q.base_ref || ''} AND base_ref <> '')) AND mail_id IS NOT NULL ORDER BY (id = ${q.id}) DESC, id DESC LIMIT 1`;
   let t = await pick(m?.mail_id);
-  if (!t) [t] = await sql`SELECT ml.id, ml.graph_id, ml.subject FROM crm_mail ml JOIN crm_mail_party p ON p.id = ml.party_id
+  if (!t) [t] = await sql`SELECT ml.id, ml.graph_id, ml.subject, ml.mailbox FROM crm_mail ml JOIN crm_mail_party p ON p.id = ml.party_id
       WHERE ml.status <> 'error' AND (p.quote_id IN (SELECT id FROM crm_quotes WHERE base_ref = ${q.base_ref || ''} OR id = ${q.id}) OR (${q.enquiry_id || 0}::int > 0 AND p.enquiry_id = ${q.enquiry_id || 0}))
       ORDER BY ml.received_at DESC LIMIT 1`;
   const em = String(toEmail || '').split(/[;,\s]+/)[0].toLowerCase();
-  if (!t && em) [t] = await sql`SELECT id, graph_id, subject FROM crm_mail WHERE lower(from_email) = ${em} AND status <> 'error' AND received_at > now() - interval '90 days' ORDER BY received_at DESC LIMIT 1`;
-  if (t) try { await freshGraphId(sql, t); } catch { t.graph_id = null; }   // moved mail: find it again; gone: plain reply with In-Reply-To
+  if (!t && em) [t] = await sql`SELECT id, graph_id, subject, mailbox FROM crm_mail WHERE lower(from_email) = ${em} AND status <> 'error' AND received_at > now() - interval '90 days' ORDER BY received_at DESC LIMIT 1`;
+  if (t) try { await freshGraphId(sql, t, { reply: true }); } catch { t.graph_id = null; }   // moved mail: find it again; gone: plain reply with In-Reply-To
   return t || null;
 }
 export async function quotePdfFor(sql, cfg, where) {

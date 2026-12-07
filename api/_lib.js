@@ -560,6 +560,8 @@ export function ensureSchema() {
     await sql`CREATE TABLE IF NOT EXISTS crm_gst_cache (gstin TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     // Lead validation (Dec 2026): online leads (WATI / website / Google Ads) wait for the online-leads owner (Vijayalakshmi) to forward or mark spam;
     // review: 'pending' | 'spam' | 'not_bsc' | NULL (validated / normal). hidden: contact added by itself from a mail / enquiry / quotation — kept, not listed.
+    // a broker's own mailbox (vb@bharatsteels.in) is read too; NULL = the main mailbox (info@)
+    await sql`ALTER TABLE crm_mail ADD COLUMN IF NOT EXISTS mailbox TEXT`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS review TEXT`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS review_by TEXT`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS review_at TIMESTAMPTZ`;

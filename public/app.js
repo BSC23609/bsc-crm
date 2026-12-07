@@ -973,7 +973,8 @@ async function viewMail() {
   $('#main').innerHTML = `<h1 class="pg">Mail</h1>
     <p class="pgsub">Mail to ${esc(st.mailbox)} is read by Claude every 15 minutes. Customer mails become a data sheet per company and are checked against SAP.
       ${last ? `<br>Last check ${fdt(last.at)}: ${last.ok ? `${last.read} read by Claude, ${last.skipped} filtered out, ${last.customers} from customers${last.more ? ' — more to go' : ''}` : `<span style="color:var(--bad)">failed — ${esc(last.error || '')}</span>`}` : ''}
-      ${st.cursor ? ` · read up to ${fdt(st.cursor)}` : ''}</p>${conn}
+      ${st.cursor ? ` · read up to ${fdt(st.cursor)}` : ''}
+      ${(st.extra || []).map(b => `<br>Broker mailbox <b>${esc(b.email)}</b> (${esc(b.name || 'broker')}) is read too — his customers' enquiries go to Aarthi, tagged via ${esc((b.name || 'broker').split(' ')[0])}: ${!b.last ? 'not read yet' : b.last.ok ? `last check ${b.last.listed} mail${b.last.listed === 1 ? '' : 's'}, ${b.last.enquiries} enquir${b.last.enquiries === 1 ? 'y' : 'ies'}` : `<span style="color:var(--bad)">${esc(b.last.error)}</span>`}`).join('')}</p>${conn}
     <div class="kpis">
       <a class="kpi" href="#/mail" data-mt="enq"><div class="l">Enquiry mails today</div><div class="v">${d.enq.today}</div><div class="s">${d.enq.n30} in the last 30 days</div></a>
       <a class="kpi" href="#/mail" data-mt="enq"><div class="l">From new customers</div><div class="v">${d.enq.new30}</div><div class="s">enquiries in 30 days, not in SAP</div></a>
@@ -1041,7 +1042,7 @@ async function viewMail() {
     $('#mBody').innerHTML = r.rows.length ? `<div class="tw flat"><table><colgroup><col style="width:105px"><col style="width:20%"><col><col style="width:11%"><col style="width:12%"><col style="width:140px"></colgroup>
       <tr><th>Received</th><th>Customer</th><th>Enquiry</th><th>SAP</th><th>In CRM</th><th>Action</th></tr>
       ${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdate(m.received_at)}<div class="small muted">${new Date(m.received_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div></td>
-        <td><b>${esc(m.sap_name || m.company || m.from_name || m.from_email)}</b>${m.via_portal ? ` <span class="chip">${esc(m.via_portal)}</span>` : ''}<div class="small muted">${esc([m.contact || m.from_name, m.city].filter(Boolean).join(' · '))}</div>
+        <td><b>${esc(m.sap_name || m.company || m.from_name || m.from_email)}</b>${m.via_portal ? ` <span class="chip">${esc(m.via_portal)}</span>` : ''}${m.mailbox ? ` <span class="chip warn" title="Came into ${esc(m.mailbox)}">${esc(m.mailbox.split('@')[0].toUpperCase())} mailbox</span>` : ''}<div class="small muted">${esc([m.contact || m.from_name, m.city].filter(Boolean).join(' · '))}</div>
           <div class="small muted">${esc(m.from_email || '')}${m.mobile || m.phone ? ' · ' + esc(m.mobile || m.phone) : ''}</div></td>
         <td class="small"><b>${esc(m.subject || '(no subject)')}</b><div>${esc(m.summary || '')}</div>${prodText(m.products) ? `<div class="muted">${esc(prodText(m.products))}</div>` : ''}
           ${att(m).length ? `<div class="muted">${att(m).map(n => `📎 ${esc(n)}`).join(' ')}</div>` : ''}</td>

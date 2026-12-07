@@ -1,4 +1,4 @@
-// Mailbox reader for info@bharatsteels.in.
+// Mailbox reader for info@bharatsteels.in — and each broker's own mailbox (vb@bharatsteels.in): his customers' mails become his enquiries (owner Aarthi).
 //   Microsoft Graph (app-only, Mail.Read)  ->  quick local filter  ->  Claude reads body + signature (+ PDF/image attachments)
 //   ->  checked against the SAP customers already in the CRM  ->  one "customer data sheet" per company (crm_mail_party).
 // Runs from /api/cron?job=mail (GitHub Actions every 15 min) or the "Check mail now" button.
@@ -54,18 +54,22 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Outlook changes a mail's Graph id whenever the mail is moved to another folder (by a person, a rule, after replying…),
 // so a saved graph_id can go stale ("The specified object was not found in the store", 404). The internet message id never
 // changes: when the saved id fails, find the mail again by it, save the new id and return it. row: { id (internetMessageId), graph_id }.
-export async function freshGraphId(sql, row) {
+const boxOf = row => (row && row.mailbox) || G().mailbox;
+// reply: the id is for replying from info@ — a mail that came into a broker's mailbox cannot be replied to from there, so the reply
+// goes as a plain mail in the same thread (In-Reply-To) instead
+export async function freshGraphId(sql, row, { reply = false } = {}) {
   if (!row) return null;
-  const mb = encodeURIComponent(G().mailbox);
+  if (reply && row.mailbox) { row.graph_id = null; return null; }
+  const mb = encodeURIComponent(boxOf(row));
   if (row.graph_id) {
     try { await graph(`/users/${mb}/messages/${encodeURIComponent(row.graph_id)}?$select=id`); return row.graph_id; }
     catch (e) { if (!/\((404|400)\)/.test(e.message)) throw e; }
   }
-  if (!/@/.test(row.id || '')) throw new Error('This mail is no longer in the info@ mailbox (moved or deleted)');
+  if (!/@/.test(row.id || '')) throw new Error(`This mail is no longer in the ${boxOf(row)} mailbox (moved or deleted)`);
   const f = encodeURIComponent(`internetMessageId eq '${String(row.id).replace(/'/g, "''")}'`);
   const d = await graph(`/users/${mb}/messages?$filter=${f}&$select=id,parentFolderId&$top=5`);
   const id = (d.value || [])[0]?.id;
-  if (!id) throw new Error('This mail is no longer in the info@ mailbox (deleted)');
+  if (!id) throw new Error(`This mail is no longer in the ${boxOf(row)} mailbox (deleted)`);
   if (id !== row.graph_id) await sql`UPDATE crm_mail SET graph_id = ${id} WHERE id = ${row.id}`;
   row.graph_id = id;
   return id;
@@ -74,8 +78,8 @@ export async function freshGraphId(sql, row) {
 // Files worth reading in a mail: PDF / image attachments, plus photos pasted into the body (inline images over ~25 KB —
 // smaller ones are logos and signature icons). Returns [{ name, type, data (base64) }] when withData.
 const INLINE_MIN = 25000;
-export async function mailFiles(graphId, { withData = true, max = 5 } = {}) {
-  const box = encodeURIComponent(G().mailbox);
+export async function mailFiles(graphId, { withData = true, max = 5, mailbox = null } = {}) {
+  const box = encodeURIComponent(mailbox || G().mailbox);
   const a = await graph(`/users/${box}/messages/${encodeURIComponent(graphId)}/attachments?$select=id,name,contentType,size,isInline`);
   const list = (a.value || []).filter(x => x['@odata.type'] === '#microsoft.graph.fileAttachment')
     .map(x => ({ id: x.id, name: x.name || 'file', inline: !!x.isInline, size: x.size || 0, type: String(x.contentType || '').toLowerCase() }))
@@ -294,16 +298,22 @@ async function handle(sql, M, m, stats, opt = {}) {
   const from = (m.from?.emailAddress?.address || m.sender?.emailAddress?.address || '').toLowerCase(), fromName = m.from?.emailAddress?.name || '';
   const bodyText = tidy(m.body?.contentType === 'html' ? htmlToText(m.body?.content) : m.body?.content);
   const base = { id, graph: m.id, at: m.receivedDateTime, from, fromName, subject: clean(m.subject, 300), snippet: clean(bodyText, 400), att: !!m.hasAttachments };
+  const BOX = opt.mailbox || G().mailbox, boxCol = opt.mailbox || null;
   const save = (status, reason, extra = {}) => sql`INSERT INTO crm_mail (id, graph_id, received_at, from_email, from_name, subject, snippet, has_attachments, attachments, status, reason,
-      category, is_customer, extracted, party_id, card_code, tokens, spam_checked)
+      category, is_customer, extracted, party_id, card_code, tokens, spam_checked, mailbox)
     VALUES (${base.id}, ${base.graph}, ${base.at}, ${from}, ${clean(fromName, 160)}, ${base.subject}, ${base.snippet}, ${base.att}, ${JSON.stringify(extra.atts || [])}::jsonb, ${status}, ${reason || null},
-      ${extra.category || null}, ${!!extra.customer}, ${extra.x ? JSON.stringify(extra.x) : null}::jsonb, ${extra.party || null}, ${extra.card || null}, ${extra.tokens || 0}, now())
-    ON CONFLICT (id) DO UPDATE SET spam_checked = now(), status = EXCLUDED.status, reason = EXCLUDED.reason, category = EXCLUDED.category, is_customer = EXCLUDED.is_customer, extracted = EXCLUDED.extracted,
+      ${extra.category || null}, ${!!extra.customer}, ${extra.x ? JSON.stringify(extra.x) : null}::jsonb, ${extra.party || null}, ${extra.card || null}, ${extra.tokens || 0}, now(), ${boxCol})
+    ON CONFLICT (id) DO UPDATE SET spam_checked = now(), mailbox = EXCLUDED.mailbox, graph_id = EXCLUDED.graph_id, status = EXCLUDED.status, reason = EXCLUDED.reason, category = EXCLUDED.category, is_customer = EXCLUDED.is_customer, extracted = EXCLUDED.extracted,
       party_id = EXCLUDED.party_id, card_code = EXCLUDED.card_code, tokens = crm_mail.tokens + EXCLUDED.tokens, attachments = EXCLUDED.attachments, snippet = EXCLUDED.snippet
     WHERE crm_mail.status = 'error'`;
   // a mail from a broker account (e.g. vb@bharatsteels.in) is his customer's requirement: read it even though it is our own domain; owner Aarthi
-  const [bk] = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, emp_code AS code FROM crm_users WHERE role = 'broker' AND active AND lower(email) = ${from}`;
-  const skip = opt.force ? null : bk ? (AUTO_SUBJ.test(m.subject || '') ? 'auto-reply / delivery report' : null) : prefilter(m);   // a mail an admin asked to read again is never filtered out
+  // in a broker's own mailbox: his own sent mails are skipped (they reach info@ when meant for us); the rest is read normally and a
+  // customer enquiry found there becomes HIS enquiry (owner Aarthi, tagged "via VB")
+  const inBox = opt.owner || null;
+  const [bkFrom] = inBox ? [] : await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, emp_code AS code FROM crm_users WHERE role = 'broker' AND active AND lower(email) = ${from}`;
+  if (inBox && from === String(inBox.email || '').toLowerCase()) { stats.skipped++; return save('skipped', 'sent by the broker himself'); }
+  const bk = bkFrom || inBox;
+  const skip = opt.force ? null : bkFrom ? (AUTO_SUBJ.test(m.subject || '') ? 'auto-reply / delivery report' : null) : prefilter(m);   // a mail an admin asked to read again is never filtered out
   if (skip) { stats.skipped++; return save('skipped', skip, /^spam/.test(skip) ? { category: 'spam' } : {}); }
   if (!opt.force) {   // a sender the team marked as spam (the address, or the whole domain)
     const [blk] = await sql`SELECT addr FROM crm_mail_spam WHERE addr = ${from} OR addr = ${'@' + from.split('@')[1]} LIMIT 1`;
@@ -314,12 +324,13 @@ async function handle(sql, M, m, stats, opt = {}) {
   let atts = [];
   if (m.hasAttachments || /<img[^>]+src=["']?cid:/i.test(m.body?.content || '')) {
     try {
-      const a = await graph(`/users/${encodeURIComponent(G().mailbox)}/messages/${encodeURIComponent(m.id)}/attachments?$select=id,name,contentType,size,isInline`);
+      const a = await graph(`/users/${encodeURIComponent(BOX)}/messages/${encodeURIComponent(m.id)}/attachments?$select=id,name,contentType,size,isInline`);
       atts = (a.value || []).filter(x => x['@odata.type'] === '#microsoft.graph.fileAttachment' && (!x.isInline || ((x.size || 0) >= INLINE_MIN && /^image\//i.test(x.contentType || ''))))
         .map(x => ({ id: x.id, name: x.name, type: (x.contentType || '').toLowerCase(), size: x.size, inline: !!x.isInline }));   // photos pasted in the body count too
     } catch { /* names are optional */ }
   }
-  const head = (bk ? `NOTE: this mail is from our broker VB (${bk.name || 'broker'}) (${from}), passing on his customer's requirement. The customer is the buyer named in the mail or its attachments — take the customer's details, never the broker's. Treat it as a customer enquiry.\n` : '')
+  const head = (inBox ? `NOTE: this mail arrived in the own mailbox of our broker VB (${inBox.name || 'broker'}, ${inBox.email}), not at info@. A buyer writing to him is his customer — take the buyer's details. Decide the category normally (it may also be spam, a supplier, or not for us).\n` : '')
+    + (bkFrom ? `NOTE: this mail is from our broker VB (${bk.name || 'broker'}) (${from}), passing on his customer's requirement. The customer is the buyer named in the mail or its attachments — take the customer's details, never the broker's. Treat it as a customer enquiry.\n` : '')
     + `From: ${fromName} <${from}>\nTo: ${(m.toRecipients || []).map(r => r.emailAddress?.address).join(', ')}\nDate: ${m.receivedDateTime}\nSubject: ${m.subject || ''}\n`
     + (atts.length ? `Attachments: ${atts.map(a => a.name).join(', ')}\n` : '') + '\n';
   let { x, tokens } = await claude([{ type: 'text', text: head + bodyText.slice(0, 14000) }]);
@@ -329,7 +340,7 @@ async function handle(sql, M, m, stats, opt = {}) {
   if (x.is_customer && readable.length && x.attachments_worth_reading !== false) {
     const blocks = [];
     for (const a of readable) {
-      try { const f = await graph(`/users/${encodeURIComponent(G().mailbox)}/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(a.id)}`);
+      try { const f = await graph(`/users/${encodeURIComponent(BOX)}/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(a.id)}`);
         if (f.contentBytes) blocks.push({ type: ATT_TYPES[a.type], source: { type: 'base64', media_type: a.type === 'image/jpg' ? 'image/jpeg' : a.type, data: f.contentBytes } }); a.read = true;
       } catch { /* skip that file */ }
     }
@@ -340,7 +351,7 @@ async function handle(sql, M, m, stats, opt = {}) {
       } catch (e) { if (e.transient) throw e; }
     }
   }
-  if (opt.enquiry || bk) { x.is_customer = true; x.category = 'customer_enquiry'; }   // admin: "this is an enquiry" / a broker's mail
+  if (opt.enquiry || bkFrom) { x.is_customer = true; x.category = 'customer_enquiry'; }   // admin: "this is an enquiry" / a mail from the broker
   const category = CATEGORIES.includes(x.category) ? x.category : 'other';
   x.category = category;
   const attList = atts.map(a => ({ name: a.name, size: a.size, read: !!readable.find(r => r.id === a.id && r.read) }));
@@ -367,12 +378,13 @@ async function handle(sql, M, m, stats, opt = {}) {
 export async function rereadMail(id, opt = {}) {
   const sql = getSql(), r = mailReady();
   if (!r.graph || !r.ai) throw new Error('Mailbox / Claude not connected');
-  const [row] = await sql`SELECT id, graph_id FROM crm_mail WHERE id = ${String(id)}`;
+  const [row] = await sql`SELECT id, graph_id, mailbox FROM crm_mail WHERE id = ${String(id)}`;
   if (!row) throw new Error('Mail not found');
-  const m = await graph(`/users/${encodeURIComponent(G().mailbox)}/messages/${encodeURIComponent(await freshGraphId(sql, row))}?$select=${SELECT}`, { Prefer: 'outlook.body-content-type="text"' });
+  const owner = row.mailbox ? (await brokerBoxes(sql)).find(b => b.email === row.mailbox) || null : null;
+  const m = await graph(`/users/${encodeURIComponent(boxOf(row))}/messages/${encodeURIComponent(await freshGraphId(sql, row))}?$select=${SELECT}`, { Prefer: 'outlook.body-content-type="text"' });
   await sql`UPDATE crm_mail SET status = 'error', tries = 0 WHERE id = ${row.id}`;   // lets handle() overwrite the earlier result
   const stats = { listed: 1, skipped: 0, read: 0, customers: 0, errors: 0, tokens: 0 };
-  await handle(sql, await loadMatcher(sql), m, stats, { force: true, enquiry: !!opt.enquiry });
+  await handle(sql, await loadMatcher(sql), m, stats, { force: true, enquiry: !!opt.enquiry, mailbox: row.mailbox || null, owner });
   const [d] = await sql`SELECT status, reason, category, is_customer, extracted->>'summary' AS summary FROM crm_mail WHERE id = ${row.id}`;
   return { ok: true, ...d, enquiries: stats.enquiries || 0 };
 }
@@ -436,62 +448,89 @@ export async function runMailSync({ budgetMs = 240000, who = 'cron' } = {}) {
   const [lock] = await sql`INSERT INTO crm_mail_state (key, value, at) VALUES ('lock', ${who}, now())
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, at = now() WHERE crm_mail_state.at < now() - interval '6 minutes' RETURNING key`;
   if (!lock) return { ok: false, busy: true, error: 'Another mail check is already running' };
-  const stats = { listed: 0, skipped: 0, read: 0, customers: 0, errors: 0, tokens: 0, more: false };
+  const stats = { listed: 0, skipped: 0, read: 0, customers: 0, errors: 0, tokens: 0, more: false, boxes: {} };
   try {
-    const [c] = await sql`SELECT value FROM crm_mail_state WHERE key = 'cursor'`;
-    let cursor = c?.value || new Date(Date.now() - BACKFILL_DAYS() * 864e5).toISOString();
     const M = await loadMatcher(sql);
-    const mb = encodeURIComponent(G().mailbox);
-    // retry mails that failed earlier (up to 3 tries each)
-    for (const e of await sql`SELECT id, graph_id FROM crm_mail WHERE status = 'error' AND tries < 3 AND graph_id IS NOT NULL ORDER BY received_at LIMIT 8`) {
-      try { await handle(sql, M, await graph(`/users/${mb}/messages/${encodeURIComponent(await freshGraphId(sql, e))}?$select=${SELECT}`, { Prefer: 'outlook.body-content-type="text"' }), stats); stats.retried = (stats.retried || 0) + 1; }
+    const brokers = await brokerBoxes(sql);
+    // retry mails that failed earlier (up to 3 tries each), each from its own mailbox
+    for (const e of await sql`SELECT id, graph_id, mailbox FROM crm_mail WHERE status = 'error' AND tries < 3 AND graph_id IS NOT NULL ORDER BY received_at LIMIT 8`) {
+      const owner = e.mailbox ? brokers.find(b => b.email === e.mailbox) || null : null;
+      if (e.mailbox && !owner) continue;
+      try { await handle(sql, M, await graph(`/users/${encodeURIComponent(boxOf(e))}/messages/${encodeURIComponent(await freshGraphId(sql, e))}?$select=${SELECT}`, { Prefer: 'outlook.body-content-type="text"' }), stats, owner ? { mailbox: e.mailbox, owner } : {}); stats.retried = (stats.retried || 0) + 1; }
       catch (err) { await sql`UPDATE crm_mail SET tries = tries + 1, reason = ${clean(err.message, 300)} WHERE id = ${e.id}`; if (err.transient) throw err; }
     }
-    outer: while (Date.now() - t0 < budgetMs) {
-      const q = `$filter=${encodeURIComponent(`receivedDateTime ge ${cursor.replace(/\.\d+Z$/, 'Z')}`)}&$orderby=receivedDateTime%20asc&$top=40&$select=${SELECT}`;
-      const page = (await graph(`/users/${mb}/messages?${q}`, { Prefer: 'outlook.body-content-type="text"' })).value || [];
-      if (!page.length) break;
-      stats.listed += page.length;
-      const ids = page.map(m => m.internetMessageId || m.id);
-      const done = new Set((await sql`SELECT id FROM crm_mail WHERE id = ANY(${ids}::text[]) AND status <> 'error'`).map(x => x.id));
-      const todo = page.filter(m => !done.has(m.internetMessageId || m.id));
-      if (!todo.length) {   // whole page already handled — step past it
-        const last = page[page.length - 1].receivedDateTime;
-        cursor = last === cursor ? new Date(Date.parse(last) + 1000).toISOString() : last;
-        if (page.length < 40) break; else continue;
-      }
-      for (let i = 0; i < todo.length; i += 4) {
-        if (Date.now() - t0 > budgetMs) { stats.more = true; break outer; }
-        const chunk = todo.slice(i, i + 4);
-        const res = await Promise.allSettled(chunk.map(m => handle(sql, M, m, stats)));
-        let stopAt = null; const errs = [];
-        res.forEach((x, k) => {
-          if (x.status === 'fulfilled') return;
-          const e = x.reason;
-          if (e?.transient || /Mailbox read failed|sign-in/.test(e?.message || '')) { if (!stopAt || chunk[k].receivedDateTime < stopAt) stopAt = chunk[k].receivedDateTime; stats.lastError = e.message; }
-          else { stats.errors++; stats.lastError = e?.message; errs.push(sql`INSERT INTO crm_mail (id, graph_id, received_at, from_email, subject, status, reason) VALUES (${chunk[k].internetMessageId || chunk[k].id}, ${chunk[k].id},
-              ${chunk[k].receivedDateTime}, ${(chunk[k].from?.emailAddress?.address || '').toLowerCase()}, ${clean(chunk[k].subject, 300)}, 'error', ${clean(e?.message, 300)}) ON CONFLICT (id) DO UPDATE SET tries = crm_mail.tries + 1, reason = EXCLUDED.reason WHERE crm_mail.status = 'error'`.catch(() => {})); }
-        });
-        await Promise.all(errs);
-        if (stopAt) { cursor = stopAt; stats.more = true; throw Object.assign(new Error(stats.lastError), { keepCursor: cursor }); }
-        cursor = chunk[chunk.length - 1].receivedDateTime;
-        await sql`INSERT INTO crm_mail_state (key, value, at) VALUES ('cursor', ${cursor}, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, at = now()`;
-      }
-      if (page.length < 40) break;          // reached the newest mail
+    await readBox(sql, M, G().mailbox, null, stats, t0, budgetMs);
+    // brokers' mailboxes: a failure there (e.g. the Azure app may not read that mailbox) is reported but never stops info@
+    for (const b of brokers) {
+      if (Date.now() - t0 > budgetMs - 20000) { stats.more = true; break; }
+      const before = { listed: stats.listed, enquiries: stats.enquiries || 0 };
+      try { await readBox(sql, M, b.email, b, stats, t0, budgetMs); stats.boxes[b.email] = { ok: true, listed: stats.listed - before.listed, enquiries: (stats.enquiries || 0) - before.enquiries }; }
+      catch (e) { stats.boxes[b.email] = { ok: false, error: /\(403\)|Access is denied|ErrorAccessDenied/i.test(e.message) ? `${e.message} — allow the Azure app "Enquiry Capture" to read ${b.email}` : e.message }; stats.lastError = `${b.email}: ${stats.boxes[b.email].error}`; }
     }
     if (Date.now() - t0 < budgetMs - 60000) { try { const sw = await spamSweep(sql, { batches: 1 }); stats.spamFound = sw.found || 0; } catch { /* next run */ } }
     if (Date.now() - t0 >= budgetMs) stats.more = true;
-    await sql`INSERT INTO crm_mail_state (key, value, at) VALUES ('cursor', ${cursor}, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, at = now()`;
     await saveRun(sql, { ok: true, ...stats, ms: Date.now() - t0, who });
     return { ok: true, ...stats };
   } catch (e) {
-    if (e.keepCursor) await sql`INSERT INTO crm_mail_state (key, value, at) VALUES ('cursor', ${e.keepCursor}, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, at = now()`;
     await saveRun(sql, { ok: false, error: e.message, ...stats, ms: Date.now() - t0, who });
     return { ok: false, error: e.message, ...stats };
   } finally {
     await sql`DELETE FROM crm_mail_state WHERE key = 'lock'`;
   }
 }
+// read one mailbox from its own cursor (owner = the broker whose mailbox it is, else the main info@ mailbox)
+async function readBox(sql, M, box, owner, stats, t0, budgetMs) {
+  const ckey = owner ? 'cursor:' + box : 'cursor';
+  const [c] = await sql`SELECT value FROM crm_mail_state WHERE key = ${ckey}`;
+  let cursor = c?.value || new Date(Date.now() - (owner ? 30 : BACKFILL_DAYS()) * 864e5).toISOString();   // a broker mailbox starts with its last 30 days
+  const mb = encodeURIComponent(box);
+  try {
+      outer: while (Date.now() - t0 < budgetMs) {
+        const q = `$filter=${encodeURIComponent(`receivedDateTime ge ${cursor.replace(/\.\d+Z$/, 'Z')}`)}&$orderby=receivedDateTime%20asc&$top=40&$select=${SELECT}`;
+        const page = (await graph(`/users/${mb}/messages?${q}`, { Prefer: 'outlook.body-content-type="text"' })).value || [];
+        if (!page.length) break;
+        stats.listed += page.length;
+        const ids = page.map(m => m.internetMessageId || m.id);
+        const done = new Set((await sql`SELECT id FROM crm_mail WHERE id = ANY(${ids}::text[]) AND status <> 'error'`).map(x => x.id));
+        const todo = page.filter(m => !done.has(m.internetMessageId || m.id));
+        if (!todo.length) {   // whole page already handled — step past it
+          const last = page[page.length - 1].receivedDateTime;
+          cursor = last === cursor ? new Date(Date.parse(last) + 1000).toISOString() : last;
+          if (page.length < 40) break; else continue;
+        }
+        for (let i = 0; i < todo.length; i += 4) {
+          if (Date.now() - t0 > budgetMs) { stats.more = true; break outer; }
+          const chunk = todo.slice(i, i + 4);
+          const res = await Promise.allSettled(chunk.map(m => handle(sql, M, m, stats, owner ? { mailbox: box, owner } : {})));
+          let stopAt = null; const errs = [];
+          res.forEach((x, k) => {
+            if (x.status === 'fulfilled') return;
+            const e = x.reason;
+            if (e?.transient || /Mailbox read failed|sign-in/.test(e?.message || '')) { if (!stopAt || chunk[k].receivedDateTime < stopAt) stopAt = chunk[k].receivedDateTime; stats.lastError = e.message; }
+            else { stats.errors++; stats.lastError = e?.message; errs.push(sql`INSERT INTO crm_mail (id, graph_id, received_at, from_email, subject, status, reason, mailbox) VALUES (${chunk[k].internetMessageId || chunk[k].id}, ${chunk[k].id},
+                ${chunk[k].receivedDateTime}, ${(chunk[k].from?.emailAddress?.address || '').toLowerCase()}, ${clean(chunk[k].subject, 300)}, 'error', ${clean(e?.message, 300)}, ${owner ? box : null}) ON CONFLICT (id) DO UPDATE SET tries = crm_mail.tries + 1, reason = EXCLUDED.reason WHERE crm_mail.status = 'error'`.catch(() => {})); }
+          });
+          await Promise.all(errs);
+          if (stopAt) { cursor = stopAt; stats.more = true; throw Object.assign(new Error(stats.lastError), { keepCursor: cursor }); }
+          cursor = chunk[chunk.length - 1].receivedDateTime;
+          await sql`INSERT INTO crm_mail_state (key, value, at) VALUES (${ckey}, ${cursor}, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, at = now()`;
+        }
+        if (page.length < 40) break;          // reached the newest mail
+      }
+  } catch (e) {
+    if (e.keepCursor) cursor = e.keepCursor;
+    throw e;
+  } finally {
+    await sql`INSERT INTO crm_mail_state (key, value, at) VALUES (${ckey}, ${cursor}, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, at = now()`;
+  }
+}
+// brokers' own mailboxes (active broker accounts with a company mail address, e.g. vb@bharatsteels.in)
+export async function brokerBoxes(sql) {
+  const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, lower(email) AS email, name, emp_code AS code FROM crm_users
+    WHERE role = 'broker' AND active AND email ~* '@bharatsteels[.]in$'`;
+  return rows.filter(r => r.email && r.email !== String(G().mailbox).toLowerCase());
+}
+
 async function saveRun(sql, run) {
   await sql`INSERT INTO crm_mail_state (key, value, at) VALUES ('last_run', ${JSON.stringify({ ...run, at: new Date().toISOString() })}, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, at = now()`;
 }
@@ -499,7 +538,8 @@ export async function mailStatus(sql) {
   const rows = await sql`SELECT key, value, at FROM crm_mail_state WHERE key IN ('cursor', 'last_run', 'lock')`;
   const k = Object.fromEntries(rows.map(r => [r.key, r]));
   let last = null; try { last = k.last_run ? JSON.parse(k.last_run.value) : null; } catch { /* */ }
-  return { ...mailReady(), cursor: k.cursor?.value || null, last, running: !!k.lock };
+  const extra = (await brokerBoxes(sql).catch(() => [])).map(b => ({ email: b.email, name: b.name, last: last?.boxes?.[b.email] || null }));
+  return { ...mailReady(), cursor: k.cursor?.value || null, last, running: !!k.lock, extra };
 }
 
 /* ---------------- SAP check for leads / enquiries (cached matcher) ---------------- */

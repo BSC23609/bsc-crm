@@ -231,7 +231,7 @@ export default route(async (req, res) => {
   }
   if (b.action === 'mail_po' || b.action === 'mail_enq') {   // per-mail lists: customer_order (PO received) / customer_enquiry (Enquiries, new + existing customers)
     const q = clean(b.q, 80), cat = b.action === 'mail_enq' ? 'customer_enquiry' : 'customer_order';
-    const rows = await sql`SELECT m.id, m.received_at, m.from_email, m.from_name, m.subject, m.attachments, m.party_id, m.card_code,
+    const rows = await sql`SELECT m.id, m.received_at, m.from_email, m.from_name, m.subject, m.attachments, m.party_id, m.card_code, m.mailbox,
         m.extracted->>'summary' AS summary, m.extracted->'products' AS products, m.extracted->'documents_seen' AS docs, m.extracted->>'action_needed' AS action_needed,
         m.extracted->>'via_portal' AS via_portal, m.extracted->>'city' AS city,
         p.company, p.contact, p.mobile, p.phone, p.sap_status, p.match_basis, p.suggest_code, p.regret, p.lead_id, p.enquiry_id, p.quote_id, qt.status AS quote_status,
@@ -277,7 +277,7 @@ export default route(async (req, res) => {
   }
   if (b.action === 'mail_log') {
     const f = String(b.filter || 'all');
-    const rows = await sql`SELECT id, received_at, from_email, from_name, subject, status, reason, category, is_customer, extracted->>'summary' AS summary, party_id, card_code
+    const rows = await sql`SELECT id, received_at, from_email, from_name, subject, status, reason, category, is_customer, extracted->>'summary' AS summary, party_id, card_code, mailbox
       FROM crm_mail WHERE (${f} = 'all' OR (${f} = 'skipped' AND status = 'skipped') OR (${f} = 'read' AND status = 'done' AND NOT is_customer)
         OR (${f} = 'customer' AND is_customer) OR (${f} = 'error' AND status = 'error'))
         AND (${clean(b.q, 80)} = '' OR from_email ILIKE ${'%' + clean(b.q, 80) + '%'} OR subject ILIKE ${'%' + clean(b.q, 80) + '%'})
@@ -821,7 +821,7 @@ export default route(async (req, res) => {
     if (!p) throw fail(404, 'Not found');
     const cfg = await loadConfig();
     // only the customer's latest mail counts: its items, and the quotation is sent back as a reply to it (older mails are ignored)
-    const [cur] = await sql`SELECT id, graph_id, extracted, has_attachments, attachments FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
+    const [cur] = await sql`SELECT id, graph_id, mailbox, extracted, has_attachments, attachments FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
     if (p.quote_id && !b.again) {
       const [q] = await sql`SELECT id, ref, status, mail_id FROM crm_quotes WHERE id = ${p.quote_id}`;
       if (q && (!cur || !q.mail_id || q.mail_id === cur.id)) return send(res, 200, { existing: q });   // a newer mail since → new quotation
@@ -855,7 +855,7 @@ export default route(async (req, res) => {
     // PDFs / photos attached to that mail or pasted in its body: read each like an uploaded RFQ (sizes, weights) — these lines replace the ones from the mail text
     const read = [];
     if (cur?.graph_id && b.files !== false) {
-      const files = await freshGraphId(sql, cur).then(g => mailFiles(g)).catch(e => { read.push({ error: e.message }); return []; });
+      const files = await freshGraphId(sql, cur).then(g => mailFiles(g, { mailbox: cur.mailbox })).catch(e => { read.push({ error: e.message }); return []; });
       const got = await Promise.all(files.slice(0, 4).map(f => ocrDocument({ data: f.data, type: f.type, name: f.name })
         .then(x => ({ name: f.name, inline: f.inline, lines: x.lines || [] })).catch(e => ({ name: f.name, inline: f.inline, lines: [], error: /No items/.test(e.message) ? 'no steel items' : e.message }))));
       read.push(...got);
@@ -881,9 +881,9 @@ export default route(async (req, res) => {
     if (b.send_email !== false) {
       if (!text) return send(res, 400, { error: 'Write the message' });
       // reply inside the customer's own mail (the one picked, else their latest), not as a separate new mail
-      let [th] = b.reply_to ? await sql`SELECT id, graph_id, subject FROM crm_mail WHERE id = ${String(b.reply_to)} AND party_id = ${p.id}` : [];
-      if (!th) [th] = await sql`SELECT id, graph_id, subject FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
-      if (th) try { await freshGraphId(sql, th); } catch { th.graph_id = null; }
+      let [th] = b.reply_to ? await sql`SELECT id, graph_id, subject, mailbox FROM crm_mail WHERE id = ${String(b.reply_to)} AND party_id = ${p.id}` : [];
+      if (!th) [th] = await sql`SELECT id, graph_id, subject, mailbox FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
+      if (th) try { await freshGraphId(sql, th, { reply: true }); } catch { th.graph_id = null; }
       const subj = clean(b.subject, 200) || (th?.subject ? (/^re:/i.test(th.subject) ? th.subject : 'Re: ' + th.subject) : 'Your enquiry – Bharat Steel (Chennai) Pvt. Ltd.');
       mail = await sendPlainEmail({ to: b.to, cc: b.cc, subject: subj, text, thread: th || null });
       if (!mail.ok) return send(res, 400, { error: mail.message });
