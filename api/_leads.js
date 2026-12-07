@@ -285,6 +285,8 @@ export async function handleWati(payload, { test = false, replayId = null } = {}
   const [lead] = await sql.query(`SELECT id, owner_email, company, review FROM crm_leads WHERE ${d10('phone')} = $1 ORDER BY id DESC LIMIT 1`, [p10]);
   if (lead?.review === 'spam') return done(`spam number (lead #${lead.id} marked spam) — dropped`, lead.id);
   if (lead?.review === 'not_bsc') return done(`marked not a BSC lead (lead #${lead.id}) — dropped`, lead.id);
+  // an old WhatsApp lead left out of the app (backlog before 7 Dec 2026): the customer wrote again → back to To validate
+  if (lead?.review === 'skipped') { await sql`UPDATE crm_leads SET review = 'pending', created_at = now(), updated_at = now() WHERE id = ${lead.id}`; lead.review = 'pending'; }
   if (lead) {
     await sql`UPDATE crm_leads SET last_inbound_at = now() WHERE id = ${lead.id}`;
     let logged;

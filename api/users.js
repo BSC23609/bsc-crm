@@ -228,6 +228,16 @@ export default route(async (req, res) => {
     await audit(me.email, 'wa_pending_to_validate', { leads: n, left: left.n });
     return send(res, 200, { leads: n, left: left.n });
   }
+  // WhatsApp leads from the catch-up that came before a date: left out of the app (kept in the database as 'skipped');
+  // if such a customer writes again, the lead comes back to To validate
+  if (b.action === 'wa_backlog_skip') {
+    const before = /^\d{4}-\d{2}-\d{2}$/.test(b.before || '') ? b.before : null;
+    if (!before) throw fail(400, 'Give the date (YYYY-MM-DD)');
+    const rows = await sql`UPDATE crm_leads SET review = 'skipped', review_by = ${me.email}, review_at = now()
+      WHERE review = 'pending' AND channel = 'whatsapp' AND created_at < (${before}::date - interval '330 minutes') RETURNING id`;
+    await audit(me.email, 'wa_backlog_skip', { before, n: rows.length });
+    return send(res, 200, { skipped: rows.length });
+  }
   if (b.action === 'web_test') {   // made-up website / Google Ads lead through the same steps (works with capture off)
     const num = phoneDigits(b.phone);
     if (!/^[6-9]\d{9}$/.test(num)) return send(res, 400, { error: 'Enter a 10-digit mobile number' });

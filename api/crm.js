@@ -149,7 +149,7 @@ export default route(async (req, res) => {
       GROUP BY 1 ORDER BY sales DESC`;
     const mine = me.role === 'sales';
     const [crmP] = await sql`SELECT
-        (SELECT COUNT(*)::int FROM crm_leads WHERE NOT hidden AND COALESCE(review, '') NOT IN ('spam', 'not_bsc') AND (created_at + interval '330 minutes')::date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS leads,
+        (SELECT COUNT(*)::int FROM crm_leads WHERE NOT hidden AND COALESCE(review, '') NOT IN ('spam', 'not_bsc', 'skipped') AND (created_at + interval '330 minutes')::date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS leads,
         (SELECT COUNT(*)::int FROM crm_enquiries WHERE enq_date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS enquiries,
         (SELECT COALESCE(SUM(total_qty), 0)::float FROM crm_enquiries WHERE enq_date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS enq_mt,
         (SELECT COUNT(*)::int FROM crm_quotes WHERE quote_date BETWEEN ${from} AND ${to} AND parent_id IS NULL AND (${!mine} OR owner_email = ${me.email})) AS quotes,
@@ -719,7 +719,7 @@ export default route(async (req, res) => {
     const own = await q(`SELECT owner_email AS k, COUNT(*) FILTER (WHERE stage NOT IN ('won','lost'))::int AS open, COUNT(*) FILTER (WHERE stage = 'new')::int AS untouched,
         COUNT(*) FILTER (WHERE created_at BETWEEN $1 AND $2)::int AS received,
         COUNT(*) FILTER (WHERE stage NOT IN ('won','lost') AND next_action_at < (now() AT TIME ZONE 'Asia/Kolkata')::date)::int AS overdue
-      FROM crm_leads WHERE owner_email IS NOT NULL AND NOT hidden AND COALESCE(review, '') NOT IN ('spam', 'not_bsc') GROUP BY owner_email`, [F, T]);
+      FROM crm_leads WHERE owner_email IS NOT NULL AND NOT hidden AND COALESCE(review, '') NOT IN ('spam', 'not_bsc', 'skipped') GROUP BY owner_email`, [F, T]);
     // calls: logged by the person on a lead, or a lead call-back follow-up of theirs marked done in the period
     const calls = await q(`SELECT k, COUNT(*)::int AS calls, COUNT(DISTINCT lead_id)::int AS called_leads FROM (
         SELECT created_by AS k, lead_id FROM crm_activities WHERE lead_id IS NOT NULL AND type = 'call' AND created_at BETWEEN $1 AND $2 AND created_by = ANY($3)
