@@ -1438,7 +1438,7 @@ async function viewEnquiries() {
 const fbComment = r => `${esc(r.comment || '')}${r.comment_en ? `<div class="small" style="color:#01578C">🌐 ${r.comment_lang ? esc(r.comment_lang) + ' → ' : ''}English: ${esc(r.comment_en)}</div>` : ''}`;
 const QT_L = { draft: 'Draft', sent: 'Sent', accepted: 'Accepted', rejected: 'Rejected', expired: 'Expired', superseded: 'Revised' };
 const QT_C = { draft: '', sent: 'info', accepted: 'ok', rejected: 'bad', expired: 'warn', superseded: '' };
-let QF = { stage: 'open', owner: '', q: '' };
+let QF = { stage: 'all', owner: '', q: '' };
 const inr2 = v => '₹' + (Number(v) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // SAP Sales Order paste file: the item lines in the exact column order of BSC's SO Contents tab
 // (Item No. · Item Description · Free Text · Form · Quantity · Nos · RATE · Freight · In Stock · Tax Code · Unit Price).
@@ -1679,7 +1679,7 @@ async function viewQuotes() {
       <div class="kpi"><div class="l">Accepted this month</div><div class="v">${k.won}</div><div class="s">${k.conv !== null ? `${k.conv}% of decided quotations` : 'none decided yet'}</div></div>
     </div>
     <div class="toolbar"><input type="search" id="qq" placeholder="Search company, quote no., enquiry, item" value="${esc(QF.q)}">
-      <select id="qs">${opts([['open', 'Open (draft + sent)'], ['draft', 'Draft'], ['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected'], ['expired', 'Expired'], ['all', 'All quotations'], ['manual', 'Entered on enquiry only (no PDF)']], QF.stage, null)}</select>
+      <select id="qs">${opts([['all', 'All quotations'], ['open', 'Open (draft + sent)'], ['draft', 'Draft'], ['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected'], ['expired', 'Expired'], ['manual', 'Entered on enquiry only (no PDF)']], QF.stage, null)}</select>
       <select id="qo">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], QF.owner, null)}</select>
       <span class="small muted" id="qcnt"></span><span class="sp"></span>
       <button class="btn sec" id="qx">Export Excel</button><a class="btn sec" href="#/conversion">📈 Conversion</a>
