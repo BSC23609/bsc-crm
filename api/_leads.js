@@ -330,6 +330,9 @@ export async function handleWati(payload, { test = false, replayId = null } = {}
   let s;
   if (tag) { const k = keywordSort(c.conv, cfg); s = { company: 'bsc', category: k.found && k.company === 'bsc' ? k.category : null, how: 'pre-filled message', note: `${tag.phrase} → ${c.src}` }; }
   else s = await sortContact(c, cfg);
+  // Dec 2026: with Vijayalakshmi validating every online lead, a chat Claude cannot place (e.g. "I need steel", "Get a Quote" + photos)
+  // goes to her To validate list as a BSC lead — she forwards it or marks it Metfraa / Crayon / not a lead — instead of waiting in To sort
+  if (s.pending && validating(cfg, 'whatsapp') && !/^only greetings/.test(s.note || '')) s = { company: 'bsc', category: null, how: 'to validate', note: s.note };
   if (s.pending) { await sql`UPDATE crm_wa_contacts SET note = ${s.note} WHERE phone = ${phone}`; return done(`to sort: ${s.note} — waiting for more messages or for someone to pick the company on the Leads screen`); }
   await sql`UPDATE crm_wa_contacts SET status = ${s.company}, category = ${s.category}, how = ${s.how}, note = ${s.note}, decided_by = 'auto', decided_at = now() WHERE phone = ${phone}`;
   const label = targetText(s, cfg);

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { route, send, readBody, getSql, needUser, hashPassword, audit, loadConfig, DEFAULT_CFG, emailOk, clean, commonPassword, phoneDigits } from './_lib.js';
 import { TEMPLATES, tplName, tplReset, watiPing, whatsappReady, appUrl } from './_notify.js';
-import { handleWati, handleWeb, handleGads } from './_leads.js';
+import { handleWati, handleWeb, handleGads, contactToLead } from './_leads.js';
 import { channelOwner } from './_autoenq.js';
 
 const ROLES = ['admin', 'sales', 'viewer', 'broker'];   // broker = an outside account like VB: own leads only (shown as "Own leads only")
@@ -212,6 +212,21 @@ export default route(async (req, res) => {
     const [left] = await sql`SELECT COUNT(*)::int AS n FROM crm_lead_events WHERE channel = 'wati' AND result LIKE 'not captured: lead capture is off%' AND received_at > now() - make_interval(days => ${days})`;
     await audit(me.email, 'wati_replay', { days, done: n, leads, left: left.n });
     return send(res, 200, { done: n, leads, left: left.n });
+  }
+  // WhatsApp chats waiting in To sort (Claude unsure) → BSC leads in the To validate list (greeting-only chats keep waiting)
+  if (b.action === 'wa_pending_to_validate') {
+    const cfg0 = await loadConfig(), cfg = { ...cfg0, wati: { ...cfg0.wati, notifyOwner: false } }, t0 = Date.now();
+    const rows = await sql`SELECT * FROM crm_wa_contacts WHERE status = 'pending' AND lead_id IS NULL AND COALESCE(note, '') NOT LIKE 'only greetings%' AND COALESCE(conv, '') <> '' ORDER BY first_at LIMIT 200`;
+    let n = 0;
+    for (const c of rows) {
+      if (Date.now() - t0 > 45000) break;
+      await sql`UPDATE crm_wa_contacts SET status = 'bsc', how = 'to validate', decided_by = 'auto', decided_at = now() WHERE phone = ${c.phone}`;
+      const r = await contactToLead(sql, cfg, { ...c, category: null }).catch(() => null);
+      if (r?.id) { n++; await sql`UPDATE crm_leads SET created_at = LEAST(created_at, ${c.first_at}) WHERE id = ${r.id}`; }
+    }
+    const [left] = await sql`SELECT COUNT(*)::int AS n FROM crm_wa_contacts WHERE status = 'pending' AND lead_id IS NULL AND COALESCE(note, '') NOT LIKE 'only greetings%' AND COALESCE(conv, '') <> ''`;
+    await audit(me.email, 'wa_pending_to_validate', { leads: n, left: left.n });
+    return send(res, 200, { leads: n, left: left.n });
   }
   if (b.action === 'web_test') {   // made-up website / Google Ads lead through the same steps (works with capture off)
     const num = phoneDigits(b.phone);
