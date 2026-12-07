@@ -3286,9 +3286,9 @@ async function adminWati() {
 
   <div class="card" style="max-width:980px"><h2>First owner of new leads</h2>
     <p class="small muted">New leads go to this person first, whoever the customer bought from before and whatever the category. They call, update the lead and hand it to the right salesperson (change the Owner on the lead). Choose "off" to use the category rules below instead.</p>
-    <div class="fg">${[['online', 'Online leads — website form, Google Ads form, WhatsApp (WATI)', 'Vijayalakshmi'], ['mail', 'Mail leads — enquiries mailed to info@bharatsteels.in', 'Varsha']].map(([k, l, nm]) => {
+    <div class="fg">${[['online', 'Online leads — website form, Google Ads form, WhatsApp (WATI)', 'Vijayalakshmi'], ['mail', 'Mail leads — every enquiry mailed to info@bharatsteels.in (mails into vb@ or sent by VB go to Aarthi)', 'Varsha']].map(([k, l, nm]) => {
       const cur = w[k + 'Owner'] === '' ? '' : (w[k + 'Owner'] || d.chOwners[k] || '');
-      return `<div class="f"><label>${l}</label><select id="wCh_${k}"><option value="" ${cur === '' ? 'selected' : ''}>— off (category rules) —</option>${d.staff.map(x => `<option value="${esc(x.k)}" ${x.k === cur ? 'selected' : ''}>${esc(x.name || x.k)}</option>`).join('')}</select>
+      return `<div class="f"><label>${l}</label><select id="wCh_${k}">${k === 'mail' ? '' : `<option value="" ${cur === '' ? 'selected' : ''}>— off (category rules) —</option>`}${d.staff.map(x => `<option value="${esc(x.k)}" ${x.k === cur ? 'selected' : ''}>${esc(x.name || x.k)}</option>`).join('')}</select>
         ${w[k + 'Owner'] === undefined && !d.chOwners[k] ? `<div class="small" style="color:var(--bad,#b42318)">${nm} is not in Admin → Users yet — add her (or pick someone) and save.</div>` : ''}</div>`; }).join('')}</div></div>
 
   <div class="card" style="max-width:980px"><h2>Sorting: Bharat Steel, Metfraa or Crayon?</h2>
