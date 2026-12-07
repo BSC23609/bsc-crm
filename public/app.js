@@ -1511,24 +1511,15 @@ function gstAuto(f) {
       `<a href="#" class="gstfetch">🔎 ${x ? 'Fetch again from' : 'Fetch from'} GST portal</a>`].filter(Boolean).join('<br>');
     box.querySelector('.gstfetch').onclick = e => { e.preventDefault(); fetchPortal(); };
   };
-  const fetchPortal = async (msg = '') => {
+  const fetchPortal = async () => {   // GST portal through Apify on the server (APIFY_TOKEN); result kept, so each GSTIN is fetched once
     const g = gi.value.toUpperCase().replace(/\s+/g, '');
-    box.innerHTML = '<span class="muted">⏳ Opening the GST portal…</span>';
-    let c; try { c = await api('/api/gstp', { action: 'captcha' }); } catch (e) { box.innerHTML = `<span class="err">${esc(e.message)}</span> <a href="#" class="gstfetch">Try again</a>`; box.querySelector('.gstfetch').onclick = ev => { ev.preventDefault(); fetchPortal(); }; return; }
-    if (!c.ok) { box.innerHTML = `<span class="err">${esc(c.error)}</span> <a href="#" class="gstfetch">Try again</a>`; box.querySelector('.gstfetch').onclick = ev => { ev.preventDefault(); fetchPortal(); }; return; }
-    box.innerHTML = `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px"><img src="${c.img}" alt="captcha" style="height:38px;border:1px solid var(--line);border-radius:4px;background:#fff">
-      <input class="gcap" placeholder="Type the characters" maxlength="8" style="width:130px" autocomplete="off"><button type="button" class="btn sm gcgo">Fetch</button>
-      <a href="#" class="gcnew" title="New picture">↻</a></div>${msg ? `<div class="err">${esc(msg)}</div>` : '<div class="muted">GST portal check: type the characters in the picture.</div>'}`;
-    const inp = box.querySelector('.gcap'); inp.focus();
-    box.querySelector('.gcnew').onclick = e => { e.preventDefault(); fetchPortal(); };
-    const go = async () => {
-      box.querySelector('.gcgo').disabled = true;
-      let r; try { r = await api('/api/gstp', { action: 'search', sid: c.sid, gstin: g, captcha: inp.value }); } catch (e) { r = { ok: false, error: e.message, again: true }; }
-      if (!r.ok) { if (r.again) return fetchPortal(r.error); box.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
-      R = { ...(R || {}), gst: r.gst }; fillGst(r.gst, true); show();
-      box.insertAdjacentHTML('afterbegin', '<span class="chip ok">✓ Details filled from the GST portal</span><br>');
-    };
-    box.querySelector('.gcgo').onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+    box.innerHTML = '<span class="muted">⏳ Fetching from the GST portal… (can take up to a minute)</span>';
+    let r; try { r = await api('/api/crm', { action: 'gst_lookup', gstin: g, refresh: true }); } catch (e) { r = { ok: false, error: e.message }; }
+    if (gi.value.toUpperCase().replace(/\s+/g, '') !== g) return;
+    if (!r.ok) { box.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
+    R = { ...(R || {}), ...r };
+    if (r.gst) { fillGst(r.gst, true); show(); box.insertAdjacentHTML('afterbegin', '<span class="chip ok">✓ Details filled from the GST portal</span><br>'); }
+    else { show(); box.insertAdjacentHTML('afterbegin', `<span class="err">${esc(r.note || 'The GST portal returned no details')}</span><br>`); }
   };
   const run = async () => {
     const g = gi.value.toUpperCase().replace(/\s+/g, ''); if (gi.value !== g) gi.value = g;

@@ -10,6 +10,18 @@ const title = s => String(s || '').toLowerCase().replace(/\b([a-z])/g, m => m.to
 
 function fromPortal(r) {
   if (!r) return null;
+  if (r.lgnm || r.tradeNam || r.pradr) {   // raw GST portal shape
+    const a = r.pradr?.addr || {};
+    return { legal_name: clean(r.lgnm, 200), trade_name: clean(r.tradeNam, 200), status: clean(r.sts, 40), constitution: clean(r.ctb, 80), taxpayer_type: clean(r.dty, 40),
+      registered: clean(r.rgdt, 20), address: clean([a.flno, a.bno, a.bnm, a.st, a.loc].filter(Boolean).join(', '), 300), full_address: clean(r.pradr?.adr, 400),
+      city: clean(a.city || a.dst || a.loc, 80), district: clean(a.dst, 80), state: clean(a.stcd, 60), pincode: String(a.pncd || '').match(/\d{6}/)?.[0] || '', valid: true };
+  }
+  if (!r.legal_name_of_business && (r.legalName || r.legal_name || r.tradeName || r.trade_name)) {   // camelCase / snake variants
+    const full = clean(r.address || r.principalAddress || r.principal_place_address || '', 400);
+    return { legal_name: clean(r.legalName || r.legal_name, 200), trade_name: clean(r.tradeName || r.trade_name, 200), status: clean(r.status || r.gstinStatus, 40),
+      constitution: clean(r.constitution || r.constitutionOfBusiness, 80), address: full.replace(/,?\s*\d{6}\s*$/, ''), full_address: full,
+      city: clean(r.city || r.district, 80), district: clean(r.district, 80), state: clean(r.state, 60), pincode: String(r.pincode || (full.match(/\b(\d{6})\b/) || [])[1] || ''), valid: true };
+  }
   const sp = r.principal_place_split_address || {};
   const full = clean(r.principal_place_address, 400);
   const pin = String(sp.pincode || (full.match(/\b(\d{6})\b/) || [])[1] || '');
@@ -23,7 +35,7 @@ function fromPortal(r) {
   };
 }
 
-export async function gstLookup(sql, raw, { online = true } = {}) {
+export async function gstLookup(sql, raw, { online = true, refresh = false } = {}) {
   const g = String(raw || '').toUpperCase().replace(/\s+/g, '');
   const bad = gstinProblem(g);
   if (bad) return { ok: false, error: bad };
@@ -35,7 +47,7 @@ export async function gstLookup(sql, raw, { online = true } = {}) {
       address: clean([d.Address, d.Block, d.Street].filter(Boolean).join(', '), 300), pincode: String(d.ZipCode || '') };
   }
   out.own = await ownRecords(sql, g).catch(() => null);   // free: what we already have for this GSTIN (certificate, ledger form, lead, enquiry, quote)
-  const [hit] = await sql`SELECT data, fetched_at FROM crm_gst_cache WHERE gstin = ${g} AND fetched_at > now() - interval '90 days'`;
+  const [hit] = refresh ? [] : await sql`SELECT data, fetched_at FROM crm_gst_cache WHERE gstin = ${g} AND fetched_at > now() - interval '90 days'`;
   if (hit) { out.gst = hit.data; out.cached = hit.fetched_at; return out; }
   if (!online) return out;
   const token = env('APIFY_TOKEN');

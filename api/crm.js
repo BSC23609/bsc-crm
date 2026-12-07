@@ -511,7 +511,7 @@ export default route(async (req, res) => {
     await audit(me.email, 'lead_followup', { id: l.id, at: ts.toISOString(), owner });
     return send(res, 200, { ok: true, at: ts.toISOString(), owner, rescheduled: !!open });
   }
-  if (b.action === 'gst_lookup') return send(res, 200, await gstLookup(sql, b.gstin, { online: b.online !== false }));
+  if (b.action === 'gst_lookup') return send(res, 200, await gstLookup(sql, b.gstin, { online: b.online !== false, refresh: !!b.refresh }));
   if (b.action === 'quote_sap_items') {   // SAP item-master fields the SO copies onto each line (MOU, grade, thickness, width, length)
     const codes = (Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 60)).filter(Boolean).slice(0, 200);
     const rows = codes.length ? await sql`SELECT item_code, data->>'U_MOU' AS mou, data->>'U_Grade' AS grade, data->>'U_Thick' AS thick, data->>'U_Width' AS width,
