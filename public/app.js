@@ -1491,7 +1491,7 @@ async function sapSoXlsx(q) {
 // GSTIN box -> company name and address. f: { g, company, address, city, state, pincode } = input selectors.
 // Fills empty fields at once; when the form already has different values, offers "Use GST details" to replace them.
 function gstAuto(f) {
-  // GSTIN → company details. GST portal data (fetched once, then remembered) fills the form; SAP is only shown as a link, never used to fill.
+  // GSTIN → company details from the GST portal only (no matching against existing SAP customers or earlier records). GST portal data (fetched once, then remembered) fills the form; SAP is only shown as a link, never used to fill.
   const gi = $(f.g); if (!gi) return;
   let box = gi.parentElement.querySelector('.gstinfo');
   if (!box) { box = document.createElement('div'); box.className = 'small gstinfo'; box.style.marginTop = '3px'; gi.insertAdjacentElement('afterend', box); }
@@ -1506,8 +1506,6 @@ function gstAuto(f) {
     const x = R.gst, sp = R.sap, ow = R.own;
     box.innerHTML = [
       x ? `<span class="chip ${/active/i.test(x.status || '') ? 'ok' : 'bad'}">GST ${esc(x.status || '?')}</span> <b>${esc(x.legal_name || x.trade_name || '')}</b>${x.trade_name && x.trade_name !== x.legal_name ? ` · trade name ${esc(x.trade_name)}` : ''}${x.constitution ? ` · ${esc(x.constitution)}` : ''}` : '',
-      !x && ow ? `<span class="chip info">Filled from ${esc(ow.from)}</span> <b>${esc(ow.name)}</b>` : '',
-      sp ? `<span class="chip">Also in SAP</span> <a href="#/c/${encodeURIComponent(sp.card_code)}" target="_blank">${esc(sp.name)} (${esc(sp.card_code)})</a>` : '',
       `<a href="#" class="gstfetch">🔎 ${x ? 'Fetch again from' : 'Fetch from'} GST portal</a>`].filter(Boolean).join('<br>');
     box.querySelector('.gstfetch').onclick = e => { e.preventDefault(); fetchPortal(); };
   };
@@ -1542,8 +1540,6 @@ function gstAuto(f) {
     if (!r.ok) { box.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
     R = r; set('state', r.state, true);
     if (r.gst) fillGst(r.gst, false);                       // fetched from the GST portal before: fill straight away
-    else if (r.own) { const o = r.own; set('company', o.name); set('address', o.address); set('city', o.city); set('pincode', o.pincode); }
-    if (r.own) { set('contact', r.own.contact); set('phone', r.own.phone); set('email', r.own.email); }
     show();
     if (!r.gst) fetchPortal();                               // new GSTIN: open the portal check straight away
   };
