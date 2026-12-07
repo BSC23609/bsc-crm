@@ -170,6 +170,7 @@ export default route(async (req, res) => {
       const rows = await sql`SELECT a.*, c.name AS customer, l.company AS lead_company, e.ref AS enq_ref, e.company AS enq_company FROM crm_activities a
           LEFT JOIN crm_customers c ON c.card_code = a.card_code LEFT JOIN crm_leads l ON l.id = a.lead_id LEFT JOIN crm_enquiries e ON e.id = a.enquiry_id
           WHERE NOT a.done AND a.follow_up_at IS NOT NULL AND (${!b.mine} OR a.owner_email = ${me.email} OR a.created_by = ${me.email})
+            AND COALESCE(l.review, '') NOT IN ('skipped', 'spam', 'not_bsc')
           ORDER BY a.follow_up_at, a.follow_up_ts NULLS LAST, a.id LIMIT 1000`;
       return send(res, 200, { rows });
     }

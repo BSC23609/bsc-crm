@@ -565,6 +565,9 @@ export function ensureSchema() {
     // Dec 2026: WATI lead capture was never switched on (every WhatsApp message logged as "capture is off") — switched on once
     const [wc] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_wati_capture_on', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (wc) await sql`UPDATE crm_config SET data = jsonb_set(data, '{wati,capture}', 'true'::jsonb, true) WHERE id = 1 AND data ? 'wati'`;
+    // Dec 2026: leads left out (old WhatsApp backlog), spam or not BSC have no open follow-ups / call-backs — closed once
+    const [fs] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_close_skipped_followups', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
+    if (fs) await sql`UPDATE crm_activities SET done = true WHERE NOT done AND lead_id IN (SELECT id FROM crm_leads WHERE review IN ('skipped', 'spam', 'not_bsc'))`.catch(() => null);
     // Lead validation (Dec 2026): online leads (WATI / website / Google Ads) wait for the online-leads owner (Vijayalakshmi) to forward or mark spam;
     // review: 'pending' | 'spam' | 'not_bsc' | NULL (validated / normal). hidden: contact added by itself from a mail / enquiry / quotation — kept, not listed.
     // a broker's own mailbox (vb@bharatsteels.in) is read too; NULL = the main mailbox (info@)

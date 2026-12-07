@@ -235,6 +235,7 @@ export default route(async (req, res) => {
     if (!before) throw fail(400, 'Give the date (YYYY-MM-DD)');
     const rows = await sql`UPDATE crm_leads SET review = 'skipped', review_by = ${me.email}, review_at = now()
       WHERE review = 'pending' AND channel = 'whatsapp' AND created_at < (${before}::date - interval '330 minutes') RETURNING id`;
+    if (rows.length) await sql`UPDATE crm_activities SET done = true WHERE NOT done AND lead_id = ANY(${rows.map(r => r.id)}::int[])`;   // off Follow-ups, no reminders
     await audit(me.email, 'wa_backlog_skip', { before, n: rows.length });
     return send(res, 200, { skipped: rows.length });
   }
