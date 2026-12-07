@@ -108,7 +108,10 @@ export async function gstPoll(sql, raw, runId) {
   const rec = (Array.isArray(items) ? items : []).find(x => String(x.GSTIN || x.gstin || '').toUpperCase() === g) || (Array.isArray(items) ? items[0] : null);
   const gst = fromPortal(rec);
   if (!gst || (!gst.legal_name && !gst.trade_name)) {
-    return { ok: true, done: true, note: gst?.message || (rec ? 'The GST portal has no taxpayer details for this GSTIN' : 'The GST portal lookup finished without a result — try again'),
+    // show the end of Apify's own run log so the reason is visible (blocked by the portal, proxy, etc.)
+    let tail = '';
+    if (!rec) { try { const lg = await fetch(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(runId)}/log?${q}`, { signal: AbortSignal.timeout(10000) }); tail = (await lg.text()).replace(/\x1b\[[0-9;]*m/g, '').trim().split('\n').filter(l => /error|warn|fail|block|403|429|captcha|timeout|denied|proxy/i.test(l)).slice(-4).join(' | ').slice(0, 400); } catch { /* ignore */ } }
+    return { ok: true, done: true, note: gst?.message || (rec ? 'The GST portal has no taxpayer details for this GSTIN' : 'The GST portal lookup finished without a result' + (tail ? ' — Apify log: ' + tail : ' — try again')),
       raw: rec ? JSON.stringify(rec).slice(0, 300) : '' };
   }
   await sql`INSERT INTO crm_gst_cache (gstin, data) VALUES (${g}, ${JSON.stringify(gst)}::jsonb) ON CONFLICT (gstin) DO UPDATE SET data = EXCLUDED.data, fetched_at = now()`;
