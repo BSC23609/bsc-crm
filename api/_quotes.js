@@ -297,7 +297,7 @@ export async function sendQuote(sql, cfg, me, id, opt) {
   }
   if (opt.send_wa) {
     if (!to.phone) out.push({ via: 'whatsapp', ok: false, message: 'No mobile number' });
-    else out.push({ via: 'whatsapp', ...(await sendQuoteWhatsApp(to.phone, { name: (q.contact || 'Sir / Madam').split(' ')[0], ref: q.ref, total: q.total, valid: q.valid_until, link })) });
+    else out.push({ via: 'whatsapp', ...(await sendQuoteWhatsApp(to.phone, { name: (q.contact || 'Sir / Madam').split(' ')[0], ref: q.ref, total: q.total, valid: q.valid_until, link, proforma: q.doc_type === 'proforma' })) });
   }
   const log = out.map(x => ({ via: x.via, ok: x.ok, message: x.message, at: new Date().toISOString(), by: me.email }));
   const anyOk = out.some(x => x.ok);

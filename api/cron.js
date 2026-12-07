@@ -16,12 +16,12 @@ export default route(async (req, res) => {
   // Customer's quotation link: /q/<token> (rewritten to /api/cron?doc=quote&t=…) shows the PDF; the token is unguessable
   if (query(req).get('doc') === 'quote') {
     const t = String(query(req).get('t') || '').replace(/\.pdf$/i, '');   // /q/<token>.pdf: the WhatsApp document header needs a .pdf name
-    if (t === 'sample') {   // made-up quotation: the sample document when creating the WATI template bsc_quotation_pdf
+    if (t === 'sample' || t === 'sample-pi') {   // sample-pi: a made-up Proforma Invoice (sample for bsc_proforma_pdf)   // made-up quotation: the sample document when creating the WATI template bsc_quotation_pdf
       const cfg = await loadConfig(), L = (d, q, r) => ({ description: d, hsn: '72163100', qty: q, uom: 'MT', rate: r, amount: q * r });
       const lines = [L('SAIL MS CHANNEL 200X75MM', 0.535, 63000), L('VIZAG MS ANGLE 50X50X6MM', 1.2, 64500)], sub = lines.reduce((a, l) => a + l.amount, 0);
-      const pdf = await quotePdf(cfg, { ref: 'QT-SAMPLE', company: 'ABC STEELS PVT LTD', state: 'Tamil Nadu', quote_date: new Date().toISOString().slice(0, 10),
+      const pi = t === 'sample-pi', pdf = await quotePdf(cfg, { doc_type: pi ? 'proforma' : 'quote', ref: pi ? 'PI-SAMPLE' : 'QT-SAMPLE', company: 'ABC STEELS PVT LTD', state: 'Tamil Nadu', quote_date: new Date().toISOString().slice(0, 10),
         valid_until: new Date(Date.now() + 3 * 864e5).toISOString().slice(0, 10), lines, total_qty: 1.735, subtotal: sub, charges: [], gst_pct: 18, cgst: sub * 0.09, sgst: sub * 0.09, total: sub * 1.18, extra: {} }, { ownerName: 'Sales' });
-      res.statusCode = 200; res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Content-Disposition', 'inline; filename="QT-SAMPLE.pdf"');
+      res.statusCode = 200; res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Content-Disposition', `inline; filename="${pi ? 'PI' : 'QT'}-SAMPLE.pdf"`);
       return res.end(pdf);
     }
     const r = /^[A-Za-z0-9_-]{16,40}$/.test(t) ? await quotePdfFor(getSql(), await loadConfig(), { token: t }) : null;
