@@ -514,9 +514,12 @@ export function ensureSchema() {
     // Varsha's signature details (Dec 2026), set once; an admin can change them afterwards in Admin → Users
     const [vf] = await sql`SELECT 1 FROM crm_config WHERE id = 1 AND data ? 'sigVarsha'`;
     if (!vf) {
-      await sql`UPDATE crm_users SET mobile = '9500680900', designation = 'Senior Sales Executive', landline = '044 6791 7809' WHERE active AND name ILIKE 'varsha%'`;
+      await sql`UPDATE crm_users SET mobile = '9500680900', designation = 'Senior Sales Executive', landline = '044 6791 7812' WHERE active AND name ILIKE 'varsha%'`;
       await sql`UPDATE crm_config SET data = jsonb_set(data, '{sigVarsha}', 'true'::jsonb) WHERE id = 1`;
     }
+    // Dec 2026: Varsha's landline is 7812 (not 7809) — corrected once
+    const [vl] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_varsha_landline_7812', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
+    if (vl) await sql`UPDATE crm_users SET landline = '044 6791 7812' WHERE name ILIKE 'varsha%' AND regexp_replace(COALESCE(landline, ''), '\\D', '', 'g') LIKE '%7809'`;
     // SAP item master (OITM), pushed on the daily full run — used for quotation lines
     await sql`CREATE TABLE IF NOT EXISTS crm_items (
       item_code TEXT PRIMARY KEY, name TEXT NOT NULL, frgn_name TEXT, group_name TEXT, uom TEXT, hsn TEXT,
