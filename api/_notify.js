@@ -19,7 +19,8 @@ export const TEMPLATES = {
   enq: ['WATI_ENQ_TEMPLATE', 'bsc_enquiry_assigned', 'Enquiry assigned / transferred (to staff)', '{{name}} {{ref}} {{company}} {{details}} {{by}}'],
   followup: ['WATI_FOLLOWUP_TEMPLATE', 'bsc_followup_reminder', 'Follow-up reminder (to staff)', '{{name}} {{customer}} {{task}} {{time}}'],
   lead: ['WATI_LEAD_TEMPLATE', 'bsc_lead_assigned', 'New WhatsApp lead (to staff)', '{{name}} {{lead}} {{phone}} {{message}}'],
-  quote: ['WATI_QUOTE_TEMPLATE', 'bsc_quotation', 'Quotation to customer', '{{name}} {{ref}} {{total}} {{valid}} {{link}}'],
+  quotepdf: ['WATI_QUOTE_PDF_TEMPLATE', 'bsc_quotation_pdf', 'Quotation to customer with the PDF attached (Document header) — sent first', 'header {{quotation}} (document) · body {{name}} {{ref}} {{total}} {{valid}} · sample document: /q/sample.pdf'],
+  quote: ['WATI_QUOTE_TEMPLATE', 'bsc_quotation', 'Quotation to customer with a link (used only if the PDF template is not approved)', '{{name}} {{ref}} {{total}} {{valid}} {{link}}'],
   regret: ['WATI_REGRET_TEMPLATE', 'bsc_enquiry_regret', 'Enquiry regretted (to the person who gave it)', '{{name}} {{ref}} {{company}} {{reason}} {{by}}'],
   kyc: ['WATI_KYC_TEMPLATE', 'bsc_ledger_form_8', 'Ledger form link', '(existing template)']
 };
@@ -536,9 +537,15 @@ export async function watiPing() {
 // WhatsApp template (Utility) bsc_quotation:
 //   Dear {{name}}, thank you for your enquiry with Bharat Steel (Chennai) Pvt. Ltd. Our quotation {{ref}} for {{total}} (valid till {{valid}}) is ready.
 //   View / download: {{link}} For any clarification, reply to this message.
+// The quotation PDF itself goes as the document header of bsc_quotation_pdf (header {{quotation}} = <link>.pdf, so WhatsApp
+// shows "QT-26-0035.pdf"); if WATI refuses that template, the link template above is used instead.
 export async function sendQuoteWhatsApp(phone, f) {
-  return watiTemplate(phone, await tplName('quote'),
-    { name: f.name || 'Sir / Madam', ref: f.ref, total: inr(f.total), valid: dmy(f.valid), link: f.link }, 'crm_quote');
+  const body = { name: f.name || 'Sir / Madam', ref: f.ref, total: inr(f.total), valid: dmy(f.valid) };
+  const nP = await tplName('quotepdf');
+  const p = await watiTemplate(phone, nP, { quotation: `${f.link}.pdf`, ...body, link: f.link }, 'crm_quote');
+  if (p.ok || /flagged the number as invalid|No valid mobile|not set up/.test(p.message || '')) return { ...p, pdf: p.ok };
+  const t = await watiTemplate(phone, await tplName('quote'), { ...body, link: f.link }, 'crm_quote');
+  return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} as a link — WATI refused the PDF template "${nP}": ${String(p.message || '').replace(/^WhatsApp failed: /, '').slice(0, 110)}` : t.message };
 }
 // sig: { name, designation, mobile, landline } of the person handling the quotation; thread: the customer's mail it answers
 const fmtMob = m => { const d = String(m || '').replace(/\D/g, '').slice(-10); return d.length === 10 ? `${d.slice(0, 5)} ${d.slice(5)}` : String(m || ''); };
