@@ -1491,36 +1491,59 @@ async function sapSoXlsx(q) {
 // GSTIN box -> company name and address. f: { g, company, address, city, state, pincode } = input selectors.
 // Fills empty fields at once; when the form already has different values, offers "Use GST details" to replace them.
 function gstAuto(f) {
+  // GSTIN → company details. GST portal data (fetched once, then remembered) fills the form; SAP is only shown as a link, never used to fill.
   const gi = $(f.g); if (!gi) return;
   let box = gi.parentElement.querySelector('.gstinfo');
   if (!box) { box = document.createElement('div'); box.className = 'small gstinfo'; box.style.marginTop = '3px'; gi.insertAdjacentElement('afterend', box); }
-  let last = '';
+  let last = '', R = null;
+  const set = (k, val, force) => { const el = f[k] && $(f[k]); if (!el || !val) return false;
+    if (force || !el.value.trim() || k === 'state') { if (el.value !== val) { el.value = val; el.dispatchEvent(new Event('input')); } return true; } return false; };
+  const fillGst = (x, force) => {   // from the GST portal: official name and registered address
+    set('company', x.legal_name || x.trade_name, force); set('address', x.address || x.full_address, force); set('city', x.city || x.district, force);
+    set('state', x.state || R?.state, true); set('pincode', x.pincode, force);
+  };
+  const show = () => {
+    const x = R.gst, sp = R.sap, ow = R.own;
+    box.innerHTML = [
+      x ? `<span class="chip ${/active/i.test(x.status || '') ? 'ok' : 'bad'}">GST ${esc(x.status || '?')}</span> <b>${esc(x.legal_name || x.trade_name || '')}</b>${x.trade_name && x.trade_name !== x.legal_name ? ` · trade name ${esc(x.trade_name)}` : ''}${x.constitution ? ` · ${esc(x.constitution)}` : ''}` : '',
+      !x && ow ? `<span class="chip info">Filled from ${esc(ow.from)}</span> <b>${esc(ow.name)}</b>` : '',
+      sp ? `<span class="chip">Also in SAP</span> <a href="#/c/${encodeURIComponent(sp.card_code)}" target="_blank">${esc(sp.name)} (${esc(sp.card_code)})</a>` : '',
+      `<a href="#" class="gstfetch">🔎 ${x ? 'Fetch again from' : 'Fetch from'} GST portal</a>`].filter(Boolean).join('<br>');
+    box.querySelector('.gstfetch').onclick = e => { e.preventDefault(); fetchPortal(); };
+  };
+  const fetchPortal = async (msg = '') => {
+    const g = gi.value.toUpperCase().replace(/\s+/g, '');
+    box.innerHTML = '<span class="muted">⏳ Opening the GST portal…</span>';
+    let c; try { c = await api('/api/gstp', { action: 'captcha' }); } catch (e) { box.innerHTML = `<span class="err">${esc(e.message)}</span> <a href="#" class="gstfetch">Try again</a>`; box.querySelector('.gstfetch').onclick = ev => { ev.preventDefault(); fetchPortal(); }; return; }
+    if (!c.ok) { box.innerHTML = `<span class="err">${esc(c.error)}</span> <a href="#" class="gstfetch">Try again</a>`; box.querySelector('.gstfetch').onclick = ev => { ev.preventDefault(); fetchPortal(); }; return; }
+    box.innerHTML = `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px"><img src="${c.img}" alt="captcha" style="height:38px;border:1px solid var(--line);border-radius:4px;background:#fff">
+      <input class="gcap" placeholder="Type the characters" maxlength="8" style="width:130px" autocomplete="off"><button type="button" class="btn sm gcgo">Fetch</button>
+      <a href="#" class="gcnew" title="New picture">↻</a></div>${msg ? `<div class="err">${esc(msg)}</div>` : '<div class="muted">GST portal check: type the characters in the picture.</div>'}`;
+    const inp = box.querySelector('.gcap'); inp.focus();
+    box.querySelector('.gcnew').onclick = e => { e.preventDefault(); fetchPortal(); };
+    const go = async () => {
+      box.querySelector('.gcgo').disabled = true;
+      let r; try { r = await api('/api/gstp', { action: 'search', sid: c.sid, gstin: g, captcha: inp.value }); } catch (e) { r = { ok: false, error: e.message, again: true }; }
+      if (!r.ok) { if (r.again) return fetchPortal(r.error); box.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
+      R = { ...(R || {}), gst: r.gst }; fillGst(r.gst, true); show();
+      box.insertAdjacentHTML('afterbegin', '<span class="chip ok">✓ Details filled from the GST portal</span><br>');
+    };
+    box.querySelector('.gcgo').onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+  };
   const run = async () => {
     const g = gi.value.toUpperCase().replace(/\s+/g, ''); if (gi.value !== g) gi.value = g;
     if (g.length !== 15) { box.innerHTML = g ? '<span class="muted">15 characters</span>' : ''; last = ''; return; }
     if (g === last) return; last = g;
     box.innerHTML = '<span class="muted">⏳ Looking up GSTIN…</span>';
-    let r; try { r = await api('/api/crm', { action: 'gst_lookup', gstin: g }); } catch (e) { box.innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+    let r; try { r = await api('/api/crm', { action: 'gst_lookup', gstin: g, online: false }); } catch (e) { box.innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
     if (gi.value.toUpperCase() !== g) return;
     if (!r.ok) { box.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
-    const x = r.gst, sp = r.sap, ow = r.own;
-    const v = { company: (x && (x.legal_name || x.trade_name)) || sp?.name || ow?.name || '', address: (x && x.address) || sp?.address || ow?.address || '', city: (x && x.city) || sp?.city || ow?.city || '',
-      state: (x && x.state) || sp?.state || ow?.state || r.state || '', pincode: (x && x.pincode) || sp?.pincode || ow?.pincode || '',
-      contact: ow?.contact || '', phone: ow?.phone || '', email: ow?.email || '' };
-    const diff = [];
-    for (const k of ['contact', 'phone', 'email']) { const el = f[k] && $(f[k]); if (el && v[k] && !el.value.trim()) { el.value = v[k]; el.dispatchEvent(new Event('input')); } }
-    for (const k of ['company', 'address', 'city', 'state', 'pincode']) { const el = f[k] && $(f[k]); if (!el || !v[k]) continue;
-      // the GSTIN's first two digits fix the state, so State always follows it (replaces the form's default "Tamil Nadu")
-      if (!el.value.trim() || (k === 'state' && r.state)) { const nv = k === 'state' && r.state ? r.state : v[k]; if (el.value !== nv) { el.value = nv; el.dispatchEvent(new Event('input')); } }
-      else if (el.value.trim().toLowerCase() !== String(v[k]).toLowerCase()) diff.push(k); }
-    box.innerHTML = [
-      sp ? `<span class="chip ok">In SAP</span> <a href="#/c/${encodeURIComponent(sp.card_code)}">${esc(sp.name)} (${esc(sp.card_code)})</a>` : '',
-      x ? `<span class="chip ${/active/i.test(x.status || '') ? 'ok' : 'bad'}">GST ${esc(x.status || '?')}</span> <b>${esc(x.legal_name || '')}</b>${x.trade_name && x.trade_name !== x.legal_name ? ` · trade name ${esc(x.trade_name)}` : ''}${x.constitution ? ` · ${esc(x.constitution)}` : ''}` : '',
-      !x && !sp && ow ? `<span class="chip info">Filled from ${esc(ow.from)}</span> <b>${esc(ow.name)}</b>` : '',
-      !x && !sp && !ow ? `<span class="muted">New GSTIN — not in SAP or any earlier form. State ${esc(r.state)} filled; type the other details. (PAN ${esc(r.pan)})</span>` : '',
-      diff.length ? `<a href="#" class="gstuse">Use ${x ? 'GST' : sp ? 'SAP' : 'these'} details for ${diff.join(', ')}</a>` : ''].filter(Boolean).join('<br>');
-    const use = box.querySelector('.gstuse');
-    if (use) use.onclick = e => { e.preventDefault(); diff.forEach(k => { const el = $(f[k]); el.value = v[k]; el.dispatchEvent(new Event('input')); }); use.remove(); };
+    R = r; set('state', r.state, true);
+    if (r.gst) fillGst(r.gst, false);                       // fetched from the GST portal before: fill straight away
+    else if (r.own) { const o = r.own; set('company', o.name); set('address', o.address); set('city', o.city); set('pincode', o.pincode); }
+    if (r.own) { set('contact', r.own.contact); set('phone', r.own.phone); set('email', r.own.email); }
+    show();
+    if (!r.gst) fetchPortal();                               // new GSTIN: open the portal check straight away
   };
   gi.addEventListener('input', () => { clearTimeout(gi._gt); gi._gt = setTimeout(run, 400); });
   gi.addEventListener('change', run);

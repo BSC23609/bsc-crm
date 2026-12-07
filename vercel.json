@@ -89,6 +89,12 @@
     },
     "api/kyc.js": {
       "maxDuration": 120
+    },
+    "api/gstp.js": {
+      "maxDuration": 30,
+      "regions": [
+        "bom1"
+      ]
     }
   }
 }

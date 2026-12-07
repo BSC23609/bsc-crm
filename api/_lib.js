@@ -558,6 +558,7 @@ export function ensureSchema() {
     await sql`CREATE TABLE IF NOT EXISTS crm_item_alias (phrase TEXT NOT NULL, item_code TEXT NOT NULL, n INT NOT NULL DEFAULT 1, last_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (phrase, item_code))`;
     // GSTIN lookups (GST portal via Apify), cached so the same GSTIN is never paid for twice within 90 days
     await sql`CREATE TABLE IF NOT EXISTS crm_gst_cache (gstin TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    await sql`CREATE TABLE IF NOT EXISTS crm_gst_sess (sid TEXT PRIMARY KEY, cookie TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     // Lead validation (Dec 2026): online leads (WATI / website / Google Ads) wait for the online-leads owner (Vijayalakshmi) to forward or mark spam;
     // review: 'pending' | 'spam' | 'not_bsc' | NULL (validated / normal). hidden: contact added by itself from a mail / enquiry / quotation — kept, not listed.
     // a broker's own mailbox (vb@bharatsteels.in) is read too; NULL = the main mailbox (info@)
