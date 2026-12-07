@@ -182,7 +182,7 @@ export default route(async (req, res) => {
   if (b.action === 'leads') {
     const cfg = await loadConfig();
     const rows = await sql`SELECT l.*, l.est_mt::float AS est_mt, k.ref AS kyc_ref, k.status AS kyc_status,
-        (SELECT 'via ' || COALESCE(NULLIF(regexp_replace(upper(b.emp_code), '^BSC-', ''), ''), 'broker') || ' (' || b.name || ')' FROM crm_users b
+        (SELECT 'via ' || COALESCE(NULLIF(regexp_replace(upper(b.emp_code), '^BSC-', ''), ''), 'VB') || ' (' || b.name || ')' FROM crm_users b
           WHERE l.broker IS NOT NULL AND COALESCE(b.email, 'emp:' || lower(b.emp_code), 'uid:' || b.id) = l.broker) AS broker_tag,
         (SELECT MAX(created_at) FROM crm_activities a WHERE a.lead_id = l.id) AS last_activity,
         (SELECT row_to_json(f) FROM (SELECT a.id, a.follow_up_at, a.follow_up_ts, a.notes, a.reminded_at, a.remind_result FROM crm_activities a
@@ -607,7 +607,7 @@ export default route(async (req, res) => {
       category: clean(b.category, 40) || null
     };
     if (v.gstin) { const e = gstinProblem(v.gstin); if (e) return send(res, 400, { error: e }); }
-    if (await isBrokerKey(sql, v.owner)) return send(res, 400, { error: 'A broker cannot be the owner of a lead — pick a BSC salesperson' });
+    if (await isBrokerKey(sql, v.owner)) return send(res, 400, { error: 'VB cannot be the owner of a lead — pick a BSC salesperson' });
     const chk = await sapCheck(sql, { company, gstin: v.gstin, phone: v.phone, email: v.email, city: v.city, pincode: v.pincode });
     if (v.card) { const [c] = await sql`SELECT 1 FROM crm_customers WHERE card_code = ${v.card}`; if (!c) return send(res, 400, { error: 'Unknown SAP customer code' }); }
     let id = Number(b.id) || null;
@@ -1296,7 +1296,7 @@ async function brokerApi(sql, me, b, res) {
     [{ id }] = await sql`INSERT INTO crm_leads (company, contact, designation, phone, email, city, state, gstin, product, est_mt, notes, source, channel, stage, owner_email,
         next_action_at, broker, created_by)
       VALUES (${company}, ${v.contact}, ${v.designation}, ${v.phone}, ${v.email}, ${v.city}, ${v.state}, ${v.gstin}, ${v.product}, ${v.est}, ${v.notes},
-        ${'Broker – ' + label}, 'other', 'new', ${owner}, ${new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10)}, ${key}, ${key}) RETURNING id`;
+        ${'Via ' + label}, 'other', 'new', ${owner}, ${new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10)}, ${key}, ${key}) RETURNING id`;
     await sql`INSERT INTO crm_lead_log (lead_id, who, action, to_owner, to_stage) VALUES (${id}, ${key}, 'create', ${owner}, 'new')`;
     await audit(key, 'broker_lead_save', { id, created: true });
     // tell the owner (Aarthi) on WhatsApp
@@ -1312,5 +1312,5 @@ async function brokerApi(sql, me, b, res) {
     }
     return send(res, 200, { ok: true, id, created: true, notified });
   }
-  return send(res, 403, { error: 'Not available for broker accounts' });
+  return send(res, 403, { error: 'Not available for this account' });
 }

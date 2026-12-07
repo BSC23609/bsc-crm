@@ -291,9 +291,9 @@ const gFail = async (r, what) => {
   return new Error(r.status === 403 ? `Microsoft 365 refused (${why}) — give the CRM app the Mail.Send permission in Azure` : `Microsoft 365 ${what} failed: ${why}`);
 };
 // Reply inside the customer's own mail thread (same conversation in Outlook and in their inbox, original quoted below)
-async function graphReply(graphId, m) {
+async function graphReply(graphId, m, fromBox = null) {
   const tok = await graphToken();
-  const box = encodeURIComponent(env('MAIL_MAILBOX') || env('SMTP_FROM', 'info@bharatsteels.in'));
+  const box = encodeURIComponent(fromBox || env('MAIL_MAILBOX') || env('SMTP_FROM', 'info@bharatsteels.in'));
   const H = { Authorization: 'Bearer ' + tok, 'content-type': 'application/json' };
   let r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(graphId)}/createReply`, { method: 'POST', headers: H, body: '{}', signal: AbortSignal.timeout(30000) });
   if (!r.ok) throw await gFail(r, 'reply');
@@ -314,7 +314,7 @@ async function graphReply(graphId, m) {
 async function graphSend(m) {
   await graphToken();
   const list = v => (Array.isArray(v) ? v : String(v || '').split(/[;,]+/)).map(x => typeof x === 'string' ? x.trim() : x?.address).filter(Boolean).map(address => ({ emailAddress: { address } }));
-  const box = env('MAIL_MAILBOX') || (typeof m.from === 'object' ? m.from.address : m.from) || env('SMTP_FROM', 'info@bharatsteels.in');
+  const box = m.box || env('MAIL_MAILBOX') || (typeof m.from === 'object' ? m.from.address : m.from) || env('SMTP_FROM', 'info@bharatsteels.in');
   const message = { subject: m.subject || '', body: m.html ? { contentType: 'HTML', content: m.html } : { contentType: 'Text', content: m.text || '' },
     toRecipients: list(m.to), ccRecipients: list(m.cc), replyTo: list(m.replyTo),
     attachments: (m.attachments || []).map(a => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: a.filename, contentType: a.contentType || 'application/octet-stream',
@@ -348,10 +348,25 @@ export async function sendPlainEmail({ to, cc, subject, text, replyTo, thread })
 }
 // Send as a reply in the customer's own mail thread when we know their mail (Outlook reply via Microsoft 365,
 // else SMTP with In-Reply-To / References); a normal new mail otherwise.
-async function sendThreaded({ list, ccl = [], subject, text, html, replyTo, thread, attachments = [] }) {
+async function sendThreaded({ list, ccl = [], subject, text, html, replyTo, thread, attachments = [], fromBox = null }) {
   try {
     const from = env('SMTP_FROM', 'info@bharatsteels.in');
     let gErr = null;
+    // send as another company mailbox (VB's quotations go from vb@bharatsteels.in): Microsoft 365 only (needs Mail.Send).
+    // If that is refused, it still goes from info@ in the same thread, with that mailbox copied and set as the reply-to address.
+    if (fromBox && graphReady()) {
+      try {
+        if (thread?.graph_id) { await graphReply(thread.graph_id, { to: list, cc: ccl, subject, html, attachments }, fromBox); return { ok: true, threaded: true, message: `Replied from ${fromBox} in the same mail thread to ${list.join(', ')}` }; }
+        await graphSend({ box: fromBox, to: list, cc: ccl, subject, html, text, attachments });
+        return { ok: true, threaded: false, message: `Email sent from ${fromBox} to ${list.join(', ')}` };
+      } catch (e) { gErr = e; }
+    }
+    if (fromBox) {
+      const hdr = thread?.id ? { inReplyTo: thread.id, references: thread.id } : {};
+      const cc2 = [...new Set([...ccl, fromBox])];
+      await mailer().sendMail({ from: { name: env('SMTP_FROM_NAME', 'Bharat Steel (Chennai) Pvt. Ltd.'), address: from }, replyTo: fromBox, to: list, cc: cc2, subject, text, html, ...hdr, ...(attachments.length ? { attachments } : {}) });
+      return { ok: true, threaded: !!thread?.id, message: `Sent from ${from} (could not send from ${fromBox}${gErr ? ': ' + String(gErr.message).slice(0, 120) : ' — Microsoft 365 sending is not set up'}), ${fromBox} copied, to ${list.join(', ')}` };
+    }
     if (thread?.graph_id && graphReady()) {
       try { await graphReply(thread.graph_id, { to: list, cc: ccl, subject, html, attachments }); return { ok: true, threaded: true, message: 'Replied in the same mail thread to ' + list.join(', ') }; }
       catch (e) { gErr = e; }
@@ -527,7 +542,7 @@ export async function sendQuoteWhatsApp(phone, f) {
 }
 // sig: { name, designation, mobile, landline } of the person handling the quotation; thread: the customer's mail it answers
 const fmtMob = m => { const d = String(m || '').replace(/\D/g, '').slice(-10); return d.length === 10 ? `${d.slice(0, 5)} ${d.slice(5)}` : String(m || ''); };
-export async function sendQuoteEmail({ to, q, pdf, link, ownerName, sig = {}, thread, logoUrl }) {
+export async function sendQuoteEmail({ to, q, pdf, link, ownerName, sig = {}, thread, logoUrl, fromBox = null }) {
   if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 3);
   if (!list.length) return { ok: false, message: 'No valid email address' };
@@ -552,10 +567,10 @@ export async function sendQuoteEmail({ to, q, pdf, link, ownerName, sig = {}, th
     To confirm the order or for any clarification, reply to this email${phones.length ? ' or call ' + phones.map(esc).join(' / ') : ''}.<br><br>
     Regards,<br><b>${esc(name)}</b>${sig.designation ? `<br>${esc(sig.designation)}` : ''}<br>Bharat Steel (Chennai) Pvt. Ltd.
     ${sig.mobile ? `<br>Mobile: ${esc(fmtMob(sig.mobile))}` : ''}${sig.landline ? `<br>Landline: ${esc(sig.landline)}` : ''}</td></tr>
-  <tr><td style="background:#F4F6F8;padding:14px 28px;font-size:11.5px;color:#5b6475;line-height:1.5">No.147, Survey No. 133, Thirunilai Village, Ponneri Taluk, Chennai - 600103 · info@bharatsteels.in · www.bharatsteels.in</td></tr>
+  <tr><td style="background:#F4F6F8;padding:14px 28px;font-size:11.5px;color:#5b6475;line-height:1.5">No.147, Survey No. 133, Thirunilai Village, Ponneri Taluk, Chennai - 600103 · ${esc(fromBox || 'info@bharatsteels.in')} · www.bharatsteels.in</td></tr>
 </table></td></tr></table></body></html>`;
   const text = `Dear ${q.contact || 'Sir / Madam'},\n\nPlease find attached our quotation ${q.ref} for ${q.company}, total ${inr(q.total)} incl. GST, valid till ${dmy(q.valid_until)}.${link ? '\nView: ' + link : ''}\n\nTo confirm the order or for any clarification, reply to this email${phones.length ? ' or call ' + phones.join(' / ') : ''}.\n\nRegards,\n${name}${sig.designation ? '\n' + sig.designation : ''}\nBharat Steel (Chennai) Pvt. Ltd.${sig.mobile ? '\nMobile: ' + fmtMob(sig.mobile) : ''}${sig.landline ? '\nLandline: ' + sig.landline : ''}`;
   const subject = thread?.subject ? (/^re:/i.test(thread.subject) ? thread.subject : 'Re: ' + thread.subject) : `Quotation ${q.ref} – Bharat Steel (Chennai) Pvt. Ltd.`;
-  return sendThreaded({ list, subject, text, html, thread,
+  return sendThreaded({ list, subject, text, html, thread, fromBox,
     attachments: pdf ? [{ filename: `${q.ref} - ${String(q.company).replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf`, content: pdf, contentType: 'application/pdf' }] : [] });
 }

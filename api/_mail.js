@@ -57,9 +57,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const boxOf = row => (row && row.mailbox) || G().mailbox;
 // reply: the id is for replying from info@ — a mail that came into a broker's mailbox cannot be replied to from there, so the reply
 // goes as a plain mail in the same thread (In-Reply-To) instead
-export async function freshGraphId(sql, row, { reply = false } = {}) {
+export async function freshGraphId(sql, row, { reply = false, replyFrom = null } = {}) {
   if (!row) return null;
-  if (reply && row.mailbox) { row.graph_id = null; return null; }
+  // replying works only from the mailbox the mail is in: info@ for info@ mails, vb@ for mails that came into VB's mailbox
+  if (reply || replyFrom) { const want = String(replyFrom || G().mailbox).toLowerCase(); if (String(boxOf(row)).toLowerCase() !== want) { row.graph_id = null; return null; } }
   const mb = encodeURIComponent(boxOf(row));
   if (row.graph_id) {
     try { await graph(`/users/${mb}/messages/${encodeURIComponent(row.graph_id)}?$select=id`); return row.graph_id; }
@@ -329,8 +330,8 @@ async function handle(sql, M, m, stats, opt = {}) {
         .map(x => ({ id: x.id, name: x.name, type: (x.contentType || '').toLowerCase(), size: x.size, inline: !!x.isInline }));   // photos pasted in the body count too
     } catch { /* names are optional */ }
   }
-  const head = (inBox ? `NOTE: this mail arrived in the own mailbox of our broker VB (${inBox.name || 'broker'}, ${inBox.email}), not at info@. A buyer writing to him is his customer — take the buyer's details. Decide the category normally (it may also be spam, a supplier, or not for us).\n` : '')
-    + (bkFrom ? `NOTE: this mail is from our broker VB (${bk.name || 'broker'}) (${from}), passing on his customer's requirement. The customer is the buyer named in the mail or its attachments — take the customer's details, never the broker's. Treat it as a customer enquiry.\n` : '')
+  const head = (inBox ? `NOTE: this mail arrived in the own mailbox of our associate VB (${inBox.name || 'VB'}, ${inBox.email}), not at info@. A buyer writing to him is his customer — take the buyer's details. Decide the category normally (it may also be spam, a supplier, or not for us).\n` : '')
+    + (bkFrom ? `NOTE: this mail is from our associate VB (${bk.name || 'VB'}) (${from}), passing on his customer's requirement. The customer is the buyer named in the mail or its attachments — take the customer's details, never VB's. Treat it as a customer enquiry.\n` : '')
     + `From: ${fromName} <${from}>\nTo: ${(m.toRecipients || []).map(r => r.emailAddress?.address).join(', ')}\nDate: ${m.receivedDateTime}\nSubject: ${m.subject || ''}\n`
     + (atts.length ? `Attachments: ${atts.map(a => a.name).join(', ')}\n` : '') + '\n';
   let { x, tokens } = await claude([{ type: 'text', text: head + bodyText.slice(0, 14000) }]);
@@ -363,7 +364,7 @@ async function handle(sql, M, m, stats, opt = {}) {
   // an enquiry mail goes straight onto the Enquiries screen (added to the customer's open enquiry if there is one)
   if (category === 'customer_enquiry') {
     try {
-      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', ...mailSource(sh.via_portal, base.subject), ...(bk ? { broker: bk.k, owner: await brokerOwner(sql), source_detail: `Broker ${String(bk.code || 'VB').toUpperCase().replace(/^BSC-/, '')} (${bk.name || 'broker'})` } : {}),
+      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', ...mailSource(sh.via_portal, base.subject), ...(bk ? { broker: bk.k, owner: await brokerOwner(sql), source_detail: `Via ${String(bk.code || 'VB').toUpperCase().replace(/^BSC-/, '')} (${bk.name || 'VB'})` } : {}),
         company: sh.company, contact: sh.contact, designation: sh.designation, phone: sh.mobile || sh.phone, email: sh.email, gstin: sh.gstin, address: sh.address, city: sh.city,
         state: sh.state, pincode: sh.pincode, card_code: card, items: toItems(sh.products), remarks: [x.summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n'),
         at: base.at, by: 'MAIL', notify: Date.now() - new Date(base.at).getTime() < 2 * 864e5 });

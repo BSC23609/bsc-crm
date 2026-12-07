@@ -4,7 +4,7 @@ import { TEMPLATES, tplName, tplReset, watiPing, whatsappReady, appUrl } from '.
 import { handleWati, handleWeb, handleGads } from './_leads.js';
 import { channelOwner } from './_autoenq.js';
 
-const ROLES = ['admin', 'sales', 'viewer'];
+const ROLES = ['admin', 'sales', 'viewer', 'broker'];   // broker = an outside account like VB: own leads only (shown as "Own leads only")
 
 // POST {action: list | add | import | update | reset_password | delete | config | save_config | audit}   (admins)
 const mobileOf = v => { const d = phoneDigits(v); return /^[6-9]\d{9}$/.test(d) ? d : null; };

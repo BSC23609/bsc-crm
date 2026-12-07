@@ -596,8 +596,15 @@ export function ensureSchema() {
     // broker account VB (Dec 2026), added once when there are staff accounts; starts with the common password
     const [mvb] = n > 0 ? await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_user_vb', 'done') ON CONFLICT (key) DO NOTHING RETURNING key` : [];   // once only: deleting it later keeps it deleted
     if (mvb) await sql`INSERT INTO crm_users (email, emp_code, name, designation, role, pw_hash, must_change)
-      SELECT 'vb@bharatsteels.in', 'BSC-VB', 'VB', 'Broker', 'broker', ${hashPassword(commonPassword())}, true
+      SELECT 'vb@bharatsteels.in', 'BSC-VB', 'VB', NULL, 'broker', ${hashPassword(commonPassword())}, true
       WHERE NOT EXISTS (SELECT 1 FROM crm_users WHERE lower(email) = 'vb@bharatsteels.in' OR upper(emp_code) = 'BSC-VB')`;
+    // Dec 2026: VB is not to be called a broker anywhere on screen — old tags / sources / designation reworded once
+    const [mvb3] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_no_broker_word', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
+    if (mvb3) {
+      await sql`UPDATE crm_enquiries SET source_detail = regexp_replace(source_detail, '^Broker ', 'Via ') WHERE source_detail LIKE 'Broker %'`;
+      await sql`UPDATE crm_leads SET source = regexp_replace(source, '^Broker – ', 'Via ') WHERE source LIKE 'Broker – %'`;
+      await sql`UPDATE crm_users SET designation = NULL WHERE role = 'broker' AND designation = 'Broker'`;
+    }
     const [mvb2] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_user_vb_name', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (mvb2) await sql`UPDATE crm_users SET name = 'Venkatesh Babu' WHERE role = 'broker' AND (lower(email) = 'vb@bharatsteels.in' OR upper(emp_code) = 'BSC-VB') AND name = 'VB'`;
   })().catch(e => { _ready = null; throw e; });
@@ -758,7 +765,7 @@ export function fail(status, message) { const e = new Error(message); e.status =
 export async function needUser(req, { edit = false, admin = false, broker = false } = {}) {
   const me = await currentUser(req);
   if (!me) throw fail(401, 'Please sign in');
-  if (me.role === 'broker' && !broker) throw fail(403, 'Not available for broker accounts');
+  if (me.role === 'broker' && !broker) throw fail(403, 'Not available for this account');
   if (admin && !isAdmin(me)) throw fail(403, 'Admins only');
   if (edit && !canEdit(me)) throw fail(403, 'You have view-only access');
   return me;

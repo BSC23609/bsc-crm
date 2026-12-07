@@ -241,7 +241,7 @@ async function fixAmounts(sql, q) {
 
 // The customer mail a quotation answers (so it goes back in the same mail thread): the mail it was made from (any revision),
 // else the latest mail of the Mail-tab party linked to this quotation or its enquiry, else the latest mail from the recipient (90 days)
-export async function quoteThread(sql, q, toEmail) {
+export async function quoteThread(sql, q, toEmail, fromBox = null) {
   const pick = async id => id ? (await sql`SELECT id, graph_id, subject, mailbox FROM crm_mail WHERE id = ${id}`)[0] || null : null;
   const [m] = await sql`SELECT mail_id FROM crm_quotes WHERE (id = ${q.id} OR (base_ref = ${q.base_ref || ''} AND base_ref <> '')) AND mail_id IS NOT NULL ORDER BY (id = ${q.id}) DESC, id DESC LIMIT 1`;
   let t = await pick(m?.mail_id);
@@ -250,7 +250,7 @@ export async function quoteThread(sql, q, toEmail) {
       ORDER BY ml.received_at DESC LIMIT 1`;
   const em = String(toEmail || '').split(/[;,\s]+/)[0].toLowerCase();
   if (!t && em) [t] = await sql`SELECT id, graph_id, subject, mailbox FROM crm_mail WHERE lower(from_email) = ${em} AND status <> 'error' AND received_at > now() - interval '90 days' ORDER BY received_at DESC LIMIT 1`;
-  if (t) try { await freshGraphId(sql, t, { reply: true }); } catch { t.graph_id = null; }   // moved mail: find it again; gone: plain reply with In-Reply-To
+  if (t) try { await freshGraphId(sql, t, fromBox ? { replyFrom: fromBox } : { reply: true }); } catch { t.graph_id = null; }   // moved mail: find it again; gone: plain reply with In-Reply-To
   return t || null;
 }
 export async function quotePdfFor(sql, cfg, where) {
@@ -272,8 +272,13 @@ export async function sendQuote(sql, cfg, me, id, opt) {
     if (!to.email) out.push({ via: 'email', ok: false, message: 'No email address' });
     else {
       const pdf = await quotePdf(cfg, { ...q, status: q.status === 'draft' ? 'sent' : q.status }, { ownerName: q.handler_name, ownerMobile: q.handler_mobile });
-      const thread = await quoteThread(sql, q, to.email).catch(() => null);
-      out.push({ via: 'email', ...(await sendQuoteEmail({ to: to.email, q, pdf, link, ownerName: q.handler_name, thread, logoUrl: `${appUrl()}/img/bsc-logo.png`,
+      // VB's customer (enquiry / lead brought by VB): the quotation goes from vb@bharatsteels.in, in that customer's mail chain
+      const [vb] = await sql`SELECT lower(u.email) AS email FROM crm_users u WHERE u.role = 'broker' AND u.active AND u.email ~* '@bharatsteels[.]in$'
+        AND COALESCE(u.email, 'emp:' || lower(u.emp_code), 'uid:' || u.id) IN (SELECT broker FROM crm_enquiries WHERE id = ${q.enquiry_id || 0} AND broker IS NOT NULL
+          UNION SELECT broker FROM crm_leads WHERE id = ${q.lead_id || 0} AND broker IS NOT NULL) LIMIT 1`;
+      const fromBox = vb?.email || null;
+      const thread = await quoteThread(sql, q, to.email, fromBox).catch(() => null);
+      out.push({ via: 'email', ...(await sendQuoteEmail({ to: to.email, q, pdf, link, ownerName: q.handler_name, thread, fromBox, logoUrl: `${appUrl()}/img/bsc-logo.png`,
         sig: { name: q.handler_name, designation: q.handler_designation, mobile: q.handler_mobile, landline: q.handler_landline } })) });
     }
   }
