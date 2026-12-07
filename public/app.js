@@ -1355,7 +1355,7 @@ const EF = { q: '', status: 'open', owner: '', source: '' };
 async function viewEnquiries() {
   loading();
   const d = await api('/api/crm', { action: 'enq_list' });
-  if (EF.owner === '' && S.me.role === 'sales') EF.owner = S.me.key;
+  if (!EF.init) { EF.init = true; if (EF.owner === '' && S.me.role === 'sales') EF.owner = S.me.key; }   // once; 'All owners' then stays
   const t = today(), m0 = t.slice(0, 7);
   const rows0 = d.rows;
   const open = rows0.filter(e => ENQ_OPEN.includes(e.status));
@@ -1656,7 +1656,7 @@ async function viewConversion() {
 async function viewQuotes() {
   loading();
   const d = await api('/api/crm', { action: 'quote_list' });
-  if (QF.owner === '' && S.me.role === 'sales') QF.owner = S.me.key;
+  if (!QF.init) { QF.init = true; if (QF.owner === '' && S.me.role === 'sales') QF.owner = S.me.key; }   // sales open on their own quotes once; 'All owners' then stays
   const m0 = today().slice(0, 7), inM = v => v && d10(v).slice(0, 7) === m0;
   const live = d.rows.filter(q => q.status !== 'superseded');
   const open = live.filter(q => ['draft', 'sent'].includes(q.status));
