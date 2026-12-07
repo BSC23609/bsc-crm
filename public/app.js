@@ -1515,8 +1515,19 @@ function gstAuto(f) {
     const g = gi.value.toUpperCase().replace(/\s+/g, '');
     box.innerHTML = '<span class="muted">⏳ Fetching from the GST portal… (can take up to a minute)</span>';
     let r; try { r = await api('/api/crm', { action: 'gst_lookup', gstin: g, refresh: true }); } catch (e) { r = { ok: false, error: e.message }; }
+    // the lookup runs on Apify for 1–3 minutes: check back every 5 seconds
+    const t0 = Date.now();
+    while (r.ok && r.pending && Date.now() - t0 < 200000) {
+      await new Promise(ok => setTimeout(ok, 5000));
+      if (gi.value.toUpperCase().replace(/\s+/g, '') !== g) return;
+      box.innerHTML = `<span class="muted">⏳ Fetching from the GST portal… ${Math.round((Date.now() - t0) / 1000)} s (usually 1–2 minutes — keep filling the form)</span>`;
+      let p2; try { p2 = await api('/api/crm', { action: 'gst_poll', gstin: g, run: r.pending }); } catch (e) { continue; }
+      if (!p2.ok) { r = p2; break; }
+      if (p2.done) { r = { ...r, pending: null, gst: p2.gst || null, note: p2.note }; break; }
+    }
+    if (r.ok && r.pending) r = { ...r, pending: null, note: 'The GST portal is slow right now — click Fetch again in a minute' };
     if (gi.value.toUpperCase().replace(/\s+/g, '') !== g) return;
-    if (!r.ok) { box.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
+    if (!r.ok) { box.innerHTML = `<span class="err">${esc(r.error)}</span> <a href="#" class="gstfetch">Try again</a>`; box.querySelector('.gstfetch').onclick = e => { e.preventDefault(); fetchPortal(); }; return; }
     R = { ...(R || {}), ...r };
     if (r.gst) { fillGst(r.gst, true); show(); box.insertAdjacentHTML('afterbegin', '<span class="chip ok">✓ Details filled from the GST portal</span><br>'); }
     else { show(); box.insertAdjacentHTML('afterbegin', `<span class="err">${esc(r.note || 'The GST portal returned no details')}</span><br>`); }

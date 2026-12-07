@@ -136,6 +136,11 @@ async function gstFill(k, g) {
   const pre = k === 'gstin' ? 'bill' : 'ship', hint = $('#h_' + k), base = hint ? hint.innerHTML : '';
   if (hint) hint.innerHTML = base + ' <span style="color:var(--muted)">· ⏳ fetching company details…</span>';
   let r; try { r = await api({ action: 'gst', gstin: g, t: T || undefined }); } catch (e) { if (hint) hint.innerHTML = base; return; }
+  for (let i = 0; r && r.pending && i < 36; i++) {   // the GST portal lookup takes 1–3 minutes: ask again every 5 seconds
+    await new Promise(ok => setTimeout(ok, 5000));
+    if ($('#f_' + k).value !== g) return;
+    try { r = await api({ action: 'gst', gstin: g, run: r.pending, t: T || undefined }); } catch (e) { break; }
+  }
   if ($('#f_' + k).value !== g) return;
   const x = r && r.gst;
   if (!x) { if (hint) hint.innerHTML = base + (r && r.note ? ` <span style="color:var(--muted)">· ${esc(r.note)}</span>` : ''); return; }

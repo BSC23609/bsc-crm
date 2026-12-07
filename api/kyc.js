@@ -7,7 +7,7 @@ import { route, send, readBody, getSql, needUser, audit, loadConfig, randomToken
 import { del } from '@vercel/blob';
 import { sendKycEmail, sendKycWhatsApp, appUrl } from './_notify.js';
 import { blobReady, blobMode, blobAccess } from './_blob.js';
-import { gstLookup } from './_gst.js';
+import { gstLookup, gstPoll } from './_gst.js';
 import { readGstCert, certDiff } from './_gstcert.js';
 
 // SAP customer by code (a customer created in SAP reaches the CRM with the next 15-minute push).
@@ -186,10 +186,11 @@ export default route(async (req, res) => {
     const cfg = await loadConfig();
     if (!cfg.kycOpen && !b.t) throw fail(403, 'The form is closed.');
     const ip = clientIp(req) || '-', now = Date.now(), hits = (GST_HITS.get(ip) || []).filter(x => now - x < 3600e3);
-    if (hits.length >= 20) throw fail(429, 'Too many look-ups. Please fill the details by hand.');
-    hits.push(now); GST_HITS.set(ip, hits);
-    const r = await gstLookup(sql, b.gstin);
+    if (!b.run && hits.length >= 20) throw fail(429, 'Too many look-ups. Please fill the details by hand.');
+    if (!b.run) { hits.push(now); GST_HITS.set(ip, hits); }
+    const r = b.run ? { ok: true, ...(await gstPoll(sql, b.gstin, String(b.run))) } : await gstLookup(sql, b.gstin);
     if (!r.ok) return send(res, 200, { ok: false, error: r.error });
+    if (r.pending || r.done === false) return send(res, 200, { ok: true, pending: r.pending || String(b.run) });   // still fetching — the form asks again
     const x = r.gst;
     return send(res, 200, { ok: true, state: r.state, pan: r.pan, gst: x ? { legal_name: x.legal_name, trade_name: x.trade_name, status: x.status, constitution: x.constitution,
       address: x.address, city: x.city, district: x.district, state: x.state, pincode: x.pincode } : null, note: x ? '' : (r.note ? 'Details could not be fetched — please type them.' : '') });

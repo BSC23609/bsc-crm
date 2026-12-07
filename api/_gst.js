@@ -6,6 +6,8 @@
 import { gstinProblem, STATE_CODES, clean } from './_lib.js';
 
 const env = (k, d = '') => String(process.env[k] ?? d).trim();
+const actor = () => env('APIFY_GST_ACTOR', 'hulkscrape~gstin-scraper').replace('/', '~');
+const apifyErr = (st, d) => `GST portal lookup failed (Apify ${st}${st === 401 ? ' — APIFY_TOKEN wrong' : st === 402 || st === 403 ? ' — Apify free credit used up or actor not allowed' : ''}${d?.error?.message ? ': ' + clean(d.error.message, 120) : ''})`;
 const title = s => String(s || '').toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase()).replace(/\b(Pvt|Ltd|Llp|Opc)\b/g, m => m.toUpperCase() === 'LLP' || m.toUpperCase() === 'OPC' ? m.toUpperCase() : m);
 
 function fromPortal(r) {
@@ -52,19 +54,16 @@ export async function gstLookup(sql, raw, { online = true, refresh = false } = {
   if (!online) return out;
   const token = env('APIFY_TOKEN');
   if (!token) { out.note = 'GST portal lookup not set up (add APIFY_TOKEN in Vercel)'; return out; }
-  const actor = env('APIFY_GST_ACTOR', 'hulkscrape~gstin-scraper').replace('/', '~');
+  // start an Apify run and return at once; the app checks back with gstPoll() every few seconds (a run can take 1–3 minutes)
   try {
-    const r = await fetch(`https://api.apify.com/v2/acts/${actor}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}&timeout=80`, {
+    const r = await fetch(`https://api.apify.com/v2/acts/${actor()}/runs?token=${encodeURIComponent(token)}&timeout=240`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ gstins: [g], maxRequestsPerCrawl: 2, proxyConfiguration: { useApifyProxy: true } }), signal: AbortSignal.timeout(95000) });
-    const t = await r.text(); let d = null; try { d = JSON.parse(t); } catch { /* not json */ }
-    if (!r.ok) { out.note = `GST portal lookup failed (Apify ${r.status}${r.status === 401 ? ' — APIFY_TOKEN wrong' : r.status === 402 ? ' — Apify credit used up' : ''})`; return out; }
-    const rec = (Array.isArray(d) ? d : []).find(x => String(x.GSTIN || x.gstin || '').toUpperCase() === g) || (Array.isArray(d) ? d[0] : null);
-    const gst = fromPortal(rec);
-    if (!gst || (!gst.legal_name && !gst.trade_name)) { out.note = gst?.message || 'GST portal returned no details for this GSTIN'; return out; }
-    out.gst = gst;
-    await sql`INSERT INTO crm_gst_cache (gstin, data) VALUES (${g}, ${JSON.stringify(gst)}::jsonb) ON CONFLICT (gstin) DO UPDATE SET data = EXCLUDED.data, fetched_at = now()`;
-  } catch (e) { out.note = 'GST portal lookup failed: ' + (e.name === 'TimeoutError' ? 'took too long, try again' : e.message); }
+      body: JSON.stringify({ gstins: [g], maxRequestsPerCrawl: 20, proxyConfiguration: { useApifyProxy: true } }), signal: AbortSignal.timeout(20000) });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) { out.note = apifyErr(r.status, d); return out; }
+    out.pending = d?.data?.id || null;
+    if (!out.pending) out.note = 'Apify did not start the lookup — try again';
+  } catch (e) { out.note = 'GST portal lookup failed: ' + (e.name === 'TimeoutError' ? 'Apify did not answer, try again' : e.message); }
   return out;
 }
 export const gstTitle = title;
@@ -89,4 +88,29 @@ async function ownRecords(sql, g) {
   const best = cert || kyc || rec; if (!best) return null;
   for (const k2 of ['address', 'city', 'state', 'pincode', 'contact', 'phone', 'email']) if (!best[k2]) best[k2] = (kyc && kyc[k2]) || (rec && rec[k2]) || '';
   return best;
+}
+
+
+// Check a running Apify lookup. Returns {done:false} while it runs, then the details (cached for everyone) or a clear reason.
+export async function gstPoll(sql, raw, runId) {
+  const g = String(raw || '').toUpperCase().replace(/\s+/g, '');
+  const token = env('APIFY_TOKEN');
+  if (!token || !runId) return { ok: false, error: 'Nothing to check' };
+  const q = `token=${encodeURIComponent(token)}`;
+  const r = await fetch(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(runId)}?${q}`, { signal: AbortSignal.timeout(15000) });
+  const d = await r.json().catch(() => null);
+  if (!r.ok) return { ok: false, error: apifyErr(r.status, d) };
+  const st = d?.data?.status;
+  if (['READY', 'RUNNING'].includes(st)) return { ok: true, done: false };
+  if (st !== 'SUCCEEDED') return { ok: true, done: true, note: `The GST portal lookup ${String(st || 'failed').toLowerCase().replace('_', ' ')}${d?.data?.statusMessage ? ': ' + clean(d.data.statusMessage, 120) : ''} — try again` };
+  const it = await fetch(`https://api.apify.com/v2/datasets/${d.data.defaultDatasetId}/items?${q}&clean=1`, { signal: AbortSignal.timeout(15000) });
+  const items = await it.json().catch(() => []);
+  const rec = (Array.isArray(items) ? items : []).find(x => String(x.GSTIN || x.gstin || '').toUpperCase() === g) || (Array.isArray(items) ? items[0] : null);
+  const gst = fromPortal(rec);
+  if (!gst || (!gst.legal_name && !gst.trade_name)) {
+    return { ok: true, done: true, note: gst?.message || (rec ? 'The GST portal has no taxpayer details for this GSTIN' : 'The GST portal lookup finished without a result — try again'),
+      raw: rec ? JSON.stringify(rec).slice(0, 300) : '' };
+  }
+  await sql`INSERT INTO crm_gst_cache (gstin, data) VALUES (${g}, ${JSON.stringify(gst)}::jsonb) ON CONFLICT (gstin) DO UPDATE SET data = EXCLUDED.data, fetched_at = now()`;
+  return { ok: true, done: true, gst };
 }
