@@ -190,7 +190,7 @@ export default route(async (req, res) => {
     if (!b.run) { hits.push(now); GST_HITS.set(ip, hits); }
     const r = b.run ? { ok: true, ...(await gstPoll(sql, b.gstin, String(b.run))) } : await gstLookup(sql, b.gstin);
     if (!r.ok) return send(res, 200, { ok: false, error: r.error });
-    if (r.pending || r.done === false) return send(res, 200, { ok: true, pending: r.pending || String(b.run) });   // still fetching — the form asks again
+    if (r.pending || r.done === false) return send(res, 200, { ok: true, pending: r.pending || r.run || String(b.run) });   // still fetching — the form asks again
     const x = r.gst;
     return send(res, 200, { ok: true, state: r.state, pan: r.pan, gst: x ? { legal_name: x.legal_name, trade_name: x.trade_name, status: x.status, constitution: x.constitution,
       address: x.address, city: x.city, district: x.district, state: x.state, pincode: x.pincode } : null, note: x ? '' : (r.note ? 'Details could not be fetched — please type them.' : '') });

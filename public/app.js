@@ -1506,29 +1506,30 @@ function gstAuto(f) {
     const x = R.gst, sp = R.sap, ow = R.own;
     box.innerHTML = [
       x ? `<span class="chip ${/active/i.test(x.status || '') ? 'ok' : 'bad'}">GST ${esc(x.status || '?')}</span> <b>${esc(x.legal_name || x.trade_name || '')}</b>${x.trade_name && x.trade_name !== x.legal_name ? ` · trade name ${esc(x.trade_name)}` : ''}${x.constitution ? ` · ${esc(x.constitution)}` : ''}` : '',
-      `<a href="#" class="gstfetch">🔎 ${x ? 'Get again from' : 'Get details from'} GST portal</a>`].filter(Boolean).join('<br>');
+      `<a href="#" class="gstfetch">🔎 ${x ? 'Fetch again' : 'Fetch GST details'}</a>`].filter(Boolean).join('<br>');
     box.querySelector('.gstfetch').onclick = e => { e.preventDefault(); fetchPortal(); };
   };
-  const fetchPortal = () => {   // free: staff search the GST portal in a new tab, copy the result page and paste it here
+  const fetchPortal = async () => {   // GST details through Apify (APIFY_TOKEN in Vercel); kept, so each GSTIN is fetched once
     const g = gi.value.toUpperCase().replace(/\s+/g, '');
-    box.innerHTML = `<div style="margin-top:3px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg2,#f7f8fa)">
-      <div><b>Get details from the GST portal</b> <span class="muted">(free)</span></div>
-      <div class="muted" style="margin:3px 0">1. <a href="https://services.gst.gov.in/services/searchtp" target="_blank" rel="noopener" class="gopen">Open GST portal search ↗</a> — paste <b>${esc(g)}</b> (copied for you), type the captcha, click Search.<br>
-      2. On the result page press <b>Ctrl+A</b> then <b>Ctrl+C</b>. &nbsp;3. Click in the box below and press <b>Ctrl+V</b>.</div>
-      <textarea class="gpaste" rows="3" placeholder="Paste the GST portal result page here (Ctrl+V)" style="width:100%"></textarea>
-      <div class="gmsg muted"></div></div>`;
-    box.querySelector('.gopen').onclick = () => { try { navigator.clipboard.writeText(g); } catch { /* ignore */ } };
-    const ta = box.querySelector('.gpaste'), msg = box.querySelector('.gmsg');
-    const read = async () => {
-      if (ta.value.trim().length < 40) return;
-      msg.innerHTML = '⏳ Reading the details…';
-      let r; try { r = await api('/api/crm', { action: 'gst_paste', gstin: g, text: ta.value }); } catch (e) { r = { ok: false, error: e.message }; }
+    const wait = t => `<span class="muted">⏳ Fetching GST details… ${t} (usually 1–2 minutes — keep filling the form)</span>`;
+    box.innerHTML = wait('');
+    let r; try { r = await api('/api/crm', { action: 'gst_lookup', gstin: g, refresh: true }); } catch (e) { r = { ok: false, error: e.message }; }
+    const t0 = Date.now(); let run = r.ok ? r.pending : null;
+    while (run && Date.now() - t0 < 360000) {
+      await new Promise(ok => setTimeout(ok, 5000));
       if (gi.value.toUpperCase().replace(/\s+/g, '') !== g) return;
-      if (!r.ok) { msg.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
-      R = { ...(R || {}), gst: r.gst }; fillGst(r.gst, true); show();
-      box.insertAdjacentHTML('afterbegin', '<span class="chip ok">✓ Details filled from the GST portal</span><br>');
-    };
-    ta.addEventListener('paste', () => setTimeout(read, 50)); ta.addEventListener('change', read);
+      let p2; try { p2 = await api('/api/crm', { action: 'gst_poll', gstin: g, run }); } catch (e) { continue; }
+      if (!p2.ok) { r = p2; run = null; break; }
+      if (p2.done) { r = { ...r, gst: p2.gst || null, note: p2.note }; run = null; break; }
+      run = p2.run || run;
+      box.innerHTML = wait(`${Math.round((Date.now() - t0) / 1000)} s${p2.of > 1 ? ` · source ${p2.step} of ${p2.of}` : ''}`);
+    }
+    if (run) r = { ...r, note: 'GST lookup is slow right now — click "Fetch again" in a minute' };
+    if (gi.value.toUpperCase().replace(/\s+/g, '') !== g) return;
+    if (!r.ok) { box.innerHTML = `<span class="err">${esc(r.error)}</span> <a href="#" class="gstfetch">Try again</a>`; box.querySelector('.gstfetch').onclick = e => { e.preventDefault(); fetchPortal(); }; return; }
+    R = { ...(R || {}), gst: r.gst || R?.gst || null };
+    if (r.gst) { fillGst(r.gst, true); show(); box.insertAdjacentHTML('afterbegin', '<span class="chip ok">✓ Details filled from GST records</span><br>'); }
+    else { show(); box.insertAdjacentHTML('afterbegin', `<span class="err">${esc(r.note || 'No GST details found')}</span><br>`); }
   };
   const run = async () => {
     const g = gi.value.toUpperCase().replace(/\s+/g, ''); if (gi.value !== g) gi.value = g;

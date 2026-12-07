@@ -6,12 +6,47 @@
 import { gstinProblem, STATE_CODES, clean } from './_lib.js';
 
 const env = (k, d = '') => String(process.env[k] ?? d).trim();
-const actor = () => env('APIFY_GST_ACTOR', 'hulkscrape~gstin-scraper').replace('/', '~');
+// Apify tools tried in order (each only if the one before returned nothing). APIFY_GST_ACTORS in Vercel can change the list (comma separated).
+const ACTORS = () => env('APIFY_GST_ACTORS', env('APIFY_GST_ACTOR', 'thirdwatch~gst-verification-scraper,mikolabs~gstin,hulkscrape~gstin-scraper'))
+  .split(',').map(x => x.trim().replace('/', '~')).filter(Boolean);
+const actorInput = (a, g) => /thirdwatch/.test(a) ? { queries: [g], maxResults: 1, concurrency: 1 }
+  : /mikolabs/.test(a) ? { GSTIN: g, captchaRetryAttempts: 5, maxRetryAttempts: 3 }
+  : { gstins: [g], maxRequestsPerCrawl: 20, proxyConfiguration: { useApifyProxy: true } };
+async function startActor(token, i, g) {
+  const a = ACTORS()[i]; if (!a) return { error: 'no more' };
+  const r = await fetch(`https://api.apify.com/v2/acts/${a}/runs?token=${encodeURIComponent(token)}&timeout=240`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(actorInput(a, g)), signal: AbortSignal.timeout(20000) });
+  const d = await r.json().catch(() => null);
+  if (!r.ok) return { error: apifyErr(r.status, d) + ' [' + a.split('~')[0] + ']' };
+  return d?.data?.id ? { run: i + ':' + d.data.id } : { error: 'Apify did not start the lookup' };
+}
 const apifyErr = (st, d) => `GST portal lookup failed (Apify ${st}${st === 401 ? ' — APIFY_TOKEN wrong' : st === 402 || st === 403 ? ' — Apify free credit used up or actor not allowed' : ''}${d?.error?.message ? ': ' + clean(d.error.message, 120) : ''})`;
 const title = s => String(s || '').toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase()).replace(/\b(Pvt|Ltd|Llp|Opc)\b/g, m => m.toUpperCase() === 'LLP' || m.toUpperCase() === 'OPC' ? m.toUpperCase() : m);
 
-function fromPortal(r) {
+function splitAddr(full, g) {   // "..., Chennai, Tamil Nadu, 600103" -> address / city / state / pincode
+  const fa = String(full || ''), pin = fa.match(/\b([1-9]\d{5})\b/)?.[1] || '';
+  const parts = fa.replace(/\b[1-9]\d{5}\b/, '').split(',').map(x => x.trim()).filter(Boolean);
+  const stateName = STATE_CODES[String(g || '').slice(0, 2)] || '';
+  const si = parts.findIndex(p => p.toLowerCase() === stateName.toLowerCase());
+  const end = si > 0 ? si : parts.length;
+  const city = end > 1 ? parts[end - 1] : '';
+  return { address: clean(parts.slice(0, Math.max(1, end - 1)).join(', '), 300), city: clean(title(city), 80), district: clean(title(city), 80), state: stateName, pincode: pin, full_address: clean(fa, 400) };
+}
+
+function fromPortal(r, g = '') {
   if (!r) return null;
+  if (r.rawData && (r.rawData.lgnm || r.rawData.tradeNam)) return fromPortal(r.rawData, g);   // mikolabs/gstin: raw portal answer inside
+  if (r.status === 'captcha_required' || r.status === 'error') return { message: clean(r.message || r.error, 150) };
+  if (r.business_name || (r.verification_status && !r.legal_name_of_business)) {   // thirdwatch/gst-verification-scraper
+    if (!r.business_name && !r.trade_name) return { message: clean(r.verification_status || 'not found', 120) };
+    return { legal_name: clean(r.business_name, 200), trade_name: clean(r.trade_name, 200), status: clean(r.status, 40), constitution: clean(r.constitution, 80),
+      taxpayer_type: clean(r.taxpayer_type, 40), registered: clean(r.registration_date, 20), ...splitAddr(r.address, g || r.gstin), valid: true };
+  }
+  if (r.taxpayerDetails && !r.lgnm) {   // mikolabs/gstin without rawData
+    const t = r.taxpayerDetails, ad = typeof r.address === 'string' ? r.address : (r.address?.full || r.address?.fullAddress || Object.values(r.address || {}).filter(v => typeof v === 'string').join(', '));
+    return { legal_name: clean(t.legalName || t.lgnm || t.legal_name, 200), trade_name: clean(t.tradeName || t.tradeNam || t.trade_name, 200), status: clean(t.status || t.sts, 40),
+      constitution: clean(t.constitution || t.ctb, 80), ...splitAddr(ad, g || r.gstin), valid: true };
+  }
   if (r.lgnm || r.tradeNam || r.pradr) {   // raw GST portal shape
     const a = r.pradr?.addr || {};
     return { legal_name: clean(r.lgnm, 200), trade_name: clean(r.tradeNam, 200), status: clean(r.sts, 40), constitution: clean(r.ctb, 80), taxpayer_type: clean(r.dty, 40),
@@ -54,15 +89,11 @@ export async function gstLookup(sql, raw, { online = true, refresh = false } = {
   if (!online) return out;
   const token = env('APIFY_TOKEN');
   if (!token) { out.note = 'GST portal lookup not set up (add APIFY_TOKEN in Vercel)'; return out; }
-  // start an Apify run and return at once; the app checks back with gstPoll() every few seconds (a run can take 1–3 minutes)
+  // start the first Apify tool and return at once; the app checks back with gstPoll() every few seconds
   try {
-    const r = await fetch(`https://api.apify.com/v2/acts/${actor()}/runs?token=${encodeURIComponent(token)}&timeout=240`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ gstins: [g], maxRequestsPerCrawl: 20, proxyConfiguration: { useApifyProxy: true } }), signal: AbortSignal.timeout(20000) });
-    const d = await r.json().catch(() => null);
-    if (!r.ok) { out.note = apifyErr(r.status, d); return out; }
-    out.pending = d?.data?.id || null;
-    if (!out.pending) out.note = 'Apify did not start the lookup — try again';
+    let st = null;
+    for (let k = 0; k < ACTORS().length; k++) { st = await startActor(token, k, g); if (st.run) break; }   // a tool that will not start → next one
+    if (st?.run) out.pending = st.run; else out.note = st?.error || 'Apify did not start the lookup — try again';
   } catch (e) { out.note = 'GST portal lookup failed: ' + (e.name === 'TimeoutError' ? 'Apify did not answer, try again' : e.message); }
   return out;
 }
@@ -92,28 +123,34 @@ async function ownRecords(sql, g) {
 
 
 // Check a running Apify lookup. Returns {done:false} while it runs, then the details (cached for everyone) or a clear reason.
-export async function gstPoll(sql, raw, runId) {
+export async function gstPoll(sql, raw, runRef) {
   const g = String(raw || '').toUpperCase().replace(/\s+/g, '');
   const token = env('APIFY_TOKEN');
+  const m = String(runRef || '').match(/^(\d+):(.+)$/), idx = m ? Number(m[1]) : 0, runId = m ? m[2] : String(runRef || '');
   if (!token || !runId) return { ok: false, error: 'Nothing to check' };
-  const q = `token=${encodeURIComponent(token)}`;
+  const q = `token=${encodeURIComponent(token)}`, who = (ACTORS()[idx] || '').split('~')[0];
   const r = await fetch(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(runId)}?${q}`, { signal: AbortSignal.timeout(15000) });
   const d = await r.json().catch(() => null);
   if (!r.ok) return { ok: false, error: apifyErr(r.status, d) };
   const st = d?.data?.status;
-  if (['READY', 'RUNNING'].includes(st)) return { ok: true, done: false };
-  if (st !== 'SUCCEEDED') return { ok: true, done: true, note: `The GST portal lookup ${String(st || 'failed').toLowerCase().replace('_', ' ')}${d?.data?.statusMessage ? ': ' + clean(d.data.statusMessage, 120) : ''} — try again` };
-  const it = await fetch(`https://api.apify.com/v2/datasets/${d.data.defaultDatasetId}/items?${q}&clean=1`, { signal: AbortSignal.timeout(15000) });
-  const items = await it.json().catch(() => []);
-  const rec = (Array.isArray(items) ? items : []).find(x => String(x.GSTIN || x.gstin || '').toUpperCase() === g) || (Array.isArray(items) ? items[0] : null);
-  const gst = fromPortal(rec);
-  if (!gst || (!gst.legal_name && !gst.trade_name)) {
-    // show the end of Apify's own run log so the reason is visible (blocked by the portal, proxy, etc.)
-    let tail = '';
-    if (!rec) { try { const lg = await fetch(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(runId)}/log?${q}`, { signal: AbortSignal.timeout(10000) }); tail = (await lg.text()).replace(/\x1b\[[0-9;]*m/g, '').trim().split('\n').filter(l => /error|warn|fail|block|403|429|captcha|timeout|denied|proxy/i.test(l)).slice(-4).join(' | ').slice(0, 400); } catch { /* ignore */ } }
-    return { ok: true, done: true, note: gst?.message || (rec ? 'The GST portal has no taxpayer details for this GSTIN' : 'The GST portal lookup finished without a result' + (tail ? ' — Apify log: ' + tail : ' — try again')),
-      raw: rec ? JSON.stringify(rec).slice(0, 300) : '' };
+  if (['READY', 'RUNNING'].includes(st)) return { ok: true, done: false, run: runRef, step: idx + 1, of: ACTORS().length };
+  let gst = null, why = '';
+  if (st === 'SUCCEEDED') {
+    const it = await fetch(`https://api.apify.com/v2/datasets/${d.data.defaultDatasetId}/items?${q}&clean=1`, { signal: AbortSignal.timeout(15000) });
+    const items = await it.json().catch(() => []);
+    const list = Array.isArray(items) ? items : [];
+    const rec = list.find(x => String(x.GSTIN || x.gstin || x.query || '').toUpperCase() === g) || list[0] || null;
+    gst = fromPortal(rec, g);
+    if (!gst || (!gst.legal_name && !gst.trade_name)) { why = gst?.message || (rec ? 'no details' : 'no result'); gst = null; }
+  } else why = String(st || 'failed').toLowerCase();
+  if (!gst) {
+    if (idx + 1 < ACTORS().length) {   // try the next Apify tool
+      const nx = await startActor(token, idx + 1, g).catch(e => ({ error: e.message }));
+      if (nx.run) return { ok: true, done: false, run: nx.run, step: idx + 2, of: ACTORS().length, tried: `${who}: ${why}` };
+    }
+    return { ok: true, done: true, note: `None of the Apify GST tools returned details (last: ${who} — ${why}). Try again later.` };
   }
+  gst.source = 'GST data via Apify (' + who + ')';
   await sql`INSERT INTO crm_gst_cache (gstin, data) VALUES (${g}, ${JSON.stringify(gst)}::jsonb) ON CONFLICT (gstin) DO UPDATE SET data = EXCLUDED.data, fetched_at = now()`;
   return { ok: true, done: true, gst };
 }
