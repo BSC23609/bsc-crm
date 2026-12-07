@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import { route, send, readBody, getSql, needUser, gstinProblem, STATE_CODES, clean } from './_lib.js';
 
+const why = e => [e.message, e.cause?.code, e.cause?.message].filter(Boolean).join(' · ');
 const BASE = 'https://services.gst.gov.in/services';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const H = ck => ({ 'User-Agent': UA, Accept: 'application/json, text/plain, */*', 'Accept-Language': 'en-IN,en;q=0.9', Origin: 'https://services.gst.gov.in',
@@ -56,7 +57,7 @@ async function search(sql, b) {
 export default route(async (req, res) => {
   if (req.method === 'GET') {   // health check: can this server reach the GST portal? (status only, no data)
     try { const r = await fetch(BASE + '/captcha', { headers: H(), signal: AbortSignal.timeout(12000) }); return send(res, 200, { reach: r.status, region: process.env.VERCEL_REGION || '' }); }
-    catch (e) { return send(res, 200, { reach: 0, error: e.message, region: process.env.VERCEL_REGION || '' }); }
+    catch (e) { return send(res, 200, { reach: 0, error: why(e), region: process.env.VERCEL_REGION || '' }); }
   }
   await needUser(req);
   const b = await readBody(req), sql = getSql();
@@ -64,7 +65,7 @@ export default route(async (req, res) => {
     if (b.action === 'captcha') return send(res, 200, await captcha(sql));
     if (b.action === 'search') return send(res, 200, await search(sql, b));
   } catch (e) {
-    return send(res, 200, { ok: false, error: e.name === 'TimeoutError' ? 'The GST portal is not answering — try again in a minute' : 'GST portal: ' + e.message, again: true });
+    return send(res, 200, { ok: false, error: e.name === 'TimeoutError' ? 'The GST portal is not answering — try again in a minute' : 'GST portal: ' + why(e), again: true });
   }
   return send(res, 400, { error: 'Unknown action' });
 });
