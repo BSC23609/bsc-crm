@@ -2542,14 +2542,14 @@ function validateModal(v, cats = []) {
         <input data-vnote placeholder="Note for the salesperson (optional)" style="flex:2 1 200px"></div>
         <div class="toolbar" style="margin:6px 0 0;flex-wrap:wrap;gap:6px"><span class="small b">Forward to:</span>${v.forwardTo.map(u => `<button class="btn sm" data-vfw="${esc(u.k)}">${esc(u.name)}</button>`).join('')}
           <select data-vother style="max-width:170px"><option value="">Someone else…</option>${S.meta.staff.filter(u => !v.forwardTo.some(f => f.k === u.email)).map(u => `<option value="${esc(u.email)}">${esc(u.name || u.email)}</option>`).join('')}</select>
-          <span class="sp"></span><button class="btn sm danger" data-vspam>🚫 Mark as spam</button>
+          <span class="sp"></span><button class="btn sm sec" data-vreg title="Genuine lead, but we don't supply the material they asked for">🙏 Regret…</button><button class="btn sm danger" data-vspam>🚫 Mark as spam</button>
           <select data-vnot style="max-width:150px"><option value="">Not BSC…</option><option value="metfraa">Metfraa</option><option value="crayon">Crayon</option><option value="not_lead">Not a lead</option></select></div>` : ''}
       <div class="small" data-vres></div></div>`;
   modal(`<h2>To validate — new online leads</h2>
     <p class="small muted">WhatsApp (WATI), website and Google Ads leads wait here for ${esc(v.validator ? nm(v.validator) : 'the online-leads owner')}. Nothing goes to the Enquiries screen until it is forwarded: forwarding opens the enquiry for that salesperson and tells them on WhatsApp. Spam numbers are dropped from then on.${ed ? '' : ' <b>Only ' + esc(v.validator ? nm(v.validator) : 'the online-leads owner') + ' or an admin can act here.</b>'}</p>
     <div id="vlList">${v.queue.length ? v.queue.map(item).join('') : '<p class="muted">Nothing waiting. 🎉</p>'}</div>
-    ${v.rejected.length ? `<details style="margin-top:8px"><summary class="small">Spam / not BSC — last 30 days (${v.rejected.length})</summary><div class="tw"><table class="small"><tr><th>When</th><th>Lead</th><th>Marked</th><th>By</th><th></th></tr>${v.rejected.map(r => `<tr>
-      <td class="nowrap">${fdt(r.review_at)}</td><td>${esc(r.company)}<div class="muted">${esc(r.phone || r.email || '')}</div></td><td>${esc(r.review === 'spam' ? 'Spam' : r.lost_reason || 'Not BSC')}</td><td>${esc(nm(r.review_by))}</td>
+    ${v.rejected.length ? `<details style="margin-top:8px"><summary class="small">Regret / spam / not BSC — last 30 days (${v.rejected.length})</summary><div class="tw"><table class="small"><tr><th>When</th><th>Lead</th><th>Marked</th><th>By</th><th></th></tr>${v.rejected.map(r => `<tr>
+      <td class="nowrap">${fdt(r.review_at)}</td><td>${esc(r.company)}<div class="muted">${esc(r.phone || r.email || '')}</div></td><td>${esc(r.review === 'spam' ? 'Spam' : r.review === 'regret' ? '🙏 ' + (r.lost_reason || 'Regret') : r.lost_reason || 'Not BSC')}</td><td>${esc(nm(r.review_by))}</td>
       <td>${ed ? `<button class="btn sm sec" data-vrest="${r.id}">Restore</button>` : ''}</td></tr>`).join('')}</table></div></details>` : ''}
     <div class="acts"><span class="sp"></span><button class="btn sec" id="vlClose">Close</button></div>`, 'wide');
   $('#vlClose').onclick = () => { closeModal(); viewLeads(); };
@@ -2563,9 +2563,25 @@ function validateModal(v, cats = []) {
   $$('[data-vl]').forEach(box => {
     box.querySelectorAll('[data-vfw]').forEach(b => b.onclick = () => fwd(box, b.dataset.vfw));
     const o = box.querySelector('[data-vother]'); if (o) o.onchange = () => { if (o.value && confirm(`Forward to ${o.options[o.selectedIndex].text}?`)) fwd(box, o.value); else o.value = ''; };
+    const rg = box.querySelector('[data-vreg]'); if (rg) rg.onclick = () => regretLead(box, v.queue.find(x => x.id === +box.dataset.vl) || {});
     const sp = box.querySelector('[data-vspam]'); if (sp) sp.onclick = () => { if (confirm('Mark as spam? Further messages from this number / email will be dropped.')) act(box, { action: 'lead_spam' }, () => 'Marked as spam'); };
     const nb = box.querySelector('[data-vnot]'); if (nb) nb.onchange = () => { if (nb.value) act(box, { action: 'lead_notbsc', company: nb.value }, () => `Marked ${esc(nb.options[nb.selectedIndex].text)}`); };
   });
+  function regretLead(box, r) {   // inline: reason + note, then an optional ready-made WhatsApp reply to the customer
+    const res = box.querySelector('[data-vres]');
+    res.innerHTML = `<div class="toolbar" style="margin:6px 0 0;flex-wrap:wrap;gap:6px;background:#fff7ed;padding:6px 8px;border-radius:6px"><span class="small b">Regret — why?</span>
+      <select data-rgr>${opts(S.meta.rejectReasons || [], 'Product not available', '—')}</select><input data-rgn placeholder="What they asked for / note (optional)" style="flex:2 1 200px">
+      <button class="btn sm" data-rggo>Mark regret</button><button class="btn sm sec" data-rgx>Cancel</button></div>`;
+    res.querySelector('[data-rgx]').onclick = () => { res.innerHTML = ''; };
+    res.querySelector('[data-rggo]').onclick = async () => {
+      const reason = res.querySelector('[data-rgr]').value, note = res.querySelector('[data-rgn]').value.trim();
+      if (!reason) return toast('Pick the reason');
+      await act(box, { action: 'lead_regret', reason, note, company: box.querySelector('[data-vco]').value.trim(), category: box.querySelector('[data-vcat]').value }, x => {
+        const msg = `Dear ${x.contact || 'Sir/Madam'},\n\nThank you for contacting Bharat Steel (Chennai) Pvt. Ltd. We regret that we are unable to offer for this requirement${note ? ' (' + note + ')' : ''} at present, as ${reason.toLowerCase()}.\n\nWe deal in structural steel, plates, sheets, coils and processed steel. Please do reach out to us for any of these in future.\n\nRegards,\nBharat Steel (Chennai) Pvt. Ltd.`;
+        return `Marked regret (${esc(reason)}) — moved to Leads as Lost.${x.phone ? ` <a href="${esc(waLink(x.phone, msg))}" target="_blank" rel="noopener">💬 Send a polite reply on WhatsApp</a>` : ''}`;
+      });
+    };
+  }
   $$('[data-vrest]').forEach(b => b.onclick = async () => { await api('/api/crm', { action: 'lead_restore', id: +b.dataset.vrest }); toast('Back in the validation list'); const d = await api('/api/crm', { action: 'leads' }); validateModal(d.validation, d.categories); });
 }
 

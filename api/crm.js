@@ -112,7 +112,7 @@ export default route(async (req, res) => {
     const [fu] = await sql`SELECT COUNT(*) FILTER (WHERE follow_up_at < CURRENT_DATE)::int AS overdue, COUNT(*) FILTER (WHERE follow_up_at = CURRENT_DATE)::int AS today,
         COUNT(*) FILTER (WHERE follow_up_at > CURRENT_DATE AND follow_up_at <= CURRENT_DATE + 7)::int AS week
       FROM crm_activities WHERE NOT done AND follow_up_at IS NOT NULL AND (${me.role !== 'sales'} OR owner_email = ${me.email} OR created_by = ${me.email} OR owner_email IS NULL)`;
-    const leads = await sql`SELECT stage, COUNT(*)::int AS n, COALESCE(SUM(est_mt), 0)::float AS mt FROM crm_leads WHERE NOT hidden AND review IS NULL GROUP BY stage`;
+    const leads = await sql`SELECT stage, COUNT(*)::int AS n, COALESCE(SUM(est_mt), 0)::float AS mt FROM crm_leads WHERE NOT hidden AND (review IS NULL OR review = 'regret') GROUP BY stage`;
     const top = await sql`SELECT card_code, name, sales365::float AS sales365, qty365::float AS qty365, balance::float AS balance, last_invoice
                           FROM crm_customers WHERE in_sap ORDER BY sales365 DESC LIMIT 10`;
     // Win-back list: used to buy regularly, went quiet recently.
@@ -170,7 +170,7 @@ export default route(async (req, res) => {
       const rows = await sql`SELECT a.*, c.name AS customer, l.company AS lead_company, e.ref AS enq_ref, e.company AS enq_company FROM crm_activities a
           LEFT JOIN crm_customers c ON c.card_code = a.card_code LEFT JOIN crm_leads l ON l.id = a.lead_id LEFT JOIN crm_enquiries e ON e.id = a.enquiry_id
           WHERE NOT a.done AND a.follow_up_at IS NOT NULL AND (${!b.mine} OR a.owner_email = ${me.email} OR a.created_by = ${me.email})
-            AND COALESCE(l.review, '') NOT IN ('skipped', 'spam', 'not_bsc')
+            AND COALESCE(l.review, '') NOT IN ('skipped', 'spam', 'not_bsc', 'regret')
           ORDER BY a.follow_up_at, a.follow_up_ts NULLS LAST, a.id LIMIT 1000`;
       return send(res, 200, { rows });
     }
@@ -188,7 +188,7 @@ export default route(async (req, res) => {
         (SELECT MAX(created_at) FROM crm_activities a WHERE a.lead_id = l.id) AS last_activity,
         (SELECT row_to_json(f) FROM (SELECT a.id, a.follow_up_at, a.follow_up_ts, a.notes, a.reminded_at, a.remind_result FROM crm_activities a
           WHERE a.lead_id = l.id AND a.quote_id IS NULL AND a.enquiry_id IS NULL AND a.follow_up_ts IS NOT NULL AND NOT a.done ORDER BY a.id DESC LIMIT 1) f) AS fu
-      FROM crm_leads l LEFT JOIN crm_kyc k ON k.id = l.kyc_id WHERE NOT l.hidden AND l.review IS NULL ORDER BY l.updated_at DESC`;
+      FROM crm_leads l LEFT JOIN crm_kyc k ON k.id = l.kyc_id WHERE NOT l.hidden AND (l.review IS NULL OR l.review = 'regret') ORDER BY l.updated_at DESC`;
     const vq = await validationQueue(sql, cfg, me);
     const sources = [...new Set([...cfg.leadSources, 'WhatsApp', 'WhatsApp ad', ...rows.map(r => r.source).filter(Boolean)])];
     const [{ n: toSort }] = await sql`SELECT COUNT(*)::int AS n FROM crm_wa_contacts WHERE status = 'pending' AND last_at > now() - interval '30 days'`;
@@ -444,7 +444,7 @@ export default route(async (req, res) => {
     return send(res, 200, { ok: true, at: ts.toISOString(), owner, rescheduled: !!open });
   }
   /* ---------- Lead validation: the online-leads owner forwards a new online lead (→ enquiry) or marks it spam / not BSC ---------- */
-  if (['lead_forward', 'lead_spam', 'lead_notbsc', 'lead_restore'].includes(b.action)) {
+  if (['lead_forward', 'lead_spam', 'lead_notbsc', 'lead_restore', 'lead_regret'].includes(b.action)) {
     const cfg = await loadConfig();
     const validator = await channelOwner(sql, cfg, 'online').catch(() => null);
     if (!isAdmin(me) && me.email !== validator) throw fail(403, 'Only the online-leads owner (or an admin) can validate leads');
@@ -452,12 +452,22 @@ export default route(async (req, res) => {
     if (!l) throw fail(404, 'Lead not found');
     const log = (action, d = {}) => sql`INSERT INTO crm_lead_log (lead_id, who, action, from_owner, to_owner, note) VALUES (${l.id}, ${me.email}, ${action}, ${d.from || null}, ${d.to || null}, ${d.note || d.company || null})`.catch(() => null);
     if (b.action === 'lead_restore') {   // spam / not BSC by mistake → back to validation
-      await sql`UPDATE crm_leads SET review = 'pending', review_by = ${me.email}, review_at = now() WHERE id = ${l.id}`;
+      await sql`UPDATE crm_leads SET review = 'pending', review_by = ${me.email}, review_at = now(), stage = CASE WHEN review = 'regret' THEN 'new' ELSE stage END, lost_reason = CASE WHEN review = 'regret' THEN NULL ELSE lost_reason END WHERE id = ${l.id}`;
       if (l.phone) await sql`UPDATE crm_wa_contacts SET status = 'bsc' WHERE right(regexp_replace(phone, '\\D', '', 'g'), 10) = right(regexp_replace(${l.phone}, '\\D', '', 'g'), 10) AND status IN ('not_lead', 'spam')`.catch(() => null);
       await log('restore'); await audit(me.email, 'lead_restore', { id: l.id });
       return send(res, 200, { ok: true });
     }
     if (l.review !== 'pending') throw fail(400, 'This lead was already validated');
+    if (b.action === 'lead_regret') {   // genuine BSC lead, but we don't supply what they asked for
+      const reason = clean(b.reason, 80);
+      if (!reason) throw fail(400, 'Pick why we are regretting');
+      const note = clean(b.note, 300) || null, company = clean(b.company, 200) || l.company;
+      await sql`UPDATE crm_leads SET review = 'regret', review_by = ${me.email}, review_at = now(), stage = 'lost', lost_reason = ${'Regret: ' + reason}, company = ${company},
+          category = ${clean(b.category, 40) || l.category || null}, updated_at = now() WHERE id = ${l.id}`;
+      await sql`UPDATE crm_activities SET done = true WHERE lead_id = ${l.id} AND NOT done`;
+      await log('regret', { note: [reason, note].filter(Boolean).join(' – ') }); await audit(me.email, 'lead_regret', { id: l.id, company, reason });
+      return send(res, 200, { ok: true, reason, phone: l.phone, contact: l.contact });
+    }
     if (b.action === 'lead_spam' || b.action === 'lead_notbsc') {
       const to = b.action === 'lead_spam' ? 'spam' : 'not_bsc';
       const which = to === 'not_bsc' ? (['metfraa', 'crayon', 'not_lead'].includes(b.company) ? b.company : 'not_lead') : 'not_lead';
@@ -1256,7 +1266,7 @@ async function validationQueue(sql, cfg, me) {
           WHERE q.status NOT IN ('superseded') AND ((${p10('l.phone')} <> '' AND ${p10('q.phone')} = ${p10('l.phone')}) OR (coalesce(l.email, '') <> '' AND lower(q.email) = lower(l.email)))
         ORDER BY 5 DESC LIMIT 4) x) AS related
     FROM crm_leads l WHERE l.review = 'pending' ORDER BY l.created_at DESC LIMIT 300`);
-  const rejected = await sql`SELECT id, company, phone, email, review, lost_reason, review_by, review_at FROM crm_leads WHERE review IN ('spam', 'not_bsc') AND review_at > now() - interval '30 days' ORDER BY review_at DESC LIMIT 100`;
+  const rejected = await sql`SELECT id, company, phone, email, review, lost_reason, review_by, review_at FROM crm_leads WHERE review IN ('spam', 'not_bsc', 'regret') AND review_at > now() - interval '30 days' ORDER BY review_at DESC LIMIT 100`;
   const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name`;
   const set = Array.isArray(cfg.wati.forwardTo) && cfg.wati.forwardTo.length ? cfg.wati.forwardTo : null;
   const forwardTo = set ? staff.filter(u => set.includes(u.k))
