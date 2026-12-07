@@ -2106,7 +2106,11 @@ function quoteEditor(q0) {
     const t = Number(qtyText(tr.querySelector('[data-f="tpc"]').value)), uom = tr.querySelector('[data-f="uom"]').value; if (!(t > 0) || !isMtUnit(uom)) return;
     const n = tr.querySelector('[data-f="nos"]'), qy = tr.querySelector('[data-f="qty"]');
     if ((f === 'nos' || f === 'tpc') && Number(n.value) > 0) qy.value = q3(t * Number(n.value));
-    if (f === 'qty' && Number(qtyText(qy.value)) > 0 && !(Number(n.value) > 0)) n.value = Math.max(1, Math.round(Number(qtyText(qy.value)) / t));
+    if (f === 'qty' && Number(qtyText(qy.value)) > 0) {   // Qty typed → Nos worked out (nearest whole piece), and the line under the item updated
+      n.value = String(Math.max(1, Math.round(Number(qtyText(qy.value)) / t)));
+      const w = tr.querySelector('[data-wt]'), d = tr.querySelector('[data-f="description"]').value;
+      if (w) w.textContent = wtText(d, tr.querySelector('[data-f="ftext"]').value, n.value, tr.querySelector('[data-f="form"]')?.value);
+    }
   }
   let tmr = null;
   function bindLines() {
