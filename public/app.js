@@ -468,11 +468,9 @@ async function viewDash() {
       ${d.sap ? `<div class="kpi"><div class="l">Sales (taxable)</div><div class="v">${inrShort(P.sales)}</div><div class="s">${pg == null ? '' : `${pg >= 0 ? '▲' : '▼'} ${Math.abs(pg)}% vs previous ${P.days} days (${inrShort(P.prev_sales)})`}</div></div>
       <div class="kpi"><div class="l">Quantity invoiced</div><div class="v">${mt(P.qty)}</div><div class="s">${P.invoices.toLocaleString('en-IN')} invoices · ${P.customers} customers</div></div>` : ''}
       <a class="kpi" href="#/leads"><div class="l">New leads</div><div class="v">${PC.leads}</div><div class="s">created in the period</div></a>
-      <a class="kpi" href="#/enquiries"><div class="l">Enquiries</div><div class="v">${PC.enquiries}</div><div class="s">${Math.round(PC.enq_mt)} MT asked · ${PC.regrets} regret</div></a>
-      <a class="kpi" href="#/quotes"><div class="l">Quotations</div><div class="v">${PC.quotes}</div><div class="s">${inrShort(PC.quote_value)} quoted</div></a>
-      <a class="kpi" href="#/enquiries"><div class="l">Orders received</div><div class="v">${PC.orders}</div><div class="s">${PC.enquiries ? Math.round(100 * PC.orders / PC.enquiries) + '% of enquiries' : '—'}</div></a>
       <a class="kpi" href="#/feedback"><div class="l">Feedback</div><div class="v">${PC.fb_avg != null ? PC.fb_avg.toFixed(2) + '<span class="muted" style="font-size:14px"> / 5</span>' : '—'}</div><div class="s">${PC.feedback} responses</div></a>
     </div>
+    <div id="dashMaster"></div>
     <h2 style="margin:6px 0 8px;font-size:15px">Today <small class="muted">live figures</small></h2>
     <div class="kpis">
       ${d.sap ? `<div class="kpi"><div class="l">Sales this month (taxable)</div><div class="v">${inrShort(s.SalesMTD)}</div><div class="s">Last month ${inrShort(s.SalesLastMonth)}</div></div>
@@ -512,6 +510,7 @@ async function viewDash() {
   $$('[data-log]').forEach(b => b.onclick = () => activityModal({ card_code: b.dataset.log, type: 'call', subject: 'Win-back call' }, () => toast('Saved')));
   $$('[data-df]').forEach(b => b.onclick = () => { DF.preset = b.dataset.df; viewDash(); });
   $('#dfGo').onclick = () => { const f = $('#dfF').value, t = $('#dfT').value; if (!f || !t) return toast('Pick both dates'); DF.preset = 'custom'; DF.from = f; DF.to = t; viewDash(); };
+  if (S.me.role !== 'broker') masterBlock($('#dashMaster'), P.from || DF.from, P.to || DF.to).catch(e => { $('#dashMaster').innerHTML = `<div class="err small">Enquiry master: ${esc(e.message)}</div>`; });
 }
 const lastN = n => last13().slice(13 - n);
 function segTable(rows) {
@@ -1532,26 +1531,27 @@ const EM_SRC = r => { const s = r.source || '', d = r.source_detail || '';
 const EM_ST = r => r.so_num ? 'so' : ['order_received', 'bp_created'].includes(r.status) ? 'order' : r.status === 'rejected' ? 'lost' : (r.quote_status && r.quote_status !== 'draft') || r.status === 'quoted' ? 'quoted' : 'open';
 const EM_STL = { open: 'Enquiry received', quoted: 'Quotation sent', order: 'Order received (no SAP SO yet)', so: 'Sales order in SAP', lost: 'Regret / lost' };
 const EM_STC = { open: 'info', quoted: 'warn', order: 'ok', so: 'ok', lost: 'bad' };
-async function viewMaster() {
-  loading();
-  const d = await api('/api/crm', { action: 'enq_master', from: MSF.from, to: MSF.to });
-  MSF.from = d.from; MSF.to = d.to;
+async function viewMaster() { location.hash = '#/'; }   // the Enquiry master now lives on the Dashboard
+// Enquiry master block on the Dashboard, for the dashboard's period
+async function masterBlock(el, from, to) {
+  el.innerHTML = '<div class="muted small">Loading enquiry master…</div>';
+  const d = await api('/api/crm', { action: 'enq_master', from, to });
   d.rows.forEach(r => { r._m = EM_MED(r); r._s = EM_SRC(r); r._st = EM_ST(r); });
   const meds = [...new Set(d.rows.map(r => r._m))].sort();
-  $('#main').innerHTML = `<h1 class="pg">Enquiry master</h1>
-    <p class="pgsub">Every enquiry with where it came from, who owns it and how far it got: enquiry → quotation → sales order in SAP (matched automatically from SAP every 15 minutes).${d.pendingLeads ? ` <a href="#/leads">${d.pendingLeads} online lead${d.pendingLeads === 1 ? '' : 's'} still waiting for validation</a> are not counted until forwarded.` : ''}</p>
-    <div class="toolbar"><label class="small">From <input type="date" id="mF" value="${esc(d.from)}"></label><label class="small">To <input type="date" id="mT" value="${esc(d.to)}"></label><button class="btn sec" id="mGo">Show</button>
-      <input type="search" id="mQ" placeholder="Search company, enquiry, quote, SO" value="${esc(MSF.q)}">
+  let all = false;
+  el.innerHTML = `<h2 style="margin:6px 0 4px;font-size:15px">Enquiry master <small class="muted">${fdate(d.from)} – ${fdate(d.to)}</small></h2>
+    <p class="small muted" style="margin:0 0 8px">Every enquiry with where it came from, who owns it and how far it got: enquiry → quotation → sales order in SAP (matched from SAP every 15 minutes).${d.pendingLeads ? ` <a href="#/leads">${d.pendingLeads} online lead${d.pendingLeads === 1 ? '' : 's'} waiting for validation</a> are not counted until forwarded.` : ''}</p>
+    <div class="toolbar"><input type="search" id="mQ" placeholder="Search company, enquiry, quote, SO" value="${esc(MSF.q)}">
       <select id="mMed">${opts([['', 'All mediums'], ...meds.map(m => [m, m])], MSF.med, null)}</select>
       <select id="mOwn">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], MSF.own, null)}</select>
       <select id="mSt">${opts([['', 'All statuses'], ...Object.entries(EM_STL)], MSF.st, null)}</select>
       <span class="sp"></span><button class="btn sec" id="mX">Export Excel</button></div>
     <div class="kpis" id="mK"></div>
     <div class="small muted" id="mN" style="margin:4px 0"></div>
-    <div class="tw"><table class="small" id="mL"></table></div>`;
+    <div class="tw"><table class="small" id="mL"></table></div><div id="mMore" style="margin:6px 0 14px"></div>`;
   let shown = [];
   const draw = () => {
-    MSF.q = $('#mQ').value; MSF.med = $('#mMed').value; MSF.own = $('#mOwn').value; MSF.st = $('#mSt').value;
+    if (!$('#mQ')) return; MSF.q = $('#mQ').value; MSF.med = $('#mMed').value; MSF.own = $('#mOwn').value; MSF.st = $('#mSt').value;
     const q = norm(MSF.q);
     shown = d.rows.filter(r => (!q || norm([r.ref, r.company, r.city, r.quote_ref, r.so_num].join(' ')).includes(q)) && (!MSF.med || r._m === MSF.med) && (!MSF.own || r.owner_email === MSF.own) && (!MSF.st || r._st === MSF.st));
     const n = shown.length, quoted = shown.filter(r => ['quoted', 'order', 'so'].includes(r._st) || (r._st === 'lost' && (r.n_quotes || r.quote_value))).length;
@@ -1561,17 +1561,18 @@ async function viewMaster() {
       <div class="kpi"><div class="l">Quotations</div><div class="v">${quoted}</div><div class="s">enquiries quoted (${pct(quoted, n)}) · ${docs} quotation PDF${docs === 1 ? '' : 's'}</div></div>
       <div class="kpi"><div class="l">Sales orders (SAP)</div><div class="v">${so.length}</div><div class="s">${inrShort(so.reduce((a, r) => a + num(r.so_total), 0))}${ord ? ` · +${ord} order received, SO not found yet` : ''}</div></div>
       <div class="kpi"><div class="l">Conversion</div><div class="v">${pct(so.length, n)}</div><div class="s">enquiry → SO · ${pct(so.length, quoted)} of quoted</div></div>`;
-    $('#mN').textContent = `${n} enquir${n === 1 ? 'y' : 'ies'}${n > 1000 ? ' — showing the first 1,000; narrow the dates or filters' : ''}${d.so?.n ? ` · SAP sales orders updated ${fdt(d.so.at)}` : ' · SAP sales orders not received yet (update the SAP script)'}`;
-    $('#mL').innerHTML = `<tr><th>Date</th><th>Enquiry</th><th>Customer</th><th>Medium</th><th>Source</th><th>Owner</th><th>Status</th><th>Quotation</th><th>Sales order</th></tr>` + shown.slice(0, 1000).map(r => `<tr class="click" data-me="${r.id}">
+    $('#mN').textContent = `${n} enquir${n === 1 ? 'y' : 'ies'}${d.so?.n ? ` · SAP sales orders updated ${fdt(d.so.at)}` : ' · SAP sales orders not received yet (update the SAP script)'}`;
+    $('#mL').innerHTML = `<tr><th>Date</th><th>Enquiry</th><th>Customer</th><th>Medium</th><th>Source</th><th>Owner</th><th>Status</th><th>Quotation</th><th>Sales order</th></tr>` + shown.slice(0, all ? 2000 : 25).map(r => `<tr class="click" data-me="${r.id}">
       <td class="nowrap">${fdate(r.enq_date)}</td><td class="nowrap">${esc(r.ref)}</td><td>${esc(r.company || '')}${r.city ? `<div class="muted">${esc(r.city)}</div>` : ''}</td>
       <td>${esc(r._m)}</td><td>${esc(r._s)}</td><td>${esc(staffName(r.owner_email) || '—')}</td>
       <td><span class="chip ${EM_STC[r._st]}">${EM_STL[r._st]}</span>${r._st === 'lost' && r.lost_reason ? `<div class="muted">${esc(r.lost_reason)}</div>` : ''}</td>
       <td class="nowrap">${r.quote_ref ? `${esc(r.quote_ref)} · ${inrShort(r.quote_total)}<div class="muted">${esc(QT_L[r.quote_status] || r.quote_status)}${r.n_quotes > 1 ? ` · ${r.n_quotes} quotes` : ''}</div>` : r.quote_value ? `${inrShort(r.quote_value)}<div class="muted">entered on enquiry</div>` : '<span class="muted">—</span>'}</td>
       <td class="nowrap">${r.so_num ? `<span style="color:var(--ok)">SO ${esc(r.so_num)}</span> · ${inrShort(r.so_total)}<div class="muted">${fdate(r.so_date)}</div>` : '<span class="muted">—</span>'}</td></tr>`).join('');
+    $('#mMore').innerHTML = n > 25 ? `<button class="btn sm sec" id="mAll">${all ? 'Show first 25' : `Show all ${n.toLocaleString('en-IN')}`}</button>` : '';
+    if ($('#mAll')) $('#mAll').onclick = () => { all = !all; draw(); };
     $$('[data-me]').forEach(t => t.onclick = async () => { const L = await api('/api/crm', { action: 'enq_list' }); enquiryModal(+t.dataset.me, L); });
   };
   ['mQ', 'mMed', 'mOwn', 'mSt'].forEach(id => $('#' + id)[id === 'mQ' ? 'oninput' : 'onchange'] = draw);
-  $('#mGo').onclick = () => { MSF.from = $('#mF').value; MSF.to = $('#mT').value; viewMaster(); };
   $('#mX').onclick = () => downloadXlsx(`BSC-enquiry-master-${today()}.xlsx`, 'Enquiry master', [{ h: 'Date', k: 'enq_date', fmt: 'date', w: 12 }, { h: 'Enquiry', k: 'ref', w: 14 },
     { h: 'Customer', k: 'company', w: 30 }, { h: 'City', k: 'city', w: 12 }, { h: 'Medium', k: '_m', w: 12 }, { h: 'Source', k: '_s', w: 20 }, { h: 'Owner', v: r => staffName(r.owner_email), w: 18 },
     { h: 'Status', v: r => EM_STL[r._st], w: 24 }, { h: 'Reason', v: r => r._st === 'lost' ? r.lost_reason || '' : '', w: 16 }, { h: 'Quotation', k: 'quote_ref', w: 14 },
