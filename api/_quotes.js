@@ -292,6 +292,52 @@ export async function sendQuote(sql, cfg, me, id, opt) {
   return { results: out, link };
 }
 
+// Conversion (Dec 2026): did a quotation become a sales order in SAP? Auto-match only — same customer (the quote's SAP code, or the BP
+// created later for its enquiry / lead / GSTIN), SO dated from the quote date to 45 days after it (or 30 days after validity, if later),
+// and the SO shares at least one item with the quote (quotes without SAP item codes: customer + date only). Each SO counts for one
+// quotation; the best pairs (most shared items, then nearest date) are taken first. A matched quote is marked accepted (Order received).
+export async function matchQuoteOrders(sql) {
+  const quotes = await sql`SELECT q.id, q.ref, q.status, q.quote_date::text AS quote_date, q.valid_until::text AS valid_until, q.total, q.lines, q.enquiry_id, q.owner_email,
+      COALESCE(q.card_code, e.card_code, l.card_code, (SELECT c.card_code FROM crm_customers c WHERE q.gstin IS NOT NULL AND upper(c.gstin) = upper(q.gstin) AND c.in_sap ORDER BY c.card_code LIMIT 1)) AS card
+    FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id LEFT JOIN crm_leads l ON l.id = q.lead_id
+    WHERE q.status IN ('sent', 'accepted', 'expired') AND q.so_entry IS NULL AND q.quote_date > CURRENT_DATE - 200`;
+  const withCard = quotes.filter(q => q.card);
+  if (!withCard.length) return { matched: 0 };
+  const cards = [...new Set(withCard.map(q => q.card))];
+  const sos = await sql`SELECT doc_entry, doc_num, card_code, doc_date::text AS doc_date, total, items FROM crm_sap_so
+    WHERE NOT canceled AND card_code = ANY(${cards}::text[]) AND doc_date > CURRENT_DATE - 260
+      AND doc_entry NOT IN (SELECT so_entry FROM crm_quotes WHERE so_entry IS NOT NULL)`;
+  const day = 864e5, dt = v => new Date(String(v).slice(0, 10) + 'T00:00:00Z').getTime();
+  const pairs = [];
+  for (const q of withCard) {
+    const codes = new Set((q.lines || []).map(l => l.item_code).filter(Boolean));
+    const from = dt(q.quote_date), to = Math.max(from + 45 * day, q.valid_until ? dt(q.valid_until) + 30 * day : 0);
+    for (const o of sos) {
+      if (o.card_code !== q.card) continue;
+      const t = dt(o.doc_date); if (t < from || t > to) continue;
+      const soCodes = new Set((o.items || []).map(i => i.code).filter(Boolean));
+      const shared = [...codes].filter(c => soCodes.has(c)).length;
+      if (codes.size && !shared) continue;
+      pairs.push({ q, o, shared, of: codes.size, gap: Math.round((t - from) / day) });
+    }
+  }
+  pairs.sort((a, b) => b.shared - a.shared || a.gap - b.gap);
+  const usedQ = new Set(), usedO = new Set(); let matched = 0;
+  for (const p of pairs) {
+    if (usedQ.has(p.q.id) || usedO.has(p.o.doc_entry)) continue;
+    usedQ.add(p.q.id); usedO.add(p.o.doc_entry);
+    const how = `${p.of ? `${p.shared} of ${p.of} items` : 'customer + date (quote has no SAP item codes)'} · SO ${p.gap} day${p.gap === 1 ? '' : 's'} after the quote`;
+    const r = await sql`UPDATE crm_quotes SET so_entry = ${p.o.doc_entry}, so_num = ${p.o.doc_num}, so_date = ${String(p.o.doc_date).slice(0, 10)}, so_total = ${p.o.total}, so_match = ${how},
+        won_at = now(), card_code = COALESCE(card_code, ${p.q.card}), status = 'accepted', decided_at = COALESCE(decided_at, now()), updated_at = now()
+      WHERE id = ${p.q.id} AND so_entry IS NULL RETURNING id`;
+    if (!r.length) continue;
+    matched++;
+    await touchEnquiry(sql, { ...p.q, ref: p.q.ref }, 'SAP', 'accepted').catch(() => null);
+    await audit('SAP', 'quote_won', { ref: p.q.ref, so: p.o.doc_num, how });
+  }
+  return { matched };
+}
+
 // Expire sent quotes past their validity (called by the 15-minute job)
 export async function expireQuotes(sql) {
   const r = await sql`UPDATE crm_quotes SET status = 'expired', updated_at = now() WHERE status = 'sent' AND valid_until < CURRENT_DATE RETURNING id`;

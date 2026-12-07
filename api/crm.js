@@ -362,10 +362,26 @@ export default route(async (req, res) => {
   }
   if (b.action === 'item_match') return send(res, 200, { items: await matchItems(b.text, 5) });
   if (b.action === 'item_info') return send(res, 200, { items: await itemsByCode((Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 60)).filter(Boolean).slice(0, 100)) });
+  // Conversion report: quotations sent in the period (latest revision only) → won (SAP sales order matched), accepted without an SO yet,
+  // lost (rejected, or expired and no SO within the matching window) or still open — by salesperson and by month
+  if (b.action === 'conversion') {
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(b.from || '') ? b.from : new Date(Date.now() + 330 * 6e4 - 90 * 864e5).toISOString().slice(0, 10);
+    const to = /^\d{4}-\d{2}-\d{2}$/.test(b.to || '') ? b.to : new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10);
+    const rows = await sql`SELECT q.id, q.ref, q.company, q.owner_email, q.quote_date, q.valid_until, q.status, q.total::float AS total, q.total_qty::float AS qty,
+        q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match, q.reject_reason,
+        CASE WHEN q.so_entry IS NOT NULL THEN 'won'
+             WHEN q.status = 'accepted' THEN 'accepted'
+             WHEN q.status = 'rejected' THEN 'lost'
+             WHEN q.status = 'expired' AND GREATEST(q.quote_date + 45, COALESCE(q.valid_until, q.quote_date) + 30) < CURRENT_DATE THEN 'lost'
+             ELSE 'open' END AS result
+      FROM crm_quotes q WHERE q.status NOT IN ('draft', 'superseded') AND q.quote_date BETWEEN ${from} AND ${to} ORDER BY q.quote_date DESC, q.id DESC`;
+    const so = await sql`SELECT MAX(updated_at) AS at, COUNT(*)::int AS n FROM crm_sap_so`;
+    return send(res, 200, { from, to, rows, so: so[0] });
+  }
   if (b.action === 'quote_list') {
     const rows = await sql`SELECT q.id, q.ref, q.base_ref, q.rev, q.enquiry_id, e.ref AS enquiry_ref, q.card_code, q.company, q.contact, q.city, q.quote_date, q.valid_until,
         q.status, q.total::float AS total, q.subtotal::float AS subtotal, q.total_qty::float AS total_qty, q.owner_email, q.sent_at, q.decided_at, q.reject_reason,
-        q.viewed_at, COALESCE(q.data_viewed, 0) AS views, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at,
+        q.viewed_at, COALESCE(q.data_viewed, 0) AS views, q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at,
         (SELECT COALESCE(a.follow_up_ts, a.follow_up_at::timestamptz) FROM crm_activities a WHERE a.quote_id = q.id AND NOT a.done ORDER BY a.id DESC LIMIT 1) AS fu_at
       FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id ORDER BY q.created_at DESC LIMIT 3000`;
     // quotes entered on an enquiry by hand (no CRM quotation made for it)

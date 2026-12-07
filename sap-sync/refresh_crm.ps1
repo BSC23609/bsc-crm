@@ -6,6 +6,8 @@
   What it sends each run:
     customers   all customers with balance, credit limit, open orders, last invoice, 365-day sales   (every run, full)
     orders      open sales orders                                                                   (every run, full)
+    salesorders sales-order lines (open + closed + cancelled) for quotation conversion - first run of the day: last 24 months;
+                otherwise orders changed in the last 3 days
     invoices    A/R invoices          - first run of the day: last 24 months; otherwise changed in the last 3 days
     payments    incoming payments     - same
     monthly     net sales per customer per month (13 months; otherwise this + last month)
@@ -169,6 +171,16 @@ FROM ORDR O JOIN OCRD C ON C.CardCode = O.CardCode AND C.CardType = 'C'
 WHERE O.DocStatus = 'O' AND O.CANCELED = 'N'
 "@
 
+# Sales-order lines for quotation conversion (Dec 2026): the CRM matches each sent quotation to the customer's SO (customer, date, items)
+$soWhere = if($isFull){ "H.DocDate >= DATEADD(month,-24,CAST(GETDATE() AS date))" } else { "H.UpdateDate >= $SINCE" }
+$soSql = @"
+SELECT H.DocEntry, H.DocNum, H.CardCode, H.DocDate, H.DocTotal, H.NumAtCard, H.CANCELED, H.DocStatus,
+       L.LineNum, L.ItemCode, L.Dscription, L.Quantity, L.unitMsr, L.LineTotal
+FROM ORDR H JOIN RDR1 L ON L.DocEntry = H.DocEntry JOIN OCRD C ON C.CardCode = H.CardCode AND C.CardType = 'C'
+WHERE $soWhere
+ORDER BY H.DocEntry, L.LineNum
+"@
+
 $invWhere = if($isFull){ "I.CANCELED = 'N' AND I.DocDate >= DATEADD(month,-24,CAST(GETDATE() AS date))" } else { "I.UpdateDate >= $SINCE" }
 $invCols = @"
   I.DocEntry, I.DocNum, I.CardCode, I.CardName, I.DocDate, I.DocDueDate, I.DocTotal, I.VatSum, I.PaidToDate, I.DocStatus, I.CANCELED,
@@ -254,6 +266,8 @@ try {
   $t=Invoke-Sql $monthlySql;             $counts.monthly   = Send-Section 'monthly'   $t $up;       Log "  monthly rows $($counts.monthly)"
   $t=Invoke-SqlTry $addrSql $addrLite;   $counts.addresses = Send-Section 'addresses' $t $up;       Log "  addresses $($counts.addresses)"
   $t=Invoke-Sql $contSql;                $counts.contacts  = Send-Section 'contacts'  $t $up;       Log "  contacts $($counts.contacts)"
+  try { $t=Invoke-Sql $soSql;          $counts.salesorders = Send-Section 'salesorders' $t 'upsert'; Log "  sales-order lines $($counts.salesorders)" }
+  catch { Log "  (sales orders not sent: $($_.Exception.Message))" }
   if($isFull){
     try { $t=Invoke-SqlTry $itemSql $itemMid } catch { Log "  (items without weight / UoM data: $($_.Exception.Message))"; $t=Invoke-Sql $itemLite }
     $counts.items = Send-Section 'items' $t 'replace'; Log "  items $($counts.items)" }

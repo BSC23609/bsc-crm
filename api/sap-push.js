@@ -50,6 +50,30 @@ async function pushItems(sql, rows, run) {
   return list.length;
 }
 
+// Sales-order lines (one row per line) → one crm_sap_so row per order with its item lines. An order's lines can arrive in two batches
+// of the same run: lines are added when the stored row is from this run, replaced when it is from an earlier run.
+async function pushSalesOrders(sql, rows, run) {
+  const by = new Map();
+  for (const r of rows) {
+    if (!r || r.DocEntry == null) continue;
+    const k = Number(r.DocEntry);
+    if (!by.has(k)) by.set(k, { doc_entry: k, doc_num: String(r.DocNum ?? ''), card_code: r.CardCode || null, doc_date: d(r.DocDate), total: num(r.DocTotal),
+      ref: r.NumAtCard ? String(r.NumAtCard).slice(0, 100) : null, canceled: r.CANCELED === 'Y' || r.CANCELED === 'C', status: r.DocStatus || null, items: [] });
+    if (r.ItemCode || r.Dscription) by.get(k).items.push({ line: num(r.LineNum), code: r.ItemCode || null, name: r.Dscription || null, qty: num(r.Quantity), uom: r.unitMsr || null, total: num(r.LineTotal) });
+  }
+  const list = [...by.values()].map(o => ({ ...o, qty: o.items.reduce((a, i) => a + i.qty, 0) }));
+  if (!list.length) return 0;
+  await sql.query(`
+    INSERT INTO crm_sap_so (doc_entry, doc_num, card_code, doc_date, total, qty, ref, canceled, items, run_id, updated_at)
+    SELECT x.doc_entry, x.doc_num, x.card_code, x.doc_date::date, x.total, x.qty, x.ref, x.canceled, x.items, $2, now()
+    FROM jsonb_to_recordset($1::jsonb) AS x(doc_entry int, doc_num text, card_code text, doc_date text, total numeric, qty numeric, ref text, canceled boolean, items jsonb)
+    ON CONFLICT (doc_entry) DO UPDATE SET doc_num = EXCLUDED.doc_num, card_code = EXCLUDED.card_code, doc_date = EXCLUDED.doc_date, total = EXCLUDED.total,
+      ref = EXCLUDED.ref, canceled = EXCLUDED.canceled, updated_at = now(),
+      items = CASE WHEN crm_sap_so.run_id = $2 THEN crm_sap_so.items || EXCLUDED.items ELSE EXCLUDED.items END,
+      qty = CASE WHEN crm_sap_so.run_id = $2 THEN crm_sap_so.qty + EXCLUDED.qty ELSE EXCLUDED.qty END, run_id = $2`, [JSON.stringify(list), run]);
+  return rows.length;
+}
+
 async function pushCustomers(sql, rows, run) {
   const list = rows.filter(c => c && c.CardCode).map(c => ({
     card_code: String(c.CardCode), name: c.CardName || String(c.CardCode), gstin: String(c.GSTIN || '').toUpperCase().trim() || null,
@@ -129,11 +153,12 @@ export default route(async (req, res) => {
                 AND k.gstin IS NOT NULL AND c.gstin = k.gstin AND c.in_sap`;
     // enquiries waiting for their BP: move to "BP created" once the customer is in SAP
     let bp = null; try { bp = await bpCheck(sql); } catch (e) { bp = { error: e.message }; }
+    let won = null; try { const { matchQuoteOrders } = await import('./_quotes.js'); won = await matchQuoteOrders(sql); } catch (e) { won = { error: e.message }; console.error('quote SO match', e); }
     const msg = Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ') || 'ok';
     await sql`INSERT INTO crm_sync (id, at, ok, message, count, full_at) VALUES (1, now(), true, ${msg}, ${num(counts.customers) || null}, ${b.full ? new Date().toISOString() : null})
               ON CONFLICT (id) DO UPDATE SET at = now(), ok = true, message = EXCLUDED.message,
                 count = COALESCE(EXCLUDED.count, crm_sync.count), full_at = COALESCE(EXCLUDED.full_at, crm_sync.full_at)`;
-    return send(res, 200, { ok: true, feedbackMatched: matched, bp });
+    return send(res, 200, { ok: true, feedbackMatched: matched, bp, won });
   }
 
   const rows = Array.isArray(b.rows) ? b.rows : [];
@@ -151,6 +176,8 @@ export default route(async (req, res) => {
       const [{ c }] = await sql`SELECT COUNT(*)::int AS c FROM crm_items WHERE run_id = ${run}`;
       if (c > 0) await sql`UPDATE crm_items SET in_sap = false WHERE in_sap AND COALESCE(run_id, '') <> ${run}`;   // removed / no longer sellable
     }
+  } else if (b.section === 'salesorders') {
+    n = await pushSalesOrders(sql, rows, run);
   } else if (KEYS[b.section]) {
     n = await pushRows(sql, b.section, rows, run);
     if (b.last && b.mode === 'replace') {

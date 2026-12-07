@@ -572,6 +572,7 @@ export function ensureSchema() {
     await sql`CREATE TABLE IF NOT EXISTS crm_sap_so (doc_entry INT PRIMARY KEY, doc_num TEXT, card_code TEXT, doc_date DATE, total NUMERIC(16,2), qty NUMERIC(16,3),
       ref TEXT, canceled BOOLEAN NOT NULL DEFAULT false, items JSONB, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`CREATE INDEX IF NOT EXISTS crm_sap_so_card ON crm_sap_so(card_code, doc_date)`;
+    await sql`ALTER TABLE crm_sap_so ADD COLUMN IF NOT EXISTS run_id TEXT`;
     await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_entry INT`;
     await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_num TEXT`;
     await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_date DATE`;

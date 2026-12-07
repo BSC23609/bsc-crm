@@ -327,7 +327,7 @@ function sapWarn(s) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin };
+const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, conversion: viewConversion, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin };
 function route() {
   if (S.me?.role === 'broker') return brokerHome();
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
@@ -1520,6 +1520,49 @@ function gstAuto(f) {
   gi.addEventListener('change', run);
 }
 
+// Conversion: quotations sent → SAP sales order (matched automatically by customer, date and items)
+const CV = { from: '', to: '' };
+async function viewConversion() {
+  loading();
+  const d = await api('/api/crm', { action: 'conversion', from: CV.from, to: CV.to });
+  CV.from = d.from; CV.to = d.to;
+  const R = { won: 'Won (SAP SO)', accepted: 'Accepted, no SO yet', lost: 'Lost', open: 'Open' }, RC = { won: 'ok', accepted: 'info', lost: 'bad', open: '' };
+  const sum = rows => { const c = k => rows.filter(r => r.result === k), v = a => a.reduce((x, r) => x + num(r.total), 0);
+    const won = c('won'), lost = c('lost'), acc = c('accepted');
+    return { n: rows.length, val: v(rows), won: won.length, wonVal: won.reduce((x, r) => x + num(r.so_total), 0), acc: acc.length, lost: lost.length, open: c('open').length,
+      pct: won.length + lost.length ? Math.round(100 * won.length / (won.length + lost.length)) : null, pctAll: rows.length ? Math.round(100 * won.length / rows.length) : null }; };
+  const all = sum(d.rows);
+  const group = key => { const m = new Map(); d.rows.forEach(r => { const k = key(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }); return [...m.entries()]; };
+  const tr = (label, x) => `<tr><td>${label}</td><td class="n">${x.n}</td><td class="n">${inrShort(x.val)}</td><td class="n"><b>${x.won}</b></td><td class="n">${inrShort(x.wonVal)}</td><td class="n">${x.acc}</td><td class="n">${x.lost}</td><td class="n">${x.open}</td>
+    <td class="n"><b>${x.pct === null ? '—' : x.pct + '%'}</b></td><td class="n">${x.pctAll === null ? '—' : x.pctAll + '%'}</td></tr>`;
+  const head = first => `<tr><th>${first}</th><th class="n">Quotes sent</th><th class="n">Value</th><th class="n">Won</th><th class="n">SO value</th><th class="n" title="Marked accepted in the CRM, no SAP sales order found yet">Accepted, no SO</th><th class="n">Lost</th><th class="n">Open</th><th class="n" title="Won ÷ (won + lost)">Conversion</th><th class="n" title="Won ÷ all quotes sent">Won of sent</th></tr>`;
+  const mName = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+  $('#main').innerHTML = `<h1 class="pg">Quotation conversion</h1>
+    <p class="pgsub">Every sent quotation is checked against SAP sales orders every 15 minutes. It counts as <b>Won</b> when the same customer has an SO within 45 days of the quote (or 30 days after its validity) that shares at least one item. <b>Lost</b> means rejected, or expired with no SO in that time. New customers are matched once their BP is in SAP.</p>
+    ${d.so?.n ? `<p class="small muted" style="margin:-6px 0 10px">SAP sales orders loaded: ${d.so.n.toLocaleString('en-IN')} · updated ${fdt(d.so.at)}</p>` : `<div class="banner warn small" style="margin-bottom:10px"><b>No SAP sales orders received yet.</b> Replace refresh_crm.ps1 on the SAP server with the new version; its next run sends the orders and matching starts.</div>`}
+    <div class="toolbar"><label class="small">From <input type="date" id="cvF" value="${esc(d.from)}"></label><label class="small">To <input type="date" id="cvT" value="${esc(d.to)}"></label><button class="btn sec" id="cvGo">Show</button>
+      <span class="sp"></span><a class="btn sec" href="#/quotes">← Quotations</a></div>
+    <div class="kpis">
+      <div class="kpi"><div class="l">Quotes sent</div><div class="v">${all.n}</div><div class="s">${inrShort(all.val)}</div></div>
+      <div class="kpi"><div class="l">Won (SAP SO)</div><div class="v">${all.won}</div><div class="s">${inrShort(all.wonVal)} ordered</div></div>
+      <div class="kpi"><div class="l">Lost</div><div class="v">${all.lost}</div><div class="s">${all.open} still open · ${all.acc} accepted, no SO</div></div>
+      <div class="kpi"><div class="l">Conversion</div><div class="v">${all.pct === null ? '—' : all.pct + '%'}</div><div class="s">won ÷ decided · ${all.pctAll === null ? '—' : all.pctAll + '%'} of all sent</div></div>
+    </div>
+    <h2 style="font-size:15px">By salesperson</h2><div class="tw"><table class="small">${head('Salesperson')}${group(r => r.owner_email || '').sort((a, b) => b[1].length - a[1].length).map(([k, rows]) => tr(esc(staffName(k) || '—'), sum(rows))).join('')}${tr('<b>Total</b>', all)}</table></div>
+    <h2 style="font-size:15px;margin-top:14px">By month</h2><div class="tw"><table class="small">${head('Month')}${group(r => d10(r.quote_date).slice(0, 7)).sort((a, b) => b[0].localeCompare(a[0])).map(([k, rows]) => tr(mName(k), sum(rows))).join('')}</table></div>
+    <h2 style="font-size:15px;margin-top:14px">Quotations</h2>
+    <div class="toolbar"><select id="cvR">${opts([['', 'All results'], ...Object.entries(R)], '', null)}</select><span class="small muted" id="cvN"></span></div>
+    <div class="tw"><table class="small" id="cvL"></table></div>`;
+  const list = () => { const f = $('#cvR').value, rows = d.rows.filter(r => !f || r.result === f); $('#cvN').textContent = `${rows.length} quotation${rows.length === 1 ? '' : 's'}`;
+    $('#cvL').innerHTML = `<tr><th>Date</th><th>Quote</th><th>Customer</th><th>Owner</th><th class="n">Quoted</th><th>Result</th><th>SAP sales order</th></tr>` + rows.slice(0, 500).map(r => `<tr class="click" data-cq="${r.id}">
+      <td class="nowrap">${fdate(r.quote_date)}</td><td class="nowrap">${esc(r.ref)}</td><td>${esc(r.company || '')}</td><td>${esc(staffName(r.owner_email) || '—')}</td><td class="n">${inr2(r.total)}</td>
+      <td><span class="chip ${RC[r.result]}">${R[r.result]}</span>${r.result === 'lost' ? `<div class="muted">${esc(r.reject_reason || 'No SO in SAP')}</div>` : ''}</td>
+      <td>${r.so_num ? `SO ${esc(r.so_num)} · ${fdate(r.so_date)} · ${inr2(r.so_total)}<div class="muted">${esc(r.so_match || '')}</div>` : ''}</td></tr>`).join('');
+    $$('[data-cq]').forEach(t => t.onclick = () => quoteViewModal(+t.dataset.cq)); };
+  $('#cvR').onchange = list; list();
+  $('#cvGo').onclick = () => { CV.from = $('#cvF').value; CV.to = $('#cvT').value; viewConversion(); };
+}
+
 async function viewQuotes() {
   loading();
   const d = await api('/api/crm', { action: 'quote_list' });
@@ -1549,7 +1592,7 @@ async function viewQuotes() {
       <select id="qs">${opts([['open', 'Open (draft + sent)'], ['draft', 'Draft'], ['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected'], ['expired', 'Expired'], ['all', 'All quotations'], ['manual', 'Entered on enquiry only (no PDF)']], QF.stage, null)}</select>
       <select id="qo">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], QF.owner, null)}</select>
       <span class="small muted" id="qcnt"></span><span class="sp"></span>
-      <button class="btn sec" id="qx">Export Excel</button>
+      <button class="btn sec" id="qx">Export Excel</button><a class="btn sec" href="#/conversion">📈 Conversion</a>
       ${canEdit() ? `<button class="btn sec" id="qOcr">📄 Read PDF / photo</button><button class="btn sec" id="qEnq">From enquiry</button><button class="btn" id="qNew">+ New quotation</button>` : ''}</div>
     <input type="file" id="qFile" accept="application/pdf,image/jpeg,image/png,image/webp" class="hidden">
     <div id="qt"></div>`;
@@ -1583,7 +1626,7 @@ async function viewQuotes() {
         <td><b>${esc(r.company)}</b><div class="small muted">${esc([r.contact, r.city].filter(Boolean).join(' · '))}</div></td>
         <td class="small">${esc((r.lines || []).slice(0, 2).map(l => l.description).join('; '))}${r.n_lines > 2 ? ` +${r.n_lines - 2} more` : ''}</td>
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
-        <td><span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}${r.fu_at ? `<div class="small ${new Date(r.fu_at) < new Date() ? 'err' : ''}" title="Follow-up">📅 ${fdt(r.fu_at)}</div>` : ''}</td>
+        <td><span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>${r.so_num ? `<div class="small" title="${esc(r.so_match || '')}" style="color:var(--ok)">✓ SAP SO ${esc(r.so_num)} · ${inrShort(r.so_total)}</div>` : ''}${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}${r.fu_at ? `<div class="small ${new Date(r.fu_at) < new Date() ? 'err' : ''}" title="Follow-up">📅 ${fdt(r.fu_at)}</div>` : ''}</td>
         <td class="nowrap small ${exp ? 'err' : ''}">${fdate(r.valid_until)}</td>
         <td>${canEdit() && ['sent', 'accepted'].includes(r.status) ? `<button class="btn sm sec" data-qfu="${r.id}" title="Set the date and time to follow up — the quote owner gets a WhatsApp reminder" style="margin-bottom:4px">📅 ${r.fu_at ? 'Follow-up' : 'Fix Follow-up'}</button><br>` : ''}${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
       : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`);
