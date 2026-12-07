@@ -327,7 +327,7 @@ function sapWarn(s) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, conversion: viewConversion, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin };
+const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, conversion: viewConversion, master: viewMaster, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin };
 function route() {
   if (S.me?.role === 'broker') return brokerHome();
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
@@ -1518,6 +1518,66 @@ function gstAuto(f) {
   };
   gi.addEventListener('input', () => { clearTimeout(gi._gt); gi._gt = setTimeout(run, 400); });
   gi.addEventListener('change', run);
+}
+
+// Enquiry master: one line per enquiry — date, medium, source, owner, status (enquiry stage → quotation → SAP sales order); totals on top
+const MSF = { from: '', to: '', q: '', med: '', own: '', st: '' };
+const EM_MED = r => { const s = `${r.source || ''} ${r.lead_channel || ''}`.toLowerCase();
+  if (/whatsapp/.test(s)) return 'WhatsApp'; if (/google ads|gads/.test(s)) return 'Google Ads'; if (/website|web\b/.test(s)) return 'Website';
+  if (/email|indiamart|mail/.test(s)) return 'Email'; if (/phone|call/.test(s)) return 'Phone'; if (/walk/.test(s)) return 'Walk-in'; if (/visit/.test(s)) return 'Sales visit'; return 'Other'; };
+const EM_SRC = r => { const s = r.source || '', d = r.source_detail || '';
+  if (/indiamart/i.test(s)) return 'IndiaMART'; if (/website – paid|paid campaign/i.test(s)) return 'Website – paid campaign'; if (/website – organic/i.test(s)) return 'Website – organic';
+  if (/google ads/i.test(s)) return 'Google Ads'; const via = d.match(/Via ([^·]+)/i); if (/email/i.test(s)) return via ? via[1].trim() : 'Direct mail';
+  if (/whatsapp/i.test(s)) return /ad/i.test(d) || /ad/i.test(s) ? 'WhatsApp ad' : 'WhatsApp'; return s || '—'; };
+const EM_ST = r => r.so_num ? 'so' : ['order_received', 'bp_created'].includes(r.status) ? 'order' : r.status === 'rejected' ? 'lost' : (r.quote_status && r.quote_status !== 'draft') || r.status === 'quoted' ? 'quoted' : 'open';
+const EM_STL = { open: 'Enquiry received', quoted: 'Quotation sent', order: 'Order received (no SAP SO yet)', so: 'Sales order in SAP', lost: 'Regret / lost' };
+const EM_STC = { open: 'info', quoted: 'warn', order: 'ok', so: 'ok', lost: 'bad' };
+async function viewMaster() {
+  loading();
+  const d = await api('/api/crm', { action: 'enq_master', from: MSF.from, to: MSF.to });
+  MSF.from = d.from; MSF.to = d.to;
+  d.rows.forEach(r => { r._m = EM_MED(r); r._s = EM_SRC(r); r._st = EM_ST(r); });
+  const meds = [...new Set(d.rows.map(r => r._m))].sort();
+  $('#main').innerHTML = `<h1 class="pg">Enquiry master</h1>
+    <p class="pgsub">Every enquiry with where it came from, who owns it and how far it got: enquiry → quotation → sales order in SAP (matched automatically from SAP every 15 minutes).${d.pendingLeads ? ` <a href="#/leads">${d.pendingLeads} online lead${d.pendingLeads === 1 ? '' : 's'} still waiting for validation</a> are not counted until forwarded.` : ''}</p>
+    <div class="toolbar"><label class="small">From <input type="date" id="mF" value="${esc(d.from)}"></label><label class="small">To <input type="date" id="mT" value="${esc(d.to)}"></label><button class="btn sec" id="mGo">Show</button>
+      <input type="search" id="mQ" placeholder="Search company, enquiry, quote, SO" value="${esc(MSF.q)}">
+      <select id="mMed">${opts([['', 'All mediums'], ...meds.map(m => [m, m])], MSF.med, null)}</select>
+      <select id="mOwn">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], MSF.own, null)}</select>
+      <select id="mSt">${opts([['', 'All statuses'], ...Object.entries(EM_STL)], MSF.st, null)}</select>
+      <span class="sp"></span><button class="btn sec" id="mX">Export Excel</button></div>
+    <div class="kpis" id="mK"></div>
+    <div class="small muted" id="mN" style="margin:4px 0"></div>
+    <div class="tw"><table class="small" id="mL"></table></div>`;
+  let shown = [];
+  const draw = () => {
+    MSF.q = $('#mQ').value; MSF.med = $('#mMed').value; MSF.own = $('#mOwn').value; MSF.st = $('#mSt').value;
+    const q = norm(MSF.q);
+    shown = d.rows.filter(r => (!q || norm([r.ref, r.company, r.city, r.quote_ref, r.so_num].join(' ')).includes(q)) && (!MSF.med || r._m === MSF.med) && (!MSF.own || r.owner_email === MSF.own) && (!MSF.st || r._st === MSF.st));
+    const n = shown.length, quoted = shown.filter(r => ['quoted', 'order', 'so'].includes(r._st) || (r._st === 'lost' && (r.n_quotes || r.quote_value))).length;
+    const docs = shown.reduce((a, r) => a + (r.n_quotes || 0), 0), so = shown.filter(r => r.so_num), ord = shown.filter(r => r._st === 'order').length;
+    const pct = (a, b) => b ? Math.round(100 * a / b) + '%' : '—';
+    $('#mK').innerHTML = `<div class="kpi"><div class="l">Enquiries</div><div class="v">${n}</div><div class="s">${shown.filter(r => r._st === 'open').length} not quoted yet</div></div>
+      <div class="kpi"><div class="l">Quotations</div><div class="v">${quoted}</div><div class="s">enquiries quoted (${pct(quoted, n)}) · ${docs} quotation PDF${docs === 1 ? '' : 's'}</div></div>
+      <div class="kpi"><div class="l">Sales orders (SAP)</div><div class="v">${so.length}</div><div class="s">${inrShort(so.reduce((a, r) => a + num(r.so_total), 0))}${ord ? ` · +${ord} order received, SO not found yet` : ''}</div></div>
+      <div class="kpi"><div class="l">Conversion</div><div class="v">${pct(so.length, n)}</div><div class="s">enquiry → SO · ${pct(so.length, quoted)} of quoted</div></div>`;
+    $('#mN').textContent = `${n} enquir${n === 1 ? 'y' : 'ies'}${n > 1000 ? ' — showing the first 1,000; narrow the dates or filters' : ''}${d.so?.n ? ` · SAP sales orders updated ${fdt(d.so.at)}` : ' · SAP sales orders not received yet (update the SAP script)'}`;
+    $('#mL').innerHTML = `<tr><th>Date</th><th>Enquiry</th><th>Customer</th><th>Medium</th><th>Source</th><th>Owner</th><th>Status</th><th>Quotation</th><th>Sales order</th></tr>` + shown.slice(0, 1000).map(r => `<tr class="click" data-me="${r.id}">
+      <td class="nowrap">${fdate(r.enq_date)}</td><td class="nowrap">${esc(r.ref)}</td><td>${esc(r.company || '')}${r.city ? `<div class="muted">${esc(r.city)}</div>` : ''}</td>
+      <td>${esc(r._m)}</td><td>${esc(r._s)}</td><td>${esc(staffName(r.owner_email) || '—')}</td>
+      <td><span class="chip ${EM_STC[r._st]}">${EM_STL[r._st]}</span>${r._st === 'lost' && r.lost_reason ? `<div class="muted">${esc(r.lost_reason)}</div>` : ''}</td>
+      <td class="nowrap">${r.quote_ref ? `${esc(r.quote_ref)} · ${inrShort(r.quote_total)}<div class="muted">${esc(QT_L[r.quote_status] || r.quote_status)}${r.n_quotes > 1 ? ` · ${r.n_quotes} quotes` : ''}</div>` : r.quote_value ? `${inrShort(r.quote_value)}<div class="muted">entered on enquiry</div>` : '<span class="muted">—</span>'}</td>
+      <td class="nowrap">${r.so_num ? `<span style="color:var(--ok)">SO ${esc(r.so_num)}</span> · ${inrShort(r.so_total)}<div class="muted">${fdate(r.so_date)}</div>` : '<span class="muted">—</span>'}</td></tr>`).join('');
+    $$('[data-me]').forEach(t => t.onclick = async () => { const L = await api('/api/crm', { action: 'enq_list' }); enquiryModal(+t.dataset.me, L); });
+  };
+  ['mQ', 'mMed', 'mOwn', 'mSt'].forEach(id => $('#' + id)[id === 'mQ' ? 'oninput' : 'onchange'] = draw);
+  $('#mGo').onclick = () => { MSF.from = $('#mF').value; MSF.to = $('#mT').value; viewMaster(); };
+  $('#mX').onclick = () => downloadXlsx(`BSC-enquiry-master-${today()}.xlsx`, 'Enquiry master', [{ h: 'Date', k: 'enq_date', fmt: 'date', w: 12 }, { h: 'Enquiry', k: 'ref', w: 14 },
+    { h: 'Customer', k: 'company', w: 30 }, { h: 'City', k: 'city', w: 12 }, { h: 'Medium', k: '_m', w: 12 }, { h: 'Source', k: '_s', w: 20 }, { h: 'Owner', v: r => staffName(r.owner_email), w: 18 },
+    { h: 'Status', v: r => EM_STL[r._st], w: 24 }, { h: 'Reason', v: r => r._st === 'lost' ? r.lost_reason || '' : '', w: 16 }, { h: 'Quotation', k: 'quote_ref', w: 14 },
+    { h: 'Quoted (₹)', v: r => r.quote_total ?? r.quote_value ?? null, fmt: 'inr', total: true, w: 14 }, { h: 'SAP SO', k: 'so_num', w: 10 }, { h: 'SO date', k: 'so_date', fmt: 'date', w: 12 },
+    { h: 'SO value (₹)', k: 'so_total', fmt: 'inr', total: true, w: 14 }], shown, `Enquiry master ${fdate(d.from)} – ${fdate(d.to)}`);
+  draw();
 }
 
 // Conversion: quotations sent → SAP sales order (matched automatically by customer, date and items)

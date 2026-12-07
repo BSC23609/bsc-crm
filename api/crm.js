@@ -326,6 +326,22 @@ export default route(async (req, res) => {
         AND ((${g} <> '' AND gstin = ${g}) OR (${digits} <> '' AND right(phone, 10) = ${digits}) OR (${nm} <> '' AND lower(company) = ${nm})) LIMIT 5` : [];
     return send(res, 200, { ...r, open_enquiries: dup, leads });
   }
+  // Enquiry master: every enquiry in the period with its medium, source, owner, stage, latest quotation and the SAP sales order it became
+  if (b.action === 'enq_master') {
+    const ist = n => new Date(Date.now() + 330 * 6e4 - n * 864e5).toISOString().slice(0, 10);
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(b.from || '') ? b.from : ist(90), to = /^\d{4}-\d{2}-\d{2}$/.test(b.to || '') ? b.to : ist(0);
+    const rows = await sql`SELECT e.id, e.ref, e.enq_date, e.created_at, e.company, e.city, e.source, e.source_detail, e.created_by, e.owner_email, e.status, e.lost_reason,
+        e.total_qty::float AS total_qty, e.quote_value::float AS quote_value, e.order_at, e.card_code, e.lead_id, l.channel AS lead_channel,
+        q.id AS quote_id, q.ref AS quote_ref, q.status AS quote_status, q.total::float AS quote_total, q.quote_date, q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match,
+        (SELECT COUNT(*)::int FROM crm_quotes x WHERE x.enquiry_id = e.id AND x.status NOT IN ('draft', 'superseded')) AS n_quotes
+      FROM crm_enquiries e LEFT JOIN crm_leads l ON l.id = e.lead_id
+      LEFT JOIN LATERAL (SELECT * FROM crm_quotes x WHERE x.enquiry_id = e.id AND x.status <> 'superseded'
+        ORDER BY (x.so_entry IS NOT NULL) DESC, (x.status <> 'draft') DESC, x.id DESC LIMIT 1) q ON true
+      WHERE e.enq_date BETWEEN ${from} AND ${to} AND e.broker IS NULL ORDER BY e.enq_date DESC, e.id DESC LIMIT 5000`;
+    const [w] = await sql`SELECT COUNT(*)::int AS n FROM crm_leads WHERE review = 'pending'`;
+    const [so] = await sql`SELECT MAX(updated_at) AS at, COUNT(*)::int AS n FROM crm_sap_so`;
+    return send(res, 200, { from, to, rows, pendingLeads: w.n, so });
+  }
   if (b.action === 'enq_list') {
     const rows = await sql`SELECT e.id, e.ref, e.enq_date, e.company, e.contact, e.phone, e.email, e.city, e.state, e.gstin, e.source, e.items, e.total_qty::float AS total_qty,
         e.required_by, e.status, e.quote_value::float AS quote_value, e.lost_reason, e.reject_note, e.po_ref, e.order_at, e.bp_at, e.owner_email, e.card_code, e.sap_status, e.match_basis, e.suggest_code, e.lead_id,
