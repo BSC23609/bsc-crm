@@ -558,6 +558,26 @@ export function ensureSchema() {
     await sql`CREATE TABLE IF NOT EXISTS crm_item_alias (phrase TEXT NOT NULL, item_code TEXT NOT NULL, n INT NOT NULL DEFAULT 1, last_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (phrase, item_code))`;
     // GSTIN lookups (GST portal via Apify), cached so the same GSTIN is never paid for twice within 90 days
     await sql`CREATE TABLE IF NOT EXISTS crm_gst_cache (gstin TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    // Lead validation (Dec 2026): online leads (WATI / website / Google Ads) wait for the online-leads owner (Vijayalakshmi) to forward or mark spam;
+    // review: 'pending' | 'spam' | 'not_bsc' | NULL (validated / normal). hidden: contact added by itself from a mail / enquiry / quotation — kept, not listed.
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS review TEXT`;
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS review_by TEXT`;
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS review_at TIMESTAMPTZ`;
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS pending_items JSONB`;
+    await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT false`;
+    await sql`CREATE INDEX IF NOT EXISTS crm_leads_review ON crm_leads(review) WHERE review IS NOT NULL`;
+    const [mh] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_hide_auto_leads', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
+    if (mh) await sql`UPDATE crm_leads SET hidden = true WHERE notes ~ 'Enquiry ENQ-[0-9]{2}-[0-9]+ [(]' AND COALESCE(created_by, '') NOT IN ('WHATSAPP', 'WEB', 'GADS') AND broker IS NULL`;
+    // Conversion (Dec 2026): SAP sales orders (24 months) matched to sent quotations
+    await sql`CREATE TABLE IF NOT EXISTS crm_sap_so (doc_entry INT PRIMARY KEY, doc_num TEXT, card_code TEXT, doc_date DATE, total NUMERIC(16,2), qty NUMERIC(16,3),
+      ref TEXT, canceled BOOLEAN NOT NULL DEFAULT false, items JSONB, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    await sql`CREATE INDEX IF NOT EXISTS crm_sap_so_card ON crm_sap_so(card_code, doc_date)`;
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_entry INT`;
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_num TEXT`;
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_date DATE`;
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_total NUMERIC(16,2)`;
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS so_match TEXT`;
+    await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS won_at TIMESTAMPTZ`;
     // One-time (Dec 2026): mails that failed with a stale Graph id (moved folder, 404) get 3 fresh tries now that the CRM finds them by message id
     const [m404] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_retry_404', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (m404) await sql`UPDATE crm_mail SET tries = 0 WHERE status = 'error' AND reason LIKE 'Mailbox read failed (404)%'`;

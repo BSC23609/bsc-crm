@@ -135,9 +135,22 @@ async function logMessage(sql, { leadId = null, card = null, owner = null, text 
 }
 
 // x: { channel, name, company, phone, email, city, text, source, source_detail, category, owner? }
+// Online leads wait for validation (Dec 2026): the online-leads owner (Vijayalakshmi) forwards them to a salesperson — only then
+// is an enquiry opened — or marks them spam / not BSC. Admin → WATI "Validate online leads" off = old behaviour (enquiry at once).
+export const validating = (cfg, channel) => cfg?.wati?.validate !== false && ['whatsapp', 'web', 'gads'].includes(channel);
+// items / text that came in while the lead waits: kept on the lead, they become the enquiry lines when it is forwarded
+export async function addPending(sql, id, items = [], text = '') {
+  const [l] = await sql`SELECT pending_items FROM crm_leads WHERE id = ${id}`;
+  const have = (l?.pending_items || []).filter(i => !(items.length && /to be confirmed/i.test(i.product)));
+  const seen = new Set(have.map(i => `${i.product}|${i.size}`.toLowerCase()));
+  const merged = [...have, ...items.filter(i => !/to be confirmed/i.test(i.product) && !seen.has(`${i.product}|${i.size}`.toLowerCase()))].slice(0, 40);
+  await sql`UPDATE crm_leads SET pending_items = ${JSON.stringify(merged.length ? merged : items)}::jsonb, last_inbound_at = now(),
+    notes = CASE WHEN ${text || ''} = '' THEN notes ELSE right(COALESCE(notes || E'\n', '') || ${text || ''}, 3000) END WHERE id = ${id}`;
+}
 export async function createInboundLead(sql, cfg, x) {
+  const review = validating(cfg, x.channel) ? 'pending' : null;
   // online leads (website, Google Ads, WhatsApp) → the online-leads owner first; else same customer → previous owner, else by category
-  const owner = x.owner !== undefined ? x.owner : ((await channelOwner(sql, cfg, 'online').catch(() => null))
+  const owner = review ? await channelOwner(sql, cfg, 'online').catch(() => null) : x.owner !== undefined ? x.owner : ((await channelOwner(sql, cfg, 'online').catch(() => null))
     || (await previousOwner(sql, { phone: x.phone, email: x.email, company: x.company }).catch(() => null)) || await pickOwner(sql, cfg, x.category));
   const chk = await sapCheck(sql, { company: x.company || '', phone: x.phone, email: x.email, city: x.city });
   const company = clean(x.company || x.name || (x.phone ? 'WhatsApp ' + x.phone : 'Unknown'), 200);
@@ -150,7 +163,9 @@ export async function createInboundLead(sql, cfg, x) {
     ON CONFLICT DO NOTHING RETURNING id`;
   if (!rows.length) return { duplicate: true };
   const id = rows[0].id;
-  const out = { id, owner, sap: chk, notified: null };
+  const items = toItems(x.product ? [{ item: x.product }] : [], product ? product + ' enquiry' : 'Requirement to be confirmed');
+  if (review) await sql`UPDATE crm_leads SET review = 'pending', pending_items = ${JSON.stringify(items)}::jsonb WHERE id = ${id}`;
+  const out = { id, owner, sap: chk, notified: null, review };
   if (owner && cfg.wati.notifyOwner) {
     const [u] = await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`;
     out.notified = u?.mobile ? await sendLeadAssigned(u.mobile, { name: (u.name || '').split(' ')[0], lead: company + (product ? ` (${product})` : ''), phone: x.phone, message: (x.text || '').split('\n').pop() })
@@ -163,11 +178,11 @@ export async function createInboundLead(sql, cfg, x) {
         ${sent ? new Date().toISOString() : null}, ${sent ? 'Told about the new lead on WhatsApp' : null})`;
   }
   if (owner) { const [on] = await sql`SELECT name FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`; out.ownerName = on?.name || owner; }
-  // every new lead is also an enquiry on the Enquiries screen
-  try {
+  // every new lead is also an enquiry on the Enquiries screen — a lead waiting for validation only once it is forwarded
+  if (!review) try {
     out.enquiry = await autoEnquiry(sql, cfg, { lead_id: id, owner, category: x.category, source: enqSource(x.source, x.channel), source_detail: x.source_detail,
       company, contact: x.name, phone: x.phone, email: x.email, city: x.city, remarks: x.text, by: x.channel.toUpperCase(),
-      items: toItems(x.product ? [{ item: x.product }] : [], product ? product + ' enquiry' : '') });
+      items });
   } catch { /* the lead is saved; the enquiry can be added by hand */ }
   return out;
 }
@@ -257,13 +272,17 @@ export async function handleWati(payload, { test = false } = {}) {
   const mediaTxt = media ? (media.error ? `; ${p.type} not saved (${media.error})` : `; ${p.type} ${media.note || 'saved'}${media.items.length ? `, ${media.items.length} item(s) read` : media.ocr ? ` (${media.ocr})` : ''}`) : '';
   const mediaEnquiry = async (leadId, owner, company) => {
     if (!media?.items?.length) return '';
+    const [lr] = await sql`SELECT review FROM crm_leads WHERE id = ${leadId}`;
+    if (lr?.review === 'pending') { await addPending(sql, leadId, toItems(media.items)); return `; ${media.items.length} item(s) kept on the lead for validation`; }
     const e = await autoEnquiry(sql, cfg, { lead_id: leadId, owner, source: 'WhatsApp', company, phone, by: 'WATI', items: toItems(media.items),
       remarks: `From a WhatsApp ${p.type}: ${media.summary}` }).catch(() => null);
     return e ? `; enquiry ${e.ref} ${e.created ? 'opened' : 'updated'} with the items` : '';
   };
 
   // already a BSC lead -> message goes to its timeline
-  const [lead] = await sql.query(`SELECT id, owner_email, company FROM crm_leads WHERE ${d10('phone')} = $1 ORDER BY id DESC LIMIT 1`, [p10]);
+  const [lead] = await sql.query(`SELECT id, owner_email, company, review FROM crm_leads WHERE ${d10('phone')} = $1 ORDER BY id DESC LIMIT 1`, [p10]);
+  if (lead?.review === 'spam') return done(`spam number (lead #${lead.id} marked spam) — dropped`, lead.id);
+  if (lead?.review === 'not_bsc') return done(`marked not a BSC lead (lead #${lead.id}) — dropped`, lead.id);
   if (lead) {
     await sql`UPDATE crm_leads SET last_inbound_at = now() WHERE id = ${lead.id}`;
     let logged;
@@ -366,7 +385,13 @@ async function captureForm(x) {
   const label = x.channel === 'gads' ? 'Google Ads lead form' : 'Website form';
 
   // already a lead -> note on it (and its owner sees it as a follow-up)
-  const [lead] = await sql.query(`SELECT id, owner_email, company FROM crm_leads WHERE ($1 <> '' AND ${d10('phone')} = $1) OR ($2 <> '' AND lower(email) = $2) ORDER BY id DESC LIMIT 1`, [p10 || '', email]);
+  const [lead] = await sql.query(`SELECT id, owner_email, company, review FROM crm_leads WHERE ($1 <> '' AND ${d10('phone')} = $1) OR ($2 <> '' AND lower(email) = $2) ORDER BY id DESC LIMIT 1`, [p10 || '', email]);
+  if (lead?.review === 'spam') return done(`spam contact (lead #${lead.id} marked spam) — dropped`, lead.id);
+  if (lead?.review === 'not_bsc') return done(`marked not a BSC lead (lead #${lead.id}) — dropped`, lead.id);
+  if (lead?.review === 'pending') {
+    await addPending(sql, lead.id, toItems(x.product ? [{ item: x.product }] : [], ''), `${label} filled again:\n${text}`);
+    return done(`lead #${lead.id} (${lead.company}) is waiting for validation — the new form is added to it`, lead.id);
+  }
   if (lead) {
     await sql`UPDATE crm_leads SET last_inbound_at = now() WHERE id = ${lead.id}`;
     await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, follow_up_at, done, owner_email, created_by)
@@ -394,7 +419,7 @@ async function captureForm(x) {
   if (r.duplicate) return done('duplicate lead');
   await audit(x.channel.toUpperCase(), 'lead_captured', { id: r.id, source: x.source });
   const cat = category ? ' – ' + catLabel(cfg, category) : '';
-  return done(`new lead #${r.id} (${x.source}${cat}), ${r.owner ? 'assigned to ' + r.ownerName : 'unassigned'}${r.notified ? (r.notified.ok ? ', owner told on WhatsApp' : ', owner not told: ' + r.notified.message) : ''}`, r.id);
+  return done(`new lead #${r.id} (${x.source}${cat}), ${r.review ? 'waiting for validation by ' + (r.ownerName || 'the online-leads owner') : r.owner ? 'assigned to ' + r.ownerName : 'unassigned'}${r.notified ? (r.notified.ok ? ', owner told on WhatsApp' : ', owner not told: ' + r.notified.message) : ''}`, r.id);
 }
 
 // body from /lead.js: { id, f: {form fields}, a: {gclid, utm_*, landing, referrer}, page, ms, hp }

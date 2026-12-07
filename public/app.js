@@ -2288,7 +2288,8 @@ async function viewLeads() {
     <div class="toolbar"><input type="search" id="lq" placeholder="Search leads"><select id="lfs">${opts([['', 'All sources'], ...d.sources.map(x => [x, x])], LF.src, null)}</select>
       <select id="lfo">${opts([['', 'All owners'], ['-', 'Unassigned'], ['me', 'My leads'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], LF.own, null)}</select>
       <select id="lfc">${opts([['', 'All categories'], ...d.categories.map(c => [c.key, c.label]), ['-', 'No category']], LF.cat, null)}</select>
-      <span class="small muted" id="lcnt"></span><span class="sp"></span><a class="btn sec" href="#/leadteam">📊 Team dashboard</a><button class="btn ${d.toSort ? 'warn' : 'sec'}" id="lSort">To sort${d.toSort ? ` (${d.toSort})` : ''}</button>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
+      <span class="small muted" id="lcnt"></span><span class="sp"></span><a class="btn sec" href="#/leadteam">📊 Team dashboard</a><button class="btn ${d.toSort ? 'warn' : 'sec'}" id="lSort">To sort${d.toSort ? ` (${d.toSort})` : ''}</button><button class="btn ${d.validation?.queue.length ? 'warn' : 'sec'}" id="lVal" title="New WhatsApp / website / Google Ads leads waiting to be checked and forwarded">✅ To validate${d.validation?.queue.length ? ` (${d.validation.queue.length})` : ''}</button>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
+    ${d.validation?.queue.length && d.validation.canValidate ? `<div class="banner warn small" style="margin-bottom:10px"><b>${d.validation.queue.length}</b> new online lead${d.validation.queue.length === 1 ? '' : 's'} waiting for you to validate — forward to a salesperson or mark as spam. <a href="#" id="lVal2">Validate now</a></div>` : ''}
     ${d.toSort ? `<div class="banner warn small" style="margin-bottom:10px">${d.toSort} WhatsApp chat${d.toSort === 1 ? '' : 's'} could not be sorted automatically (Bharat Steel, Metfraa or Crayon?). <a href="#" id="lSort2">Sort now</a></div>` : ''}
     <div class="kanban" id="kb"></div>`;
   const draw = () => {
@@ -2309,6 +2310,7 @@ async function viewLeads() {
     $$('[data-lfu]').forEach(b => b.onclick = e => { e.stopPropagation(); leadFuModal(d.rows.find(l => l.id === +b.dataset.lfu)); });
   };
   $('#lq').oninput = draw; $('#lfs').onchange = draw; $('#lfo').onchange = draw; $('#lfc').onchange = draw; draw();
+  $('#lVal').onclick = () => validateModal(d.validation, d.categories); if ($('#lVal2')) $('#lVal2').onclick = e => { e.preventDefault(); validateModal(d.validation, d.categories); };
   $('#lSort').onclick = () => sortModal(); if ($('#lSort2')) $('#lSort2').onclick = e => { e.preventDefault(); sortModal(); };
   if ($('#lNew')) $('#lNew').onclick = () => leadModal({ stage: 'new' }, d);
   if (focus) { const l = d.rows.find(x => x.id === +focus); if (l) leadModal(l, d); }
@@ -2343,6 +2345,52 @@ async function sortModal() {
   });
   $$('[data-unsort]').forEach(b => b.onclick = async () => { await api('/api/crm', { action: 'wa_unsort', phone: b.dataset.unsort }); sortModal(); });
 }
+// Online leads waiting for validation (Vijayalakshmi): forward to a salesperson (opens the enquiry for them), mark spam or not a BSC lead
+const SRC_CH = { whatsapp: 'WhatsApp', web: 'Website', gads: 'Google Ads' };
+function validateModal(v, cats = []) {
+  if (!v) return;
+  const ed = v.canValidate, nm = k => staffName(k) || k;
+  const rel = r => (r.related || []).map(x => `<span class="chip ${x.kind === 'quote' ? 'ok' : 'info'}" title="Same mobile / email">${x.kind === 'quote' ? 'Quotation' : 'Enquiry'} ${esc(x.ref)} · ${esc(x.status)} · ${esc(nm(x.owner_email))}</span>`).join(' ');
+  const item = r => `<div class="card" style="padding:10px 12px;margin:0 0 8px" data-vl="${r.id}">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline"><b>${esc(r.company)}</b><span class="chip info">${esc(SRC_CH[r.channel] || r.source || 'Online')}</span>
+        ${r.source && r.source !== SRC_CH[r.channel] ? `<span class="small muted">${esc(r.source)}</span>` : ''}<span class="small muted">${fdt(r.created_at)}${r.last_inbound_at && r.last_inbound_at !== r.created_at ? ' · last msg ' + fdt(r.last_inbound_at) : ''}</span>
+        ${r.sap_status === 'possible' && r.suggest_code ? `<span class="chip warn">May be SAP customer ${esc(r.suggest_code)}</span>` : ''}</div>
+      <div class="small">${esc([r.contact, r.phone, r.email, r.city].filter(Boolean).join(' · '))}${r.phone ? ` <a href="${esc(waLink(r.phone, ''))}" target="_blank" rel="noopener">WhatsApp</a>` : ''}</div>
+      ${(r.related || []).length ? `<div class="banner warn small" style="margin:6px 0;padding:6px 8px">Already being handled: ${rel(r)}</div>` : ''}
+      ${(r.pending_items || []).filter(i => !/to be confirmed/i.test(i.product)).length ? `<div class="small"><b>Items:</b> ${esc(r.pending_items.filter(i => !/to be confirmed/i.test(i.product)).slice(0, 5).map(i => [i.product, i.grade, i.size, i.qty ? i.qty + ' ' + i.unit : ''].filter(Boolean).join(' ')).join('; '))}</div>` : ''}
+      ${r.notes ? `<details class="small" style="margin:4px 0"><summary>Messages</summary><div style="white-space:pre-wrap;max-height:180px;overflow:auto">${esc(r.notes)}</div></details>` : ''}
+      ${ed ? `<div class="toolbar" style="margin:6px 0 0;flex-wrap:wrap;gap:6px"><input data-vco placeholder="Company name" value="${/^whatsapp \+?\d/i.test(r.company) ? '' : esc(r.company)}" style="flex:1 1 160px">
+        <select data-vcat><option value="">Category…</option>${cats.map(c => `<option value="${esc(c.key)}" ${c.key === r.category ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}</select>
+        <input data-vnote placeholder="Note for the salesperson (optional)" style="flex:2 1 200px"></div>
+        <div class="toolbar" style="margin:6px 0 0;flex-wrap:wrap;gap:6px"><span class="small b">Forward to:</span>${v.forwardTo.map(u => `<button class="btn sm" data-vfw="${esc(u.k)}">${esc(u.name)}</button>`).join('')}
+          <select data-vother style="max-width:170px"><option value="">Someone else…</option>${S.meta.staff.filter(u => !v.forwardTo.some(f => f.k === u.email)).map(u => `<option value="${esc(u.email)}">${esc(u.name || u.email)}</option>`).join('')}</select>
+          <span class="sp"></span><button class="btn sm danger" data-vspam>🚫 Mark as spam</button>
+          <select data-vnot style="max-width:150px"><option value="">Not BSC…</option><option value="metfraa">Metfraa</option><option value="crayon">Crayon</option><option value="not_lead">Not a lead</option></select></div>` : ''}
+      <div class="small" data-vres></div></div>`;
+  modal(`<h2>To validate — new online leads</h2>
+    <p class="small muted">WhatsApp (WATI), website and Google Ads leads wait here for ${esc(v.validator ? nm(v.validator) : 'the online-leads owner')}. Nothing goes to the Enquiries screen until it is forwarded: forwarding opens the enquiry for that salesperson and tells them on WhatsApp. Spam numbers are dropped from then on.${ed ? '' : ' <b>Only ' + esc(v.validator ? nm(v.validator) : 'the online-leads owner') + ' or an admin can act here.</b>'}</p>
+    <div id="vlList">${v.queue.length ? v.queue.map(item).join('') : '<p class="muted">Nothing waiting. 🎉</p>'}</div>
+    ${v.rejected.length ? `<details style="margin-top:8px"><summary class="small">Spam / not BSC — last 30 days (${v.rejected.length})</summary><div class="tw"><table class="small"><tr><th>When</th><th>Lead</th><th>Marked</th><th>By</th><th></th></tr>${v.rejected.map(r => `<tr>
+      <td class="nowrap">${fdt(r.review_at)}</td><td>${esc(r.company)}<div class="muted">${esc(r.phone || r.email || '')}</div></td><td>${esc(r.review === 'spam' ? 'Spam' : r.lost_reason || 'Not BSC')}</td><td>${esc(nm(r.review_by))}</td>
+      <td>${ed ? `<button class="btn sm sec" data-vrest="${r.id}">Restore</button>` : ''}</td></tr>`).join('')}</table></div></details>` : ''}
+    <div class="acts"><span class="sp"></span><button class="btn sec" id="vlClose">Close</button></div>`, 'wide');
+  $('#vlClose').onclick = () => { closeModal(); viewLeads(); };
+  const act = async (box, body, okText) => {
+    const res = box.querySelector('[data-vres]'); res.innerHTML = ''; box.querySelectorAll('button,select,input').forEach(x => x.disabled = true);
+    try { const r = await api('/api/crm', { id: +box.dataset.vl, ...body }); box.style.opacity = .6; res.innerHTML = `<span style="color:var(--ok)">✓ ${okText(r)}</span>`; }
+    catch (e) { res.innerHTML = `<span class="err">${esc(e.message)}</span>`; box.querySelectorAll('button,select,input').forEach(x => x.disabled = false); }
+  };
+  const fwd = (box, owner) => act(box, { action: 'lead_forward', owner, company: box.querySelector('[data-vco]').value.trim(), category: box.querySelector('[data-vcat]').value, note: box.querySelector('[data-vnote]').value },
+    r => `Forwarded to ${esc(r.owner)}${r.enquiry ? ` — enquiry ${esc(r.enquiry)} opened` : ''}`);
+  $$('[data-vl]').forEach(box => {
+    box.querySelectorAll('[data-vfw]').forEach(b => b.onclick = () => fwd(box, b.dataset.vfw));
+    const o = box.querySelector('[data-vother]'); if (o) o.onchange = () => { if (o.value && confirm(`Forward to ${o.options[o.selectedIndex].text}?`)) fwd(box, o.value); else o.value = ''; };
+    const sp = box.querySelector('[data-vspam]'); if (sp) sp.onclick = () => { if (confirm('Mark as spam? Further messages from this number / email will be dropped.')) act(box, { action: 'lead_spam' }, () => 'Marked as spam'); };
+    const nb = box.querySelector('[data-vnot]'); if (nb) nb.onchange = () => { if (nb.value) act(box, { action: 'lead_notbsc', company: nb.value }, () => `Marked ${esc(nb.options[nb.selectedIndex].text)}`); };
+  });
+  $$('[data-vrest]').forEach(b => b.onclick = async () => { await api('/api/crm', { action: 'lead_restore', id: +b.dataset.vrest }); toast('Back in the validation list'); const d = await api('/api/crm', { action: 'leads' }); validateModal(d.validation, d.categories); });
+}
+
 const lconRow = (c = {}) => `<div class="lcon" style="display:flex;gap:6px;margin:0 0 6px;flex-wrap:wrap"><input data-k="name" placeholder="Name" value="${esc(c.name || '')}" style="flex:1 1 150px">
   <input data-k="designation" placeholder="Designation" value="${esc(c.designation || '')}" style="flex:1 1 130px"><input data-k="phone" placeholder="Mobile" inputmode="tel" value="${esc(c.phone || '')}" style="flex:1 1 120px">
   <input data-k="email" type="email" placeholder="Email" value="${esc(c.email || '')}" style="flex:1 1 170px">${c.phone && /^\d{10}$/.test(c.phone) ? `<a class="btn sm sec" href="tel:${esc(c.phone)}" title="Call">📞</a>` : ''}<button type="button" class="btn sm sec" data-lcx title="Remove">✕</button></div>`;

@@ -79,7 +79,7 @@ async function nextRef(sql, attempt) {
   return `ENQ-${yy}-${String(n).padStart(4, '0')}`;
 }
 
-// Every enquiry that comes in by itself also sits on the Leads screen: reuse the customer's open lead (same mobile or
+// Every enquiry also has a lead record (hidden from the Leads screen when added here): reuse the customer's open lead (same mobile or
 // email, not won / lost), otherwise open one. Returns the lead id.
 const CHANNEL = { 'WhatsApp': 'whatsapp', 'Google Ads': 'gads', 'Website – organic': 'web', 'Website – paid campaign': 'web', 'Email': 'mail', 'IndiaMART': 'mail' };
 export async function ensureLead(sql, x, enq) {
@@ -104,6 +104,9 @@ export async function ensureLead(sql, x, enq) {
       ${enq.card || null}, ${enq.sap_status || null}, ${enq.basis || null}, ${enq.suggest || null}, ${x.by || 'auto'}, now())
     ON CONFLICT DO NOTHING RETURNING id`;
   if (id && x.broker) await sql`UPDATE crm_leads SET broker = ${x.broker} WHERE id = ${id}`;
+  // added by itself from a mail / enquiry / quotation: the customer is already being handled, so it stays off the Leads screen
+  // (kept in the database for matching and history; a broker's own leads stay visible to him)
+  if (id && !x.broker) await sql`UPDATE crm_leads SET hidden = true WHERE id = ${id}`;
   return id ? { id, created: true } : null;
 }
 

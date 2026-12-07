@@ -10,7 +10,7 @@ import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail, freshGraphId,
 import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
-import { autoEnquiry, toItems, enqSource, mailSource, ensureLead } from './_autoenq.js';
+import { autoEnquiry, toItems, enqSource, mailSource, ensureLead, channelOwner } from './_autoenq.js';
 import { searchItems, matchItems, itemByCode, itemsByCode, priceOf, sapWeight, SURE } from './_items.js';
 import { del as blobDel } from '@vercel/blob';
 import { blobReady, blobMode, blobAccess } from './_blob.js';
@@ -112,7 +112,7 @@ export default route(async (req, res) => {
     const [fu] = await sql`SELECT COUNT(*) FILTER (WHERE follow_up_at < CURRENT_DATE)::int AS overdue, COUNT(*) FILTER (WHERE follow_up_at = CURRENT_DATE)::int AS today,
         COUNT(*) FILTER (WHERE follow_up_at > CURRENT_DATE AND follow_up_at <= CURRENT_DATE + 7)::int AS week
       FROM crm_activities WHERE NOT done AND follow_up_at IS NOT NULL AND (${me.role !== 'sales'} OR owner_email = ${me.email} OR created_by = ${me.email} OR owner_email IS NULL)`;
-    const leads = await sql`SELECT stage, COUNT(*)::int AS n, COALESCE(SUM(est_mt), 0)::float AS mt FROM crm_leads GROUP BY stage`;
+    const leads = await sql`SELECT stage, COUNT(*)::int AS n, COALESCE(SUM(est_mt), 0)::float AS mt FROM crm_leads WHERE NOT hidden AND review IS NULL GROUP BY stage`;
     const top = await sql`SELECT card_code, name, sales365::float AS sales365, qty365::float AS qty365, balance::float AS balance, last_invoice
                           FROM crm_customers WHERE in_sap ORDER BY sales365 DESC LIMIT 10`;
     // Win-back list: used to buy regularly, went quiet recently.
@@ -149,7 +149,7 @@ export default route(async (req, res) => {
       GROUP BY 1 ORDER BY sales DESC`;
     const mine = me.role === 'sales';
     const [crmP] = await sql`SELECT
-        (SELECT COUNT(*)::int FROM crm_leads WHERE (created_at + interval '330 minutes')::date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS leads,
+        (SELECT COUNT(*)::int FROM crm_leads WHERE NOT hidden AND COALESCE(review, '') NOT IN ('spam', 'not_bsc') AND (created_at + interval '330 minutes')::date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS leads,
         (SELECT COUNT(*)::int FROM crm_enquiries WHERE enq_date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS enquiries,
         (SELECT COALESCE(SUM(total_qty), 0)::float FROM crm_enquiries WHERE enq_date BETWEEN ${from} AND ${to} AND (${!mine} OR owner_email = ${me.email})) AS enq_mt,
         (SELECT COUNT(*)::int FROM crm_quotes WHERE quote_date BETWEEN ${from} AND ${to} AND parent_id IS NULL AND (${!mine} OR owner_email = ${me.email})) AS quotes,
@@ -187,11 +187,12 @@ export default route(async (req, res) => {
         (SELECT MAX(created_at) FROM crm_activities a WHERE a.lead_id = l.id) AS last_activity,
         (SELECT row_to_json(f) FROM (SELECT a.id, a.follow_up_at, a.follow_up_ts, a.notes, a.reminded_at, a.remind_result FROM crm_activities a
           WHERE a.lead_id = l.id AND a.quote_id IS NULL AND a.enquiry_id IS NULL AND a.follow_up_ts IS NOT NULL AND NOT a.done ORDER BY a.id DESC LIMIT 1) f) AS fu
-      FROM crm_leads l LEFT JOIN crm_kyc k ON k.id = l.kyc_id ORDER BY l.updated_at DESC`;
+      FROM crm_leads l LEFT JOIN crm_kyc k ON k.id = l.kyc_id WHERE NOT l.hidden AND l.review IS NULL ORDER BY l.updated_at DESC`;
+    const vq = await validationQueue(sql, cfg, me);
     const sources = [...new Set([...cfg.leadSources, 'WhatsApp', 'WhatsApp ad', ...rows.map(r => r.source).filter(Boolean)])];
     const [{ n: toSort }] = await sql`SELECT COUNT(*)::int AS n FROM crm_wa_contacts WHERE status = 'pending' AND last_at > now() - interval '30 days'`;
     return send(res, 200, { rows, stages: STAGES, sources, products: cfg.products, lostReasons: cfg.lostReasons,
-      categories: cfg.wati.categories.map(c => ({ key: c.key, label: c.label })), toSort });
+      categories: cfg.wati.categories.map(c => ({ key: c.key, label: c.label })), toSort, ...vq });
   }
   if (b.action === 'staff') {   // people to assign work to
     const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name, email`;
@@ -406,6 +407,55 @@ export default route(async (req, res) => {
         VALUES (${q.card_code}, ${q.lead_id}, ${q.enquiry_id}, ${q.id}, 'call', ${subject}, ${cleanMulti(b.note, 500) || null}, ${d}, ${ts.toISOString()}, ${owner}, ${me.email})`;
     await audit(me.email, 'quote_followup', { id: q.id, ref: q.ref, at: ts.toISOString(), owner });
     return send(res, 200, { ok: true, at: ts.toISOString(), owner, rescheduled: !!open });
+  }
+  /* ---------- Lead validation: the online-leads owner forwards a new online lead (→ enquiry) or marks it spam / not BSC ---------- */
+  if (['lead_forward', 'lead_spam', 'lead_notbsc', 'lead_restore'].includes(b.action)) {
+    const cfg = await loadConfig();
+    const validator = await channelOwner(sql, cfg, 'online').catch(() => null);
+    if (!isAdmin(me) && me.email !== validator) throw fail(403, 'Only the online-leads owner (or an admin) can validate leads');
+    const [l] = await sql`SELECT * FROM crm_leads WHERE id = ${Number(b.id)}`;
+    if (!l) throw fail(404, 'Lead not found');
+    const log = (action, d = {}) => sql`INSERT INTO crm_lead_log (lead_id, who, action, from_owner, to_owner, note) VALUES (${l.id}, ${me.email}, ${action}, ${d.from || null}, ${d.to || null}, ${d.note || d.company || null})`.catch(() => null);
+    if (b.action === 'lead_restore') {   // spam / not BSC by mistake → back to validation
+      await sql`UPDATE crm_leads SET review = 'pending', review_by = ${me.email}, review_at = now() WHERE id = ${l.id}`;
+      if (l.phone) await sql`UPDATE crm_wa_contacts SET status = 'bsc' WHERE right(regexp_replace(phone, '\\D', '', 'g'), 10) = right(regexp_replace(${l.phone}, '\\D', '', 'g'), 10) AND status IN ('not_lead', 'spam')`.catch(() => null);
+      await log('restore'); await audit(me.email, 'lead_restore', { id: l.id });
+      return send(res, 200, { ok: true });
+    }
+    if (l.review !== 'pending') throw fail(400, 'This lead was already validated');
+    if (b.action === 'lead_spam' || b.action === 'lead_notbsc') {
+      const to = b.action === 'lead_spam' ? 'spam' : 'not_bsc';
+      const which = to === 'not_bsc' ? (['metfraa', 'crayon', 'not_lead'].includes(b.company) ? b.company : 'not_lead') : 'not_lead';
+      await sql`UPDATE crm_leads SET review = ${to}, review_by = ${me.email}, review_at = now(), lost_reason = ${to === 'spam' ? 'Spam' : COMPANY_L[which]}, updated_at = now() WHERE id = ${l.id}`;
+      await sql`UPDATE crm_activities SET done = true WHERE lead_id = ${l.id} AND NOT done`;
+      if (l.phone) await sql`UPDATE crm_wa_contacts SET status = ${which}, how = ${to === 'spam' ? 'spam' : 'hand'}, decided_by = 'hand', decided_at = now()
+          WHERE right(regexp_replace(phone, '\\D', '', 'g'), 10) = right(regexp_replace(${l.phone}, '\\D', '', 'g'), 10)`.catch(() => null);
+      await log(to, { company: which }); await audit(me.email, 'lead_' + to, { id: l.id, company: l.company });
+      return send(res, 200, { ok: true });
+    }
+    // forward → owner + enquiry
+    const owner = clean(b.owner, 160);
+    const [u] = owner ? await sql`SELECT name, role FROM crm_users WHERE active AND COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}` : [];
+    if (!u || ['viewer', 'broker'].includes(u.role)) throw fail(400, 'Pick the salesperson to forward to');
+    const company = clean(b.company, 200) || l.company;
+    const category = clean(b.category, 40) || l.category || null;
+    await sql`UPDATE crm_leads SET review = NULL, review_by = ${me.email}, review_at = now(), owner_email = ${owner}, company = ${company}, category = ${category},
+        stage = CASE WHEN stage = 'new' THEN 'contacted' ELSE stage END, updated_at = now() WHERE id = ${l.id}`;
+    await sql`UPDATE crm_activities SET owner_email = ${owner}, reminded_at = NULL WHERE lead_id = ${l.id} AND NOT done`;
+    await log('forward', { from: l.owner_email, to: owner, note: clean(b.note, 300) || null });
+    const note = clean(b.note, 500);
+    const items = Array.isArray(l.pending_items) && l.pending_items.length ? l.pending_items : toItems([], 'Requirement to be confirmed');
+    const e = await autoEnquiry(sql, cfg, { lead_id: l.id, owner, category, source: enqSource(l.source, l.channel), source_detail: l.source_detail, company,
+      contact: l.contact, phone: l.phone, email: l.email, city: l.city, remarks: [note && `Validated by ${me.name || me.email}: ${note}`, l.notes].filter(Boolean).join('\n\n'),
+      items, by: me.email, notify: true, at: l.created_at });
+    if (e && !e.created) await sql`UPDATE crm_enquiries SET owner_email = ${owner}, updated_at = now() WHERE id = ${e.id} AND status = 'received'`;
+    if (e && !cfg.wati.notifyOwner) {   // tell the salesperson even when automatic owner alerts are off — this is a person's hand-off
+      const [m] = await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`;
+      if (m?.mobile) await sendEnquiryAssigned(m.mobile, { name: (m.name || '').split(' ')[0], ref: e.ref, company,
+        details: items.slice(0, 3).map(i => [i.product, i.grade, i.size, i.qty ? i.qty + ' ' + i.unit : ''].filter(Boolean).join(' ')).join('; '), by: `${l.source || 'online'} (validated)` }).catch(() => null);
+    }
+    await audit(me.email, 'lead_forward', { id: l.id, to: owner, enquiry: e?.ref });
+    return send(res, 200, { ok: true, enquiry: e?.ref || null, owner: u.name || owner });
   }
   if (b.action === 'lead_followup') {   // follow-up date + time on a lead: the lead owner gets a WhatsApp reminder then (shows in Follow-ups)
     if (!canEdit(me)) throw fail(403, 'Read-only access');
@@ -633,7 +683,7 @@ export default route(async (req, res) => {
     const own = await q(`SELECT owner_email AS k, COUNT(*) FILTER (WHERE stage NOT IN ('won','lost'))::int AS open, COUNT(*) FILTER (WHERE stage = 'new')::int AS untouched,
         COUNT(*) FILTER (WHERE created_at BETWEEN $1 AND $2)::int AS received,
         COUNT(*) FILTER (WHERE stage NOT IN ('won','lost') AND next_action_at < (now() AT TIME ZONE 'Asia/Kolkata')::date)::int AS overdue
-      FROM crm_leads WHERE owner_email IS NOT NULL GROUP BY owner_email`, [F, T]);
+      FROM crm_leads WHERE owner_email IS NOT NULL AND NOT hidden AND COALESCE(review, '') NOT IN ('spam', 'not_bsc') GROUP BY owner_email`, [F, T]);
     // calls: logged by the person on a lead, or a lead call-back follow-up of theirs marked done in the period
     const calls = await q(`SELECT k, COUNT(*)::int AS calls, COUNT(DISTINCT lead_id)::int AS called_leads FROM (
         SELECT created_by AS k, lead_id FROM crm_activities WHERE lead_id IS NOT NULL AND type = 'call' AND created_at BETWEEN $1 AND $2 AND created_by = ANY($3)
@@ -1095,7 +1145,7 @@ export default route(async (req, res) => {
     if (!isAdmin(me)) throw fail(403, 'Admins only');
     const days = Math.min(365, Math.max(1, Number(b.days) || 30)), t0 = Date.now(), cfg = await loadConfig();
     const out = { leads: 0, mails: 0, added: 0, updated: 0, more: false };
-    const leads = await sql`SELECT l.* FROM crm_leads l WHERE l.channel IN ('whatsapp', 'web', 'gads') AND l.created_at > now() - make_interval(days => ${days})
+    const leads = await sql`SELECT l.* FROM crm_leads l WHERE l.channel IN ('whatsapp', 'web', 'gads') AND l.review IS NULL AND l.created_at > now() - make_interval(days => ${days})
       AND NOT EXISTS (SELECT 1 FROM crm_enquiries e WHERE e.lead_id = l.id) ORDER BY l.created_at LIMIT 400`;
     for (const l of leads) {
       if (Date.now() - t0 > 90000) { out.more = true; break; }
@@ -1154,6 +1204,29 @@ export default route(async (req, res) => {
 
 
 /* ---------------- Broker accounts (e.g. VB): only the leads that came through him ---------------- */
+// The online-leads validation list (Leads screen): waiting leads with what the CRM already has for the same mobile / email
+// (an open enquiry or quotation with someone → not a new lead), the people to forward to, and the last 30 days' spam / not-BSC.
+const FORWARD_NAMES = ['varsha', 'archana', 'venkatesh'];
+async function validationQueue(sql, cfg, me) {
+  const validator = await channelOwner(sql, cfg, 'online').catch(() => null);
+  const canValidate = isAdmin(me) || (!!validator && me.email === validator);
+  const p10 = c => `right(regexp_replace(coalesce(${c}, ''), '\\D', '', 'g'), 10)`;
+  const queue = await sql.query(`SELECT l.id, l.company, l.contact, l.phone, l.email, l.city, l.source, l.source_detail, l.channel, l.category, l.notes, l.pending_items,
+      l.created_at, l.last_inbound_at, l.sap_status, l.suggest_code, l.owner_email,
+      (SELECT json_agg(x) FROM (SELECT 'enquiry' AS kind, e.ref, e.status, e.owner_email, e.created_at FROM crm_enquiries e
+          WHERE e.lead_id IS DISTINCT FROM l.id AND ((${p10('l.phone')} <> '' AND ${p10('e.phone')} = ${p10('l.phone')}) OR (coalesce(l.email, '') <> '' AND lower(e.email) = lower(l.email)))
+        UNION ALL SELECT 'quote', q.ref, q.status, q.owner_email, q.created_at FROM crm_quotes q
+          WHERE q.status NOT IN ('superseded') AND ((${p10('l.phone')} <> '' AND ${p10('q.phone')} = ${p10('l.phone')}) OR (coalesce(l.email, '') <> '' AND lower(q.email) = lower(l.email)))
+        ORDER BY 5 DESC LIMIT 4) x) AS related
+    FROM crm_leads l WHERE l.review = 'pending' ORDER BY l.created_at DESC LIMIT 300`);
+  const rejected = await sql`SELECT id, company, phone, email, review, lost_reason, review_by, review_at FROM crm_leads WHERE review IN ('spam', 'not_bsc') AND review_at > now() - interval '30 days' ORDER BY review_at DESC LIMIT 100`;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name`;
+  const set = Array.isArray(cfg.wati.forwardTo) && cfg.wati.forwardTo.length ? cfg.wati.forwardTo : null;
+  const forwardTo = set ? staff.filter(u => set.includes(u.k))
+    : FORWARD_NAMES.flatMap(n => staff.filter(u => String(u.name || '').toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/).includes(n)));
+  return { validation: { queue, rejected, validator, canValidate, forwardTo } };
+}
+
 // A broker sees and adds his own leads only (crm_leads.broker = his key). Every lead he brings is owned by Aarthi;
 // he can never be given anything, and no BSC lead, enquiry, customer, quotation or mail is ever shown to him.
 async function brokerApi(sql, me, b, res) {
