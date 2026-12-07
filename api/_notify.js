@@ -264,7 +264,8 @@ export async function watiTemplate(phone, template, params, tag = 'crm') {
   } catch (e) { return { ok: false, message: 'WhatsApp failed: ' + e.message }; }
 }
 const inr = v => '₹' + Math.round(Number(v) || 0).toLocaleString('en-IN');
-const dmy = s => { const d = String(s || '').slice(0, 10).split('-'); return d.length === 3 ? `${d[2]}-${d[1]}-${d[0]}` : String(s || ''); };
+// a date column can arrive as a JS Date (shown as "Thu Dec 10 2026 00:00:00 GMT+0000…") — read it in IST
+const dmy = s => { const v = s instanceof Date ? new Date(s.getTime() + 330 * 6e4).toISOString() : String(s || ''); const d = v.slice(0, 10).split('-'); return d.length === 3 && /^\d{4}$/.test(d[0]) ? `${d[2]}-${d[1]}-${d[0]}` : v; };
 let _tx = null;
 function smtp() {
   if (_tx) return _tx;
