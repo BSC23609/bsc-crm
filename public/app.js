@@ -3588,3 +3588,31 @@ function sendLogModal(q) {
   if (prev) { $('#mBody').innerHTML = html; $('#slBack').onclick = () => openQuote(q.id); }
   else { modal(html); $('#slBack').onclick = () => closeModal(); }
 }
+
+
+/* ============================== Installable app (PWA) ============================== */
+// Service worker (offline page + install), "📲 Install app" button where the browser allows it, iPhone tip, offline banner.
+(() => {
+  if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  let deferred = null;
+  const btn = () => document.getElementById('pwaInstall');
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; if (!standalone) btn()?.classList.remove('hidden'); });
+  addEventListener('appinstalled', () => { deferred = null; btn()?.classList.add('hidden'); try { toast('CRM installed — open it from your home screen / Start menu'); } catch { /* ignore */ } });
+  document.addEventListener('click', async e => {
+    if (e.target?.id !== 'pwaInstall') return;
+    if (deferred) { deferred.prompt(); await deferred.userChoice.catch(() => null); deferred = null; btn()?.classList.add('hidden'); return; }
+    // iPhone / iPad Safari has no install prompt: show how
+    modal(`<h2>Install the CRM on this iPhone / iPad</h2><ol style="line-height:1.8;padding-left:20px"><li>Tap the <b>Share</b> button <span style="font-size:18px">⎋</span> at the bottom of Safari</li>
+      <li>Choose <b>Add to Home Screen</b></li><li>Tap <b>Add</b> — the BSC CRM icon appears on your home screen</li></ol>
+      <div class="acts"><span class="sp"></span><button class="btn" onclick="closeModal()">OK</button></div>`);
+  });
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) && !/crios|fxios/i.test(navigator.userAgent);
+  if (ios && !standalone) addEventListener('load', () => btn()?.classList.remove('hidden'));
+  // offline / back online banner
+  const bar = on => { let b = document.getElementById('offBar');
+    if (on) { b?.remove(); return; }
+    if (!b) { b = document.createElement('div'); b.id = 'offBar'; b.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:9999;background:#B42318;color:#fff;text-align:center;padding:8px;font-size:13px;font-weight:600';
+      b.textContent = 'You are offline — changes cannot be saved until the connection is back'; document.body.appendChild(b); } };
+  addEventListener('offline', () => bar(false)); addEventListener('online', () => bar(true)); if (!navigator.onLine) addEventListener('load', () => bar(false));
+})();

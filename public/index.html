@@ -4,10 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Customer CRM · Bharat Steel</title>
-<link rel="icon" href="/img/bsc-logo.png">
+<link rel="icon" href="/icons/favicon-32.png" sizes="32x32">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0A2B66">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="BSC CRM">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/app.css?v=20261207r1740">
+<link rel="stylesheet" href="/app.css?v=20261207s1745">
 </head>
 <body>
 <div id="login" class="hidden"></div>
@@ -15,7 +22,7 @@
   <header>
     <a href="#/" class="brand"><img src="/img/bsc-logo.png" alt=""><span><b>Customer CRM</b><small>Bharat Steel (Chennai) Pvt. Ltd.</small></span></a>
     <div class="gsearch"><input id="gq" type="search" placeholder="Search customer, code, GSTIN, phone…" autocomplete="off"><div id="gres" class="gres hidden"></div></div>
-    <div class="hright"><span id="sapState" class="sapst"></span><span id="who" class="who"></span><button class="lnk" id="logout">Sign out</button></div>
+    <div class="hright"><span id="sapState" class="sapst"></span><button class="lnk hidden" id="pwaInstall" title="Install the CRM as an app on this device" style="margin-right:10px">📲 Install app</button><span id="who" class="who"></span><button class="lnk" id="logout">Sign out</button></div>
   </header>
   <nav id="nav">
     <a href="#/" data-r="dash">Dashboard</a>
@@ -36,6 +43,6 @@
 <div id="modalRoot"></div>
 <div id="tip" class="tip hidden"></div>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js?v=20261207r1740"></script>
+<script src="/app.js?v=20261207s1745"></script>
 </body>
 </html>
