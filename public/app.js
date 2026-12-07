@@ -1852,17 +1852,23 @@ const IS808 = { ISMB: WT.ISMB, ISMC: WT.ISMC };
 const QFORMS = ['Bend', 'Std/Full Length', 'Cut Length', 'Coil', 'Sheet/Plate', 'Cut to Length'];   // same list as SAP
 // Tonnage per piece the way SAP works it out: item size + the Free text length (e.g. "HR COIL 5MMX1250" + "X6300"
 // → 5 × 1250 × 6300 mm × 7.85 = 0.309 MT; section kg/m × length). Null when the size is not readable.
-function sapPieceMt(desc, ftext) {
+// Form "Std/Full Length" with no length typed = standard 12 m, as SAP does (22.3 kg/m channel × 12 m = 0.2676 MT a piece)
+const STD_LEN = 'X12000';
+const isStd = form => /^std|full\s*length/i.test(String(form || ''));
+const effLen = (desc, ftext, form) => String(ftext || '').trim() || !isStd(form) || (pieceWeight(String(desc || ''), desc, '')?.mt) ? ftext : STD_LEN;
+function sapPieceMt(desc, ftext, form) {
+  ftext = effLen(desc, ftext, form);
   const w = pieceWeight(`${desc || ''} ${ftext || ''}`, desc, ftext);
   return w?.mt ? Math.round(w.mt * 10000) / 10000 : null;
 }
 // the line under the item: "4.5 × 6 = 0.0270 MT per piece" (× Nos = Qty)
-function wtText(desc, ftext, nos) {
+function wtText(desc, ftext, nos, form) {
+  const std = effLen(desc, ftext, form) === STD_LEN && !String(ftext || '').trim(); ftext = effLen(desc, ftext, form);
   const w = pieceWeight(`${desc || ''} ${ftext || ''}`, desc, ftext);
   if (!w) return '';
   if (!w.mt) return `⚠ ${+(+w.kgm).toFixed(2)} kg/m — type the length in Free text (e.g. X6000 = 6 m); Qty is worked out from it`;
   const n = Number(nos) > 0 ? ` · ${Number(nos)} nos = ${(Math.round(w.mt * 10000) / 10000 * Number(nos)).toFixed(3)} MT` : '';
-  return `${w.calc}${n}`;
+  return `${w.calc}${n}${std ? ' (standard 12 m length — type the length in Free text if different)' : ''}`;
 }
 // red Free-text box + red note while a per-metre item has no length (so Qty cannot be worked out)
 function lenMark(tr) {
@@ -1930,7 +1936,7 @@ function quoteEditor(q0) {
   q.lines.forEach(l => { l.uom = showUnit(l.uom); });
   // pieces known but no weight yet (from an enquiry / mail / OCR): fill MT from the size
   q.lines.forEach(l => {
-    l.tpc_manual = false; { const v = sapPieceMt(l.description || l.src, l.ftext); if (v) l.tpc = String(v); }
+    l.tpc_manual = false; { const v = sapPieceMt(l.description || l.src, l.ftext, l.form); if (v) l.tpc = String(v); }
     const t = Number(qtyText(l.tpc)); if (t > 0 && Number(l.nos) > 0 && !(Number(l.qty) > 0)) l.qty = Math.round(t * Number(l.nos) * 1000) / 1000; });
   // other charges: the saved ones, else the standard labels (old quotations had one freight figure)
   if (!Array.isArray(q.charges) || !q.charges.length) {
@@ -1961,7 +1967,7 @@ function quoteEditor(q0) {
         ${ed && !l.item_code && (l.matches || []).length ? `<div class="small">Did you mean: ${(l.matches || []).slice(0, 3).map((m, k) => `<a href="#" data-pick="${k}">${esc(m.name)}</a>${m.free != null ? ` <span class="muted">(${num(m.free).toLocaleString('en-IN', { maximumFractionDigits: 1 })} free)</span>` : ''}`).join(' · ')}</div>` : ''}
         ${l.item_code && (l.matches || []).find(x => x.item_code === l.item_code && x.learned) ? '<div class="small" style="color:var(--ok)">✓ picked as before for these words</div>' : ''}
         ${askUnit(l) ? `<div class="banner warn small" style="margin:4px 0;padding:6px 8px">Quantity <b>${num(qtyText(l.qty)).toLocaleString('en-IN')}</b> — is this <b>Kg</b> or <b>MT</b>? <button class="btn sm" data-unit="Kg">Kg</button> <button class="btn sm sec" data-unit="MT">MT</button></div>` : ''}
-        ${stockHtml(l)}<div class="small" style="color:#01578C">${esc(hint(l))}</div><div class="small b" data-wt style="color:#0A2B66">${esc(wtText(l.description || l.src, l.ftext, l.nos))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
+        ${stockHtml(l)}<div class="small" style="color:#01578C">${esc(hint(l))}</div><div class="small b" data-wt style="color:#0A2B66">${esc(wtText(l.description || l.src, l.ftext, l.nos, l.form))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
       <td><input data-f="ftext" value="${esc(l.ftext || '')}" placeholder="length" style="width:64px" title="Free text, as in SAP — the length, e.g. X6000 for 6 m"></td>
       <td><select data-f="form" style="width:96px">${(() => { const o = ['', ...QFORMS]; if (l.form && !o.includes(l.form)) o.push(l.form);
@@ -2078,15 +2084,16 @@ function quoteEditor(q0) {
   const redraw = (read = true) => { if (read) readLines(); $('#qL').innerHTML = q.lines.map(lineRow).join(''); bindLines(); recalc(); };
   const setItem = (i, it) => { const l = q.lines[i]; Object.assign(l, { item_code: it.item_code, description: it.name, hsn: it.hsn || l.hsn || '', uom: showUnit(it.uom || l.uom), _hint: it });
     if (!Number(l.rate) && it.price) l.rate = Math.round(it.price * 100) / 100;
-    { const v = sapPieceMt(it.name, l.ftext) || (it.wt?.mt ? Math.round(it.wt.mt * 10000) / 10000 : null); if (v) l.tpc = String(v); }   // weight chart (else SAP's item weight)
+    { const v = sapPieceMt(it.name, l.ftext, l.form) || (it.wt?.mt ? Math.round(it.wt.mt * 10000) / 10000 : null); if (v) l.tpc = String(v); }   // weight chart (else SAP's item weight)
     const t = Number(qtyText(l.tpc)); if (t > 0 && Number(l.nos) > 0 && isMtUnit(l.uom)) l.qty = Math.round(t * Number(l.nos) * 1000) / 1000; };
   // Nos ⇄ Qty from the Tonnage / pc the user typed (free text; used only when it is a number)
   // Tonnage / pc worked out like SAP from the item size + Free text length, unless someone typed their own figure
   function autoTpc(tr) {
     const d = tr.querySelector('[data-f="description"]').value, ft = tr.querySelector('[data-f="ftext"]').value;
-    const v = sapPieceMt(d, ft);
+    const fm = tr.querySelector('[data-f="form"]')?.value || '';
+    const v = sapPieceMt(d, ft, fm);
     if (v) { tr.querySelector('[data-f="tpc"]').value = String(v); convert(tr, 'tpc'); recalc(); }
-    const w = tr.querySelector('[data-wt]'); if (w) w.textContent = wtText(d, ft, tr.querySelector('[data-f="nos"]').value); lenMark(tr);
+    const w = tr.querySelector('[data-wt]'); if (w) w.textContent = wtText(d, ft, tr.querySelector('[data-f="nos"]').value, fm); lenMark(tr);
   }
   function convert(tr, f) {
     const t = Number(qtyText(tr.querySelector('[data-f="tpc"]').value)), uom = tr.querySelector('[data-f="uom"]').value; if (!(t > 0) || !isMtUnit(uom)) return;
@@ -2110,9 +2117,9 @@ function quoteEditor(q0) {
         prev = now; q.lines[i].unit_ok = true; recalc(); }); }
       tr.querySelectorAll('[data-f]').forEach(x => x.oninput = () => { if (x !== inp) {
         if (x.dataset.f === 'tpc') q.lines[i].tpc_manual = !!x.value.trim();   // typed by hand → keep it; cleared → back to the SAP-style figure
-        if (x.dataset.f === 'ftext' || (x.dataset.f === 'tpc' && !x.value.trim())) autoTpc(tr);
+        if (x.dataset.f === 'ftext' || x.dataset.f === 'form' || (x.dataset.f === 'tpc' && !x.value.trim())) autoTpc(tr);
         if (['nos', 'qty', 'tpc'].includes(x.dataset.f)) convert(tr, x.dataset.f);
-        if (x.dataset.f === 'nos') { const w = tr.querySelector('[data-wt]'); if (w) w.textContent = wtText(inp.value, tr.querySelector('[data-f="ftext"]').value, x.value); lenMark(tr); }
+        if (x.dataset.f === 'nos') { const w = tr.querySelector('[data-wt]'); if (w) w.textContent = wtText(inp.value, tr.querySelector('[data-f="ftext"]').value, x.value, tr.querySelector('[data-f="form"]')?.value); lenMark(tr); }
         recalc(); } });
       inp.addEventListener('input', () => autoTpc(tr));
       const qi = tr.querySelector('[data-f="qty"]'); qi.onblur = () => { if (qi.value !== '') { qi.value = q3(qi.value); recalc(); } };
