@@ -159,7 +159,7 @@ async function sendKycWhatsApp0({ phone, name, company }) {
     const text = await r.text();
     let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
     if (!r.ok) return { ok: false, message: `WhatsApp failed: WATI HTTP ${r.status}${r.status === 401 ? ' (WATI_TOKEN wrong or expired)' : ''} ${text.slice(0, 120)}` };
-    if (d.result === false || d.result === 'false' || d.validWhatsAppNumber === false)
+    if (d.result === false || d.result === 'false')
       return { ok: false, message: 'WhatsApp failed: ' + waWhy(d, text, to) };
     const rc = (d.receivers || [])[0] || {};
     return { ok: true, message: 'WhatsApp sent to +' + to, ext_id: String(rc.localMessageId || d.localMessageId || d.id || d.messageId || '') || null };
@@ -273,7 +273,7 @@ export async function watiTemplate(phone, template, params, tag = 'crm') {
   const what = Object.entries(params || {}).filter(([k, v]) => v != null && v !== '' && !/link|statement|quotation|proforma|url/i.test(k)).slice(0, 5).map(([k, v]) => `${k}: ${String(v).slice(0, 60)}`).join(' · ');
   await logMsg({ via: 'whatsapp', kind: KIND[tag] || KIND[String(tag).replace(/_.*$/, '')] || tag, to: waNumber(phone) ? '+' + waNumber(phone) : phone,
     subject: ((await watiTplVars(template).catch(() => null))?.name || template) + (what ? ' — ' + what : ''),
-    ok: res.ok, detail: res.ok ? '' : res.message, ext_id: res.ext_id });
+    ok: res.ok, detail: res.ok ? (res.unconfirmed ? 'WATI accepted it but could not confirm the number yet — wait for Delivered / Failed' : '') : res.message, ext_id: res.ext_id });
   return res;
 }
 async function watiTemplate0(phone, template, params, tag = 'crm') {
@@ -292,7 +292,12 @@ async function watiTemplate0(phone, template, params, tag = 'crm') {
     const text = await r.text(); let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
     const tinfo = async () => { const i = await watiTplVars(template); return i ? ` [template "${i.name}" is ${i.status || 'unknown status'} in WATI, variables: ${i.vars.join(', ') || 'none'}]` : ` [template "${template}" not found in WATI]`; };
     if (!r.ok) return { ok: false, message: `WhatsApp failed: WATI HTTP ${r.status}${r.status === 401 ? ' (WATI_TOKEN wrong or expired)' : ''} ${text.slice(0, 120)}${await tinfo()}` };
-    if (d.result === false || d.result === 'false' || d.validWhatsAppNumber === false) return { ok: false, message: 'WhatsApp failed: ' + waWhy(d, text, to) + (await tinfo()) };
+    if (d.result === false || d.result === 'false') return { ok: false, message: 'WhatsApp failed: ' + waWhy(d, text, to) + (await tinfo()) };
+    // result:true with validWhatsAppNumber:false = WATI took the message but could not confirm the number yet (common for a contact it has
+    // not messaged before). Not a failure: the delivery log shows Delivered / Failed when WATI reports back — and re-sending would duplicate it.
+    if (d.validWhatsAppNumber === false) { const rc0 = (d.receivers || [])[0] || {};
+      return { ok: true, unconfirmed: true, message: `WhatsApp sent to +${to} (WATI could not confirm the number yet — see the Delivery log for Delivered / Failed)`,
+        ext_id: String(rc0.localMessageId || d.localMessageId || d.id || d.messageId || '') || null }; }
     const rc = (d.receivers || [])[0] || {};
     return { ok: true, message: 'WhatsApp sent to +' + to, ext_id: String(rc.localMessageId || d.localMessageId || d.id || d.messageId || '') || null };
   } catch (e) { return { ok: false, message: 'WhatsApp failed: ' + e.message }; }
