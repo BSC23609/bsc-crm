@@ -184,7 +184,9 @@ export default route(async (req, res) => {
     const rows = await sql`SELECT l.*, l.est_mt::float AS est_mt, k.ref AS kyc_ref, k.status AS kyc_status,
         (SELECT 'via ' || COALESCE(NULLIF(regexp_replace(upper(b.emp_code), '^BSC-', ''), ''), 'broker') || ' (' || b.name || ')' FROM crm_users b
           WHERE l.broker IS NOT NULL AND COALESCE(b.email, 'emp:' || lower(b.emp_code), 'uid:' || b.id) = l.broker) AS broker_tag,
-        (SELECT MAX(created_at) FROM crm_activities a WHERE a.lead_id = l.id) AS last_activity
+        (SELECT MAX(created_at) FROM crm_activities a WHERE a.lead_id = l.id) AS last_activity,
+        (SELECT row_to_json(f) FROM (SELECT a.id, a.follow_up_at, a.follow_up_ts, a.notes, a.reminded_at, a.remind_result FROM crm_activities a
+          WHERE a.lead_id = l.id AND a.quote_id IS NULL AND a.enquiry_id IS NULL AND a.follow_up_ts IS NOT NULL AND NOT a.done ORDER BY a.id DESC LIMIT 1) f) AS fu
       FROM crm_leads l LEFT JOIN crm_kyc k ON k.id = l.kyc_id ORDER BY l.updated_at DESC`;
     const sources = [...new Set([...cfg.leadSources, 'WhatsApp', 'WhatsApp ad', ...rows.map(r => r.source).filter(Boolean)])];
     const [{ n: toSort }] = await sql`SELECT COUNT(*)::int AS n FROM crm_wa_contacts WHERE status = 'pending' AND last_at > now() - interval '30 days'`;
@@ -403,6 +405,26 @@ export default route(async (req, res) => {
     else await sql`INSERT INTO crm_activities (card_code, lead_id, enquiry_id, quote_id, type, subject, notes, follow_up_at, follow_up_ts, owner_email, created_by)
         VALUES (${q.card_code}, ${q.lead_id}, ${q.enquiry_id}, ${q.id}, 'call', ${subject}, ${cleanMulti(b.note, 500) || null}, ${d}, ${ts.toISOString()}, ${owner}, ${me.email})`;
     await audit(me.email, 'quote_followup', { id: q.id, ref: q.ref, at: ts.toISOString(), owner });
+    return send(res, 200, { ok: true, at: ts.toISOString(), owner, rescheduled: !!open });
+  }
+  if (b.action === 'lead_followup') {   // follow-up date + time on a lead: the lead owner gets a WhatsApp reminder then (shows in Follow-ups)
+    if (!canEdit(me)) throw fail(403, 'Read-only access');
+    const [l] = await sql`SELECT id, company, owner_email, created_by, card_code FROM crm_leads WHERE id = ${Number(b.id)}`;
+    if (!l) throw fail(404, 'Lead not found');
+    const [open] = await sql`SELECT id FROM crm_activities WHERE lead_id = ${l.id} AND quote_id IS NULL AND enquiry_id IS NULL AND follow_up_ts IS NOT NULL AND NOT done ORDER BY id DESC LIMIT 1`;
+    if (b.done) { if (open) await sql`UPDATE crm_activities SET done = true WHERE id = ${open.id}`; return send(res, 200, { ok: true }); }
+    const d = String(b.date || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw fail(400, 'Choose the follow-up date');
+    const t = /^\d{2}:\d{2}$/.test(String(b.time || '')) ? b.time : '10:00';
+    const ts = new Date(`${d}T${t}:00+05:30`);
+    if (ts.getTime() < Date.now() - 60000) throw fail(400, 'The follow-up time has already passed');
+    const owner = clean(b.owner, 160) || l.owner_email || l.created_by || me.email;
+    const subject = `Follow up lead ${l.company}${b.note ? ' – ' + clean(b.note, 120) : ''}`;
+    if (open) await sql`UPDATE crm_activities SET follow_up_at = ${d}, follow_up_ts = ${ts.toISOString()}, subject = ${subject}, notes = ${cleanMulti(b.note, 500) || null},
+        owner_email = ${owner}, reminded_at = NULL, remind_result = NULL WHERE id = ${open.id}`;
+    else await sql`INSERT INTO crm_activities (card_code, lead_id, type, subject, notes, follow_up_at, follow_up_ts, owner_email, created_by)
+        VALUES (${l.card_code}, ${l.id}, 'call', ${subject}, ${cleanMulti(b.note, 500) || null}, ${d}, ${ts.toISOString()}, ${owner}, ${me.email})`;
+    await sql`UPDATE crm_leads SET next_action_at = ${d}, updated_at = now() WHERE id = ${l.id}`;   // the "Next:" chip on the card follows it
+    await audit(me.email, 'lead_followup', { id: l.id, at: ts.toISOString(), owner });
     return send(res, 200, { ok: true, at: ts.toISOString(), owner, rescheduled: !!open });
   }
   if (b.action === 'gst_lookup') return send(res, 200, await gstLookup(sql, b.gstin, { online: b.online !== false }));

@@ -2079,25 +2079,25 @@ async function quoteViewModal(id, ed = canEdit()) {
 }
 
 // Follow-up on a quotation: date + time (+ note); the quote owner gets a WhatsApp reminder then, and it shows in Follow-ups
-function quoteFuHtml(q, fu) {
+function quoteFuHtml(q, fu, who0 = 'quote owner') {
   const d = fu ? d10(fu.follow_up_at) : new Date(Date.now() + 5.5 * 3600e3 + 2 * 864e5).toISOString().slice(0, 10);
   const t = fu?.follow_up_ts ? new Date(new Date(fu.follow_up_ts).getTime() + 5.5 * 3600e3).toISOString().slice(11, 16) : '11:00';
   const who = M => (S.meta.staff.find(x => x.email === M) || {}).name || M || '—';
   return `<div class="card" style="padding:10px 12px;margin:10px 0;background:#F4F6F8">
-    <div class="small b" style="margin-bottom:6px">📅 Follow-up ${fu ? `<span class="chip info">set for ${fdate(fu.follow_up_at)} ${esc(t)}</span>${fu.reminded_at ? ` <span class="small muted">reminder ${esc(fu.remind_result || 'sent')}</span>` : ''}` : '<span class="muted">(the quote owner gets a WhatsApp reminder at this time)</span>'}</div>
+    <div class="small b" style="margin-bottom:6px">📅 Follow-up ${fu ? `<span class="chip info">set for ${fdate(fu.follow_up_at)} ${esc(t)}</span>${fu.reminded_at ? ` <span class="small muted">reminder ${esc(fu.remind_result || 'sent')}</span>` : ''}` : `<span class="muted">(the ${who0} gets a WhatsApp reminder at this time)</span>`}</div>
     <div class="toolbar" style="flex-wrap:wrap;gap:6px;margin:0"><input type="date" id="fuD" value="${esc(d)}" min="${today()}"><input type="time" id="fuT" value="${esc(t)}" style="width:110px">
       <input id="fuN" placeholder="Note (optional) — e.g. confirm price / PO" value="${esc(fu?.notes || '')}" style="flex:1;min-width:180px">
       <span class="small muted">to ${esc(who(q.owner_email))}</span>
       <button class="btn sm" id="fuSet">${fu ? 'Reschedule' : 'Set follow-up'}</button>${fu ? '<button class="btn sm sec" id="fuDone">Mark done</button>' : ''}</div>
     <div class="small" id="fuMsg"></div></div>`;
 }
-function bindQuoteFu(q, after) {
+function bindQuoteFu(q, after, action = 'quote_followup') {
   if (!$('#fuSet')) return;
   $('#fuSet').onclick = async () => { $('#fuMsg').innerHTML = ''; try {
-    const r = await api('/api/crm', { action: 'quote_followup', id: q.id, date: $('#fuD').value, time: $('#fuT').value, note: $('#fuN').value });
+    const r = await api('/api/crm', { action, id: q.id, date: $('#fuD').value, time: $('#fuT').value, note: $('#fuN').value });
     $('#fuMsg').innerHTML = `<span style="color:var(--ok)">✓ Follow-up ${r.rescheduled ? 'moved to' : 'set for'} ${fdt(r.at)} — ${esc((S.meta.staff.find(x => x.email === r.owner) || {}).name || r.owner)} gets a WhatsApp reminder then.</span>`;
     if (after) setTimeout(after, 900); } catch (e) { $('#fuMsg').innerHTML = `<span class="err">${esc(e.message)}</span>`; } };
-  if ($('#fuDone')) $('#fuDone').onclick = async () => { await api('/api/crm', { action: 'quote_followup', id: q.id, done: true }); toast('Follow-up marked done'); if (after) after(); };
+  if ($('#fuDone')) $('#fuDone').onclick = async () => { await api('/api/crm', { action, id: q.id, done: true }); toast('Follow-up marked done'); if (after) after(); };
 }
 async function quoteFuModal(id) {
   const r = await api('/api/crm', { action: 'quote_get', id }), q = r.quote;
@@ -2105,6 +2105,17 @@ async function quoteFuModal(id) {
     <div class="acts"><span class="sp"></span><button class="btn sec" id="fuBack">← Back to quotation</button><button class="btn sec" onclick="closeModal(); route()">Close</button></div>`);
   $('#fuBack').onclick = () => openQuote(id);
   bindQuoteFu(q, () => quoteFuModal(id));
+}
+
+// Follow-up on a lead: date + time (+ note); the lead owner gets a WhatsApp reminder then, and it shows in Follow-ups
+function leadFuModal(l, back) {
+  modal(`<h2>Follow-up — ${esc(l.company)}</h2><p class="small muted">${esc([l.contact, l.phone, l.product].filter(Boolean).join(' · '))}${l.owner_email ? ' · owner ' + esc(staffName(l.owner_email)) : ''}</p>
+    ${l.owner_email ? '' : '<div class="banner warn small">This lead has no owner yet — the reminder goes to you. Assign an owner in the lead to send it to them.</div>'}
+    ${quoteFuHtml({ owner_email: l.owner_email || S.me.email || S.me.key }, l.fu, 'lead owner')}
+    <div class="acts"><span class="sp"></span>${back ? '<button class="btn sec" id="fuBack">← Back to lead</button>' : ''}<button class="btn sec" id="fuClose">Close</button></div>`);
+  $('#fuClose').onclick = () => { closeModal(); viewLeads(); };
+  if ($('#fuBack')) $('#fuBack').onclick = back;
+  bindQuoteFu(l, () => { closeModal(); viewLeads(); }, 'lead_followup');
 }
 
 async function sendQuoteModal(id) {
@@ -2290,10 +2301,12 @@ async function viewLeads() {
       ${g.map(l => `<div class="lead" data-lead="${l.id}"><div class="c">${esc(l.company)} ${l.broker ? `<span class="chip warn" title="Lead from the broker">${esc(l.broker_tag || 'via broker')}</span> ` : ''}${l.channel === 'whatsapp' ? `<span class="chip ok" title="${esc(l.source || 'WhatsApp')}${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${/google ads/i.test(l.source || '') ? 'WA · Ads' : l.source === 'WhatsApp ad' ? 'WA ad' : /website/i.test(l.source || '') ? 'WA · Web' : 'WA'}</span>` : ''}${l.channel === 'web' ? `<span class="chip info" title="${esc(l.source || '')}${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${/google ads/i.test(l.source || '') ? 'Web · Ads' : /paid/i.test(l.source || '') ? 'Web · Paid' : 'Web'}</span>` : ''}${l.channel === 'gads' ? `<span class="chip warn" title="${esc(l.source_detail || '')}">Ads form</span>` : ''} ${l.sap_status === 'existing' ? '<span class="chip ok" title="Already an SAP customer">SAP</span>' : l.sap_status === 'possible' ? '<span class="chip warn" title="Possibly an SAP customer">SAP?</span>' : ''}</div><div class="m">${esc([l.contact, l.city].filter(Boolean).join(' · '))}</div>
         ${l.category ? `<div class="m"><span class="chip info">${esc((d.categories.find(c => c.key === l.category) || {}).label || l.category)}</span></div>` : ''}
         <div class="m">${esc(l.product || '')}${l.est_mt ? ` · ${num(l.est_mt)} MT/month` : ''}</div>
-        ${l.next_action_at ? `<div class="m"><span class="chip ${d10(l.next_action_at) < t ? 'bad' : 'info'}">Next: ${fdate(l.next_action_at)}</span></div>` : ''}
+        ${l.next_action_at && !l.fu ? `<div class="m"><span class="chip ${d10(l.next_action_at) < t ? 'bad' : 'info'}">Next: ${fdate(l.next_action_at)}</span></div>` : ''}
+        ${l.fu || (canEdit() && !['won', 'lost'].includes(l.stage)) ? `<div class="m">${canEdit() ? `<button class="btn sm ${l.fu ? (new Date(l.fu.follow_up_ts) < new Date() ? 'warn' : 'sec') : 'sec'}" data-lfu="${l.id}" title="Set the date and time to follow up — the lead owner gets a WhatsApp reminder">📅 ${l.fu ? 'Follow-up ' + fdt(l.fu.follow_up_ts) : 'Fix Follow-up'}</button>` : `<span class="chip info">📅 ${fdt(l.fu.follow_up_ts)}</span>`}</div>` : ''}
         <div class="m">${l.owner_email ? esc(staffName(l.owner_email)) : '<span class="chip warn">Unassigned</span>'}${l.last_inbound_at && l.channel === 'whatsapp' ? ` · last msg ${fdt(l.last_inbound_at)}` : ''}</div>
         ${l.kyc_ref ? `<div class="m">Ledger form ${esc(l.kyc_ref)} · ${kycChip(l.kyc_status)}</div>` : ''}${l.lost_reason ? `<div class="m">Lost: ${esc(l.lost_reason)}</div>` : ''}</div>`).join('')}</div>`; }).join('');
     $$('[data-lead]').forEach(e => e.onclick = () => leadModal(d.rows.find(l => l.id === +e.dataset.lead), d));
+    $$('[data-lfu]').forEach(b => b.onclick = e => { e.stopPropagation(); leadFuModal(d.rows.find(l => l.id === +b.dataset.lfu)); });
   };
   $('#lq').oninput = draw; $('#lfs').onchange = draw; $('#lfo').onchange = draw; $('#lfc').onchange = draw; draw();
   $('#lSort').onclick = () => sortModal(); if ($('#lSort2')) $('#lSort2').onclick = e => { e.preventDefault(); sortModal(); };
@@ -2362,7 +2375,7 @@ async function leadModal(l, d) {
     ${l.id ? `<h2 style="font-size:14px;margin-top:6px">Attachments ${canEdit() ? '<label class="btn sm sec" style="cursor:pointer">📎 Add files<input type="file" id="lFile" multiple hidden></label>' : ''}</h2><div id="lFiles" class="small muted">Loading…</div>` : ''}
     ${l.id ? `<h2 style="font-size:14px;margin-top:6px">Activity ${canEdit() ? '<button class="btn sm sec" id="lAct">+ Log</button>' : ''}</h2>${acts.length ? timeline(acts, true) : '<div class="muted small">No activity yet.</div>'}` : ''}
     <div class="err" id="lErr"></div>
-    <div class="acts">${l.id && isAdmin() ? '<button class="btn danger" id="lDel">Delete</button>' : ''}${l.id && canEdit() && !l.kyc_id ? '<button class="btn sec" id="lKyc">Send ledger form</button>' : ''}${l.id && canEdit() ? '<button class="btn sec" id="lEnq">+ Create enquiry</button>' : ''}<span class="sp"></span>
+    <div class="acts">${l.id && isAdmin() ? '<button class="btn danger" id="lDel">Delete</button>' : ''}${l.id && canEdit() && !l.kyc_id ? '<button class="btn sec" id="lKyc">Send ledger form</button>' : ''}${l.id && canEdit() ? '<button class="btn sec" id="lFu">📅 Fix Follow-up</button>' : ''}${l.id && canEdit() ? '<button class="btn sec" id="lEnq">+ Create enquiry</button>' : ''}<span class="sp"></span>
       <button class="btn sec" onclick="closeModal()">Close</button>${ro ? '' : '<button class="btn" id="lGo">Save</button>'}</div>`, 'wide');
   bindTimeline($('#modalRoot'), viewLeads, acts);
   if (l.id) leadFiles(l.id);
@@ -2381,6 +2394,7 @@ async function leadModal(l, d) {
       if ($('#lSap') && $('#lSap').dataset.k === lmk) $('#lSap').innerHTML = sapBox({ ...r, open_enquiries: r.open_enquiries, leads: [] }); } catch { /* ignore */ } }, 500); };
   if (!ro) ['#lc', '#lg', '#lph', '#le', '#lci', '#lpi'].forEach(x => $(x).addEventListener('change', lcheck));
   if (!ro) gstAuto({ g: '#lg', company: '#lc', address: '#lad', city: '#lci', state: '#lstt', pincode: '#lpi' });
+  if ($('#lFu')) $('#lFu').onclick = () => leadFuModal(l, () => leadModal(l, d));
   if ($('#lDel')) $('#lDel').onclick = async () => { if (confirm('Delete this lead and its activity?')) { await api('/api/crm', { action: 'lead_delete', id: l.id }); closeModal(); viewLeads(); } };
   if ($('#lGo')) $('#lGo').onclick = async () => {
     try {
