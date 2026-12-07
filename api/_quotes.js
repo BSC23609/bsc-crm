@@ -111,10 +111,13 @@ async function touchEnquiry(sql, q, who, kind, reason) {
   if (kind === 'sent' && ['received', 'quoted'].includes(e.status)) {
     await sql`UPDATE crm_enquiries SET quote_value = ${q.total}, updated_at = now(),
       status = 'quoted', stage_log = CASE WHEN status = 'quoted' THEN stage_log ELSE stage_log || ${log('quoted')}::jsonb END WHERE id = ${e.id}`;
-  } else if (kind === 'accepted' && ['received', 'quoted'].includes(e.status)) {
+  } else if (kind === 'undecided' && ['order_received', 'rejected'].includes(e.status)) {   // user took back "converted / not converted"
+    await sql`UPDATE crm_enquiries SET status = 'quoted', lost_reason = NULL, reject_note = NULL, order_at = NULL, updated_at = now(),
+      stage_log = stage_log || ${log('quoted', { note: 'conversion undone' })}::jsonb WHERE id = ${e.id}`;
+  } else if (kind === 'accepted' && ['received', 'quoted', 'rejected'].includes(e.status)) {
     await sql`UPDATE crm_enquiries SET status = 'order_received', quote_value = ${q.total}, order_at = now(), updated_at = now(),
       stage_log = stage_log || ${log('order_received')}::jsonb WHERE id = ${e.id}`;
-  } else if (kind === 'rejected' && ['received', 'quoted'].includes(e.status)) {
+  } else if (kind === 'rejected' && ['received', 'quoted', 'order_received'].includes(e.status)) {
     await sql`UPDATE crm_enquiries SET status = 'rejected', lost_reason = ${reason || 'Other'}, reject_note = ${'Quotation ' + q.ref + ' rejected'}, updated_at = now(),
       stage_log = stage_log || ${log('rejected', { reason })}::jsonb WHERE id = ${e.id}`;
   }
@@ -210,7 +213,8 @@ export async function setQuoteStatus(sql, me, id, status, reason) {
   if (status === 'rejected' && !clean(reason)) throw new Error('Pick the reason it was rejected');
   await sql`UPDATE crm_quotes SET status = ${status}, reject_reason = ${status === 'rejected' ? clean(reason, 120) : null},
     decided_at = ${['accepted', 'rejected'].includes(status) ? new Date().toISOString() : null}, updated_at = now() WHERE id = ${id}`;
-  await touchEnquiry(sql, { ...q, ref: q.ref }, me.email, status, reason);
+  const kind = status === 'sent' && ['accepted', 'rejected'].includes(q.status) ? 'undecided' : status;
+  await touchEnquiry(sql, { ...q, ref: q.ref }, me.email, kind, reason);
   if (status === 'accepted' && q.enquiry_id) {   // check SAP right away: the customer may already have a BP
     const { bpCheck } = await import('./_mail.js'); await bpCheck(sql).catch(() => null);
   }

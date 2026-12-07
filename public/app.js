@@ -1436,7 +1436,7 @@ async function viewEnquiries() {
    PDF on the letterhead, sent by email / WhatsApp; plus quotes entered by hand on an enquiry. */
 // feedback comment, with the English translation under it when the customer wrote / spoke in another language
 const fbComment = r => `${esc(r.comment || '')}${r.comment_en ? `<div class="small" style="color:#01578C">🌐 ${r.comment_lang ? esc(r.comment_lang) + ' → ' : ''}English: ${esc(r.comment_en)}</div>` : ''}`;
-const QT_L = { draft: 'Draft', sent: 'Sent', accepted: 'Accepted', rejected: 'Rejected', expired: 'Expired', superseded: 'Revised' };
+const QT_L = { draft: 'Draft', sent: 'Sent', accepted: 'Converted', rejected: 'Not converted', expired: 'Expired', superseded: 'Revised' };
 const QT_C = { draft: '', sent: 'info', accepted: 'ok', rejected: 'bad', expired: 'warn', superseded: '' };
 let QF = { stage: 'all', owner: '', q: '' };
 const inr2 = v => '₹' + (Number(v) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1616,7 +1616,7 @@ async function viewConversion() {
   loading();
   const d = await api('/api/crm', { action: 'conversion', from: CV.from, to: CV.to });
   CV.from = d.from; CV.to = d.to;
-  const R = { won: 'Won (SAP SO)', accepted: 'Accepted, no SO yet', lost: 'Lost', open: 'Open' }, RC = { won: 'ok', accepted: 'info', lost: 'bad', open: '' };
+  const R = { won: 'Won (SAP SO)', accepted: 'Converted (marked), no SO yet', lost: 'Lost', open: 'Open' }, RC = { won: 'ok', accepted: 'info', lost: 'bad', open: '' };
   const sum = rows => { const c = k => rows.filter(r => r.result === k), v = a => a.reduce((x, r) => x + num(r.total), 0);
     const won = c('won'), lost = c('lost'), acc = c('accepted');
     return { n: rows.length, val: v(rows), won: won.length, wonVal: won.reduce((x, r) => x + num(r.so_total), 0), acc: acc.length, lost: lost.length, open: c('open').length,
@@ -1625,7 +1625,7 @@ async function viewConversion() {
   const group = key => { const m = new Map(); d.rows.forEach(r => { const k = key(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }); return [...m.entries()]; };
   const tr = (label, x) => `<tr><td>${label}</td><td class="n">${x.n}</td><td class="n">${inrShort(x.val)}</td><td class="n"><b>${x.won}</b></td><td class="n">${inrShort(x.wonVal)}</td><td class="n">${x.acc}</td><td class="n">${x.lost}</td><td class="n">${x.open}</td>
     <td class="n"><b>${x.pct === null ? '—' : x.pct + '%'}</b></td><td class="n">${x.pctAll === null ? '—' : x.pctAll + '%'}</td></tr>`;
-  const head = first => `<tr><th>${first}</th><th class="n">Quotes sent</th><th class="n">Value</th><th class="n">Won</th><th class="n">SO value</th><th class="n" title="Marked accepted in the CRM, no SAP sales order found yet">Accepted, no SO</th><th class="n">Lost</th><th class="n">Open</th><th class="n" title="Won ÷ (won + lost)">Conversion</th><th class="n" title="Won ÷ all quotes sent">Won of sent</th></tr>`;
+  const head = first => `<tr><th>${first}</th><th class="n">Quotes sent</th><th class="n">Value</th><th class="n">Won</th><th class="n">SO value</th><th class="n" title="Marked converted in the CRM, no SAP sales order found yet">Converted, no SO</th><th class="n">Lost</th><th class="n">Open</th><th class="n" title="Won ÷ (won + lost)">Conversion</th><th class="n" title="Won ÷ all quotes sent">Won of sent</th></tr>`;
   const mName = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
   $('#main').innerHTML = `<h1 class="pg">Quotation conversion</h1>
     <p class="pgsub">Every sent quotation is checked against SAP sales orders every 15 minutes. It counts as <b>Won</b> when the same customer has an SO within 45 days of the quote (or 30 days after its validity) that shares at least one item. <b>Lost</b> means rejected, or expired with no SO in that time. New customers are matched once their BP is in SAP.</p>
@@ -1635,7 +1635,7 @@ async function viewConversion() {
     <div class="kpis">
       <div class="kpi"><div class="l">Quotes sent</div><div class="v">${all.n}</div><div class="s">${inrShort(all.val)}</div></div>
       <div class="kpi"><div class="l">Won (SAP SO)</div><div class="v">${all.won}</div><div class="s">${inrShort(all.wonVal)} ordered</div></div>
-      <div class="kpi"><div class="l">Lost</div><div class="v">${all.lost}</div><div class="s">${all.open} still open · ${all.acc} accepted, no SO</div></div>
+      <div class="kpi"><div class="l">Lost</div><div class="v">${all.lost}</div><div class="s">${all.open} still open · ${all.acc} converted, no SO</div></div>
       <div class="kpi"><div class="l">Conversion</div><div class="v">${all.pct === null ? '—' : all.pct + '%'}</div><div class="s">won ÷ decided · ${all.pctAll === null ? '—' : all.pctAll + '%'} of all sent</div></div>
     </div>
     <h2 style="font-size:15px">By salesperson</h2><div class="tw"><table class="small">${head('Salesperson')}${group(r => r.owner_email || '').sort((a, b) => b[1].length - a[1].length).map(([k, rows]) => tr(esc(staffName(k) || '—'), sum(rows))).join('')}${tr('<b>Total</b>', all)}</table></div>
@@ -1679,7 +1679,7 @@ async function viewQuotes() {
       <div class="kpi"><div class="l">Accepted this month</div><div class="v">${k.won}</div><div class="s">${k.conv !== null ? `${k.conv}% of decided quotations` : 'none decided yet'}</div></div>
     </div>
     <div class="toolbar"><input type="search" id="qq" placeholder="Search company, quote no., enquiry, item" value="${esc(QF.q)}">
-      <select id="qs">${opts([['all', 'All quotations'], ['open', 'Open (draft + sent)'], ['draft', 'Draft'], ['sent', 'Sent'], ['accepted', 'Accepted'], ['rejected', 'Rejected'], ['expired', 'Expired'], ['manual', 'Entered on enquiry only (no PDF)']], QF.stage, null)}</select>
+      <select id="qs">${opts([['all', 'All quotations'], ['open', 'Open (draft + sent)'], ['draft', 'Draft'], ['sent', 'Sent'], ['accepted', 'Converted'], ['rejected', 'Not converted'], ['expired', 'Expired'], ['manual', 'Entered on enquiry only (no PDF)']], QF.stage, null)}</select>
       <select id="qo">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], QF.owner, null)}</select>
       <span class="small muted" id="qcnt"></span><span class="sp"></span>
       <button class="btn sec" id="qx">Export Excel</button><a class="btn sec" href="#/conversion">📈 Conversion</a>
@@ -1718,7 +1718,7 @@ async function viewQuotes() {
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
         <td><span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>${r.so_num ? `<div class="small" title="${esc(r.so_match || '')}" style="color:var(--ok)">✓ SAP SO ${esc(r.so_num)} · ${inrShort(r.so_total)}</div>` : ''}${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}${r.fu_at ? `<div class="small ${new Date(r.fu_at) < new Date() ? 'err' : ''}" title="Follow-up">📅 ${fdt(r.fu_at)}</div>` : ''}</td>
         <td class="nowrap small ${exp ? 'err' : ''}">${fdate(r.valid_until)}</td>
-        <td>${canEdit() && ['sent', 'accepted'].includes(r.status) ? `<button class="btn sm sec" data-qfu="${r.id}" title="Set the date and time to follow up — the quote owner gets a WhatsApp reminder" style="margin-bottom:4px">📅 ${r.fu_at ? 'Follow-up' : 'Fix Follow-up'}</button><br>` : ''}${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
+        <td>${canEdit() && ['sent', 'accepted'].includes(r.status) ? `<button class="btn sm sec" data-qfu="${r.id}" title="Set the date and time to follow up — the quote owner gets a WhatsApp reminder" style="margin-bottom:4px">📅 ${r.fu_at ? 'Follow-up' : 'Fix Follow-up'}</button><br>` : ''}${canEdit() && ['sent', 'expired', 'accepted', 'rejected'].includes(r.status) ? `<button class="btn sm sec" data-qconv="${r.id}" title="Mark whether this quote turned into an order" style="margin-bottom:4px">${r.status === 'accepted' ? '✓ Converted' : r.status === 'rejected' ? '✗ Not converted' : 'Converted?'}</button><br>` : ''}${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
       : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`);
     if ($('#qAllF')) $('#qAllF').onclick = e => { e.preventDefault(); $('#qs').value = 'all'; $('#qo').value = ''; draw(); };
     $$('[data-qid]').forEach(r => r.onclick = e => { if (!e.target.closest('button')) openQuote(+r.dataset.qid); });
@@ -1727,6 +1727,7 @@ async function viewQuotes() {
       try { await api('/api/crm', { action: 'quote_delete', id: +b.dataset.qdel }); toast(`${b.dataset.ref} deleted`); route(); } catch (err) { toast(err.message, 5000); }
     });
     $$('[data-qfu]').forEach(b => b.onclick = () => quoteFuModal(+b.dataset.qfu));
+    $$('[data-qconv]').forEach(b => b.onclick = e => { e.stopPropagation(); convModal(d.rows.find(r => r.id === +b.dataset.qconv)); });
     $$('[data-qrev]').forEach(b => b.onclick = async () => {
       if (!confirm('Make a new revision of this quotation? The current one stays on record as "Revised".')) return;
       try { const x = await api('/api/crm', { action: 'quote_revise', id: +b.dataset.qrev }); toast(`${x.ref} created — edit and send it`); openQuote(x.id); } catch (err) { toast(err.message, 5000); }
@@ -2043,7 +2044,7 @@ function quoteEditor(q0) {
     <div class="acts">
       ${q.id && st === 'draft' && canEdit() ? '<button class="btn danger" id="qDel">Delete draft</button>' : ''}
       ${q.id && canEdit() && ['draft', 'sent', 'accepted', 'rejected', 'expired'].includes(st) ? `<button class="btn sec" id="qRev">↻ Revise (new version)</button><button class="btn sec" id="qRevT" data-to="${q.doc_type === 'proforma' ? 'quote' : 'proforma'}">↻ Revise as ${q.doc_type === 'proforma' ? 'Quotation' : 'Proforma Invoice'}</button>` : ''}
-      ${q.id && canEdit() && ['sent', 'expired'].includes(st) ? '<button class="btn sec" id="qRej">Rejected…</button><button class="btn sec" id="qAcc">✓ Accepted (order received)</button>' : ''}
+      ${q.id && canEdit() && ['sent', 'expired', 'accepted', 'rejected'].includes(st) ? `<button class="btn sec" id="qConv">${st === 'accepted' ? '✓ Converted — change' : st === 'rejected' ? '✗ Not converted — change' : 'Converted? Mark it'}</button>` : ''}
       <span class="sp"></span>
       <button class="btn sec" id="qView" title="Save and view the quotation PDF here, then send it">👁 View</button>
       <button class="btn sec" id="qSo" title="Excel of the item lines in your SAP Sales Order column order — copy and paste into the SO">⤓ SAP SO Excel</button>
@@ -2210,13 +2211,26 @@ function quoteEditor(q0) {
     if (!confirm(`Make a new revision of ${q.ref}? This one stays on record as "Revised".`)) return;
     try { if (ed) await save(); const r = await api('/api/crm', { action: 'quote_revise', id: q.id }); toast(`${r.ref} created — edit and send it`); openQuote(r.id); }
     catch (e) { $('#qErr').textContent = e.message; } };
-  if ($('#qAcc')) $('#qAcc').onclick = async () => { if (!confirm(`Mark ${q.ref} as accepted? The enquiry moves to "Order received" and the CRM watches SAP for the customer's BP.`)) return;
-    await api('/api/crm', { action: 'quote_status', id: q.id, status: 'accepted' }); toast('Marked accepted'); closeModal(); route(); };
-  if ($('#qRej')) $('#qRej').onclick = () => {
-    const rs = q._rejectReasons || S.meta.rejectReasons || [];
-    modal(`<h2>${esc(q.ref)} rejected</h2><div class="f"><label>Reason *</label><select id="rjR">${opts(rs, '', '—')}</select></div>
-      <div class="err" id="rjE"></div><div class="acts"><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn danger" id="rjGo">Mark rejected</button></div>`);
-    $('#rjGo').onclick = async () => { try { await api('/api/crm', { action: 'quote_status', id: q.id, status: 'rejected', reason: $('#rjR').value }); closeModal(); route(); } catch (e) { $('#rjE').textContent = e.message; } };
+  if ($('#qConv')) $('#qConv').onclick = () => convModal(q);
+}
+
+// Converted or not: users mark it themselves (SAP auto-match still marks it on its own when an SO turns up)
+function convModal(q) {
+  const rs = q._rejectReasons || S.meta.rejectReasons || [], st = q.status;
+  modal(`<h2>${esc(q.ref)} — converted to an order?</h2>
+    <p class="small muted">${esc(q.company || '')} · ${inr2(q.total)}${q.so_num ? ` · SAP SO ${esc(q.so_num)} already matched` : ''}</p>
+    <div class="f"><label><input type="radio" name="cv" value="accepted" ${st === 'accepted' ? 'checked' : ''}> ✓ Converted — customer placed the order</label></div>
+    <div class="f"><label><input type="radio" name="cv" value="rejected" ${st === 'rejected' ? 'checked' : ''}> ✗ Not converted</label></div>
+    <div class="f" id="cvRw" style="display:${st === 'rejected' ? '' : 'none'};margin-left:22px"><label>Why not? *</label><select id="cvR">${opts(rs, q.reject_reason || '', '—')}</select></div>
+    ${['accepted', 'rejected'].includes(st) ? '<div class="f"><label><input type="radio" name="cv" value="sent"> Not decided yet (undo)</label></div>' : ''}
+    <div class="err" id="cvE"></div><div class="acts"><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn" id="cvGo">Save</button></div>`);
+  $$('[name=cv]').forEach(x => x.onchange = () => { $('#cvRw').style.display = x.value === 'rejected' && x.checked ? '' : 'none'; });
+  $('#cvGo').onclick = async () => {
+    const v = ($$('[name=cv]').find(x => x.checked) || {}).value;
+    if (!v) return $('#cvE').textContent = 'Pick converted or not converted';
+    if (v === st && v !== 'rejected') return closeModal();
+    try { await api('/api/crm', { action: 'quote_status', id: q.id, status: v, reason: v === 'rejected' ? $('#cvR').value : null });
+      toast(v === 'accepted' ? 'Marked converted' : v === 'rejected' ? 'Marked not converted' : 'Back to undecided'); closeModal(); route(); } catch (e) { $('#cvE').textContent = e.message; }
   };
 }
 
