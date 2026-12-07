@@ -3428,7 +3428,7 @@ async function adminWeb() {
 let BK = { leads: [], q: '' };
 async function brokerHome() {
   $('#main').innerHTML = '<div class="empty">Loading your leads…</div>';
-  try { BK.leads = (await api('/api/crm', { action: 'broker_leads' })).leads; } catch (e) { $('#main').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  try { const r = await api('/api/crm', { action: 'broker_leads' }); BK.leads = r.leads; BK.enq = r.enquiries || []; } catch (e) { $('#main').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   drawBroker();
 }
 function drawBroker() {
@@ -3443,7 +3443,12 @@ function drawBroker() {
     ${rows.map(l => `<tr data-bk="${l.id}" style="cursor:pointer"><td class="nowrap">${fdate(l.created_at)}</td><td class="b">${esc(l.company)}</td><td>${esc(l.contact || '')}</td>
       <td class="nowrap">${l.phone ? `<a href="tel:${esc(l.phone)}" onclick="event.stopPropagation()">${esc(l.phone)}</a>` : ''}</td><td>${esc(l.email || '')}</td><td>${esc(l.city || '')}</td>
       <td>${esc(l.product || '')}</td><td class="r">${l.est_mt ? Number(l.est_mt).toLocaleString('en-IN') : ''}</td><td class="nowrap">${esc(l.stage_txt || '')}</td><td>${esc(l.owner_name || '')}</td></tr>`).join('')
-      || '<tr><td colspan="10" class="empty">No leads yet — click “+ New lead”.</td></tr>'}</table></div>`;
+      || '<tr><td colspan="10" class="empty">No leads yet — click “+ New lead”.</td></tr>'}</table></div>
+    <h2 style="margin:18px 0 8px">My enquiries <small class="muted">${(BK.enq || []).length}</small></h2>
+    <div class="card" style="overflow:auto"><table class="tbl"><tr><th>Date</th><th>Enquiry</th><th>Company</th><th>Contact</th><th>City</th><th>Requirement</th><th>Status</th><th>BSC contact</th></tr>
+    ${(BK.enq || []).filter(e => !q || [e.company, e.contact, e.city, e.items, e.ref].join(' ').toLowerCase().includes(q)).map(e => `<tr><td class="nowrap">${fdate(e.enq_date)}</td><td class="nowrap">${esc(e.ref)}</td><td class="b">${esc(e.company || '')}</td>
+      <td>${esc(e.contact || '')}</td><td>${esc(e.city || '')}</td><td>${esc(e.items || '')}${e.total_qty ? ` <span class="muted">(${num(e.total_qty).toLocaleString('en-IN')} MT)</span>` : ''}</td><td class="nowrap">${esc(e.stage_txt || '')}</td><td>${esc(e.owner_name || '')}</td></tr>`).join('')
+      || '<tr><td colspan="8" class="empty">No enquiries yet — mails you send to info@bharatsteels.in or receive at your mailbox from customers appear here.</td></tr>'}</table></div>`;
   $('#bkQ').oninput = e => { BK.q = e.target.value; const pos = e.target.selectionStart; drawBroker(); const i = $('#bkQ'); i.focus(); i.setSelectionRange(pos, pos); };
   $('#bkNew').onclick = () => brokerLead({});
   $$('[data-bk]').forEach(tr => tr.onclick = () => brokerLead(BK.leads.find(l => l.id === +tr.dataset.bk) || {}));

@@ -1265,14 +1265,20 @@ async function validationQueue(sql, cfg, me) {
 // he can never be given anything, and no BSC lead, enquiry, customer, quotation or mail is ever shown to him.
 async function brokerApi(sql, me, b, res) {
   const key = me.email || (me.emp_code ? 'emp:' + String(me.emp_code).toLowerCase() : 'uid:' + me.id);
-  const label = `${String(me.emp_code || 'VB').toUpperCase().replace(/^BSC-/, '')} (${me.name || 'broker'})`;   // "VB (Venkatesh Babu)"
+  const label = `${String(me.emp_code || 'VB').toUpperCase().replace(/^BSC-/, '')} (${me.name || 'VB'})`;   // "VB (Venkatesh Babu)"
   const STAGE_TXT = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', proposal: 'Quotation sent', won: 'Order received', lost: 'Lost' };
   if (b.action === 'broker_leads') {
     const rows = await sql`SELECT l.id, l.company, l.contact, l.designation, l.phone, l.email, l.city, l.state, l.gstin, l.product, l.est_mt, l.notes, l.stage,
         l.created_at, l.updated_at, u.name AS owner_name
       FROM crm_leads l LEFT JOIN crm_users u ON COALESCE(u.email, 'emp:' || lower(u.emp_code), 'uid:' || u.id) = l.owner_email
       WHERE l.broker = ${key} ORDER BY l.created_at DESC LIMIT 1000`;
-    return send(res, 200, { leads: rows.map(r => ({ ...r, stage_txt: STAGE_TXT[r.stage] || r.stage })) });
+    // his own enquiries (mails he sent to info@, mails to his own mailbox, leads of his that became enquiries) — stage only, no prices or other customers
+    const ENQ_TXT = { received: 'Enquiry received', quoted: 'Quotation sent', rejected: 'Regret', order_received: 'Order received', bp_created: 'Order received' };
+    const enq = await sql`SELECT e.ref, e.enq_date, e.company, e.contact, e.city, e.items, e.total_qty::float AS total_qty, e.status, u.name AS owner_name
+      FROM crm_enquiries e LEFT JOIN crm_users u ON COALESCE(u.email, 'emp:' || lower(u.emp_code), 'uid:' || u.id) = e.owner_email
+      WHERE e.broker = ${key} ORDER BY e.enq_date DESC, e.id DESC LIMIT 1000`;
+    return send(res, 200, { leads: rows.map(r => ({ ...r, stage_txt: STAGE_TXT[r.stage] || r.stage })),
+      enquiries: enq.map(e => ({ ...e, items: (e.items || []).map(i => [i.product, i.grade, i.size, i.qty ? i.qty + ' ' + i.unit : ''].filter(Boolean).join(' ')).join('; '), stage_txt: ENQ_TXT[e.status] || e.status, status: undefined })) });
   }
   if (b.action === 'broker_lead_save') {
     const company = clean(b.company, 200);
