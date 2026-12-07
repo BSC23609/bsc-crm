@@ -1,7 +1,7 @@
 // Customer CRM service worker — makes the app installable and gives a clean offline page.
 // Network first for everything (the CRM updates itself often and data must be live); the cache is only a fallback
 // when there is no connection. API calls, customer links (/q/, /s/), webhooks and files are never cached.
-const CACHE = 'bsc-crm-v1';
+const CACHE = 'bsc-crm-v2';
 const SHELL = ['/offline.html', '/icons/icon-192.png', '/icons/icon-512.png', '/img/bsc-logo.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', e => {

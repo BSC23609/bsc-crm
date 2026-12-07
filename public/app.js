@@ -3616,3 +3616,14 @@ function sendLogModal(q) {
       b.textContent = 'You are offline — changes cannot be saved until the connection is back'; document.body.appendChild(b); } };
   addEventListener('offline', () => bar(false)); addEventListener('online', () => bar(true)); if (!navigator.onLine) addEventListener('load', () => bar(false));
 })();
+
+// phones: put every table that has no scroll box of its own into one, so it slides sideways
+(() => {
+  const wrap = root => root.querySelectorAll && root.querySelectorAll('table').forEach(t => {
+    if (t.closest('.tw,.mscroll') || t.parentElement.closest('table')) return;
+    const d = document.createElement('div'); d.className = 'mscroll'; t.before(d); d.appendChild(t);
+  });
+  const mo = new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => n.nodeType === 1 && (n.tagName === 'TABLE' ? n.parentElement && wrap(n.parentElement) : wrap(n)))));
+  const go = () => { wrap(document.body); mo.observe(document.body, { childList: true, subtree: true }); };
+  document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', go) : go();
+})();

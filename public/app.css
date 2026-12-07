@@ -130,3 +130,17 @@ svg text{font-family:Inter,system-ui,sans-serif}
 /* enquiry product lines */
 .irow input, .irow select { width: 100%; padding: 7px 9px; border: 1px solid var(--line, #d6dce5); border-radius: 7px; font: inherit; font-size: 13px; background: #fff; }
 .irow td { padding: 6px 6px; vertical-align: middle; }
+/* phones: tables keep readable columns and slide sideways instead of squeezing letters into a column */
+.mscroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+@media(max-width:760px){
+  .tw,.tw.flat{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .tw.flat table{table-layout:auto}
+  .tw.flat td,td{overflow-wrap:normal;word-break:normal}
+  table:has(tr>th:nth-child(4)){min-width:680px}
+  table:has(tr>th:nth-child(6)){min-width:860px}
+  table.qlines{min-width:980px}
+  th,td{padding:7px 8px}
+  td{min-width:64px}
+  td.n,td:empty{min-width:0}
+  .tw.flat .acts-col .btn{white-space:nowrap}
+}
