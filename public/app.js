@@ -382,29 +382,58 @@ async function restoreDraft() {
     toast(d.id || d.q?.id || d.l?.id ? 'The CRM was updated — your unsaved changes are back on screen. Save when ready.' : 'The CRM was updated — this new entry was NOT saved yet; check it and click Save (or Close to drop it).', 9000);
   } catch { /* the record may be gone: nothing to bring back */ }
 }
-setInterval(async () => {
-  if (newVersion) { applyUpdate(); return; }
-  if (document.hidden || !S.me || !APP_V || (_vChk++ % 6)) return;
+// Is a newer version deployed? (fetches the page itself, never from a cache)
+async function checkVersion() {
+  if (!S.me || !APP_V) return false;
   try {
     const t = await (await fetch('/?v=' + Date.now(), { cache: 'no-store' })).text();
     const v = t.match(/app\.js\?v=([^"&]+)/)?.[1];
-    if (v && v !== APP_V) {
-      newVersion = true;
-      if (applyUpdate()) return;
-      document.body.insertAdjacentHTML('afterbegin', `<div id="updBar" style="position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9999;background:#0A2B66;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.2)">The CRM was updated — it will refresh by itself after you close this window. <a href="#" onclick="location.reload();return false" style="color:#fff;font-weight:700;text-decoration:underline">Refresh now</a></div>`);
-    }
+    if (v && v !== APP_V) newVersion = true;
   } catch { /* offline: try again later */ }
-}, 10000);
+  return newVersion;
+}
+function showUpdBar() {
+  if ($('#updBar')) return;
+  document.body.insertAdjacentHTML('afterbegin', `<div id="updBar" style="position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9999;background:#0A2B66;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.2);max-width:92vw">The CRM was updated — it will refresh by itself after you close this window. <a href="#" onclick="location.reload();return false" style="color:#fff;font-weight:700;text-decoration:underline">Refresh now</a></div>`);
+}
 let _vChk = 0;   // the version itself is fetched once a minute; the 10 s tick only retries a pending update
 setInterval(async () => {
-  if (document.hidden || !S.me || busy() || S.me.role === 'broker') return;
+  if (newVersion) { applyUpdate(); return; }
+  if (document.hidden || (_vChk++ % 6)) return;
+  if (await checkVersion() && !applyUpdate()) showUpdBar();
+}, 10000);
+// Lists reload their data (keeping the scroll position)
+async function refreshList() {
+  if (!S.me || busy() || S.me.role === 'broker') return;
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?'); const p0 = path.split('/')[0];
   if (!AUTO_VIEWS.includes(p0) || new URLSearchParams(qs || '').get('id')) return;
   const y = window.scrollY; S.quiet = true;
   try { await (ROUTES[p0] || viewDash)(...path.split('/').slice(1).map(decodeURIComponent)); refreshBadges(); } catch { /* keep what is on screen */ }
   finally { S.quiet = false; }
   window.scrollTo(0, y);
-}, 120000);
+}
+let _lastList = Date.now();
+setInterval(() => { if (!document.hidden) { _lastList = Date.now(); refreshList(); } }, 120000);
+// Phones pause the page while the CRM is in the background (other app, screen off, tab switched), so the timers above
+// stop. The moment it is back on screen: check for a new version straight away and reload if one is out (nothing is
+// being typed after being away), otherwise bring the list up to date if it is over a minute old.
+let _hiddenAt = 0;
+async function onResume() {
+  if (!S.me) return;
+  const away = _hiddenAt ? Date.now() - _hiddenAt : 0; _hiddenAt = 0; _vChk = 1;
+  navigator.serviceWorker?.getRegistration?.().then(r => r && r.update()).catch(() => {});
+  if (await checkVersion()) {
+    const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && Date.now() - lastAct < 15000;
+    if (!typing && (!$('#modalRoot .modal') || !modalDirty())) { location.reload(); return; }
+    if (!applyUpdate()) showUpdBar();
+    return;
+  }
+  if (away > 60000 || Date.now() - _lastList > 60000) { _lastList = Date.now(); refreshList(); }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) _hiddenAt = Date.now(); else onResume(); });
+addEventListener('pageshow', e => { if (e.persisted) onResume(); });   // phone browser brought back a saved copy of the page
+addEventListener('online', () => onResume());
+addEventListener('focus', () => { if (_hiddenAt || Date.now() - _lastList > 120000) onResume(); });
 
 /* ---------------- customer list cache + global search ---------------- */
 async function loadCustomers(force) {
