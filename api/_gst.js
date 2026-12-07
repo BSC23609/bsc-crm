@@ -117,3 +117,48 @@ export async function gstPoll(sql, raw, runId) {
   await sql`INSERT INTO crm_gst_cache (gstin, data) VALUES (${g}, ${JSON.stringify(gst)}::jsonb) ON CONFLICT (gstin) DO UPDATE SET data = EXCLUDED.data, fetched_at = now()`;
   return { ok: true, done: true, gst };
 }
+
+// Staff searched the GSTIN on the GST portal themselves and pasted the result page (Ctrl+A, Ctrl+C → paste).
+// Read the details from the pasted text: labels first (free), Claude only if the labels are not found.
+export async function gstFromPaste(sql, raw, text) {
+  const g = String(raw || '').toUpperCase().replace(/\s+/g, '');
+  const bad = gstinProblem(g); if (bad) return { ok: false, error: bad };
+  const t = String(text || '').replace(/\r/g, '').slice(0, 20000);
+  if (t.trim().length < 40) return { ok: false, error: 'Paste the whole GST portal result page (Ctrl+A, Ctrl+C on that page)' };
+  const found = (t.toUpperCase().match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/g) || []);
+  if (found.length && !found.includes(g)) return { ok: false, error: `The pasted page is for ${found[0]}, not ${g}` };
+  // label → value (value is on the same line after ":" or on the next non-empty line)
+  const lines = t.split('\n').map(s => s.trim()).filter(Boolean);
+  const val = re => { for (let i = 0; i < lines.length; i++) { if (re.test(lines[i])) { const after = lines[i].replace(re, '').replace(/^[\s:.-]+/, '').trim(); return after || lines[i + 1] || ''; } } return ''; };
+  let gst = {
+    legal_name: clean(val(/^legal name of business/i), 200), trade_name: clean(val(/^trade name/i), 200),
+    status: clean(val(/^gstin\s*\/\s*uin status|^gstin status/i), 40), constitution: clean(val(/^constitution of business/i), 80),
+    taxpayer_type: clean(val(/^taxpayer type/i), 40), registered: clean(val(/^effective date of registration|^date of registration/i), 20),
+    full_address: clean(val(/^principal place of business/i), 400)
+  };
+  if (!gst.legal_name && !gst.trade_name) {   // unusual layout: let Claude read it
+    const key = String(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY || '').trim();
+    if (!key) return { ok: false, error: 'Could not find "Legal Name of Business" in the pasted text' };
+    const { claudeMessages } = await import('./_ai.js');
+    const TOOL = { name: 'gst_details', description: 'Details of one GST taxpayer from a GST portal search result page', input_schema: { type: 'object', properties: {
+      legal_name: { type: 'string' }, trade_name: { type: 'string' }, status: { type: 'string' }, constitution: { type: 'string' }, taxpayer_type: { type: 'string' },
+      registered: { type: 'string' }, full_address: { type: 'string', description: 'principal place of business, as written' } }, required: ['legal_name'] } };
+    const { r, d } = await claudeMessages(key, { model: String(process.env.GST_PASTE_MODEL || 'claude-haiku-5-5'), max_tokens: 600, tools: [TOOL], tool_choice: { type: 'tool', name: TOOL.name },
+      messages: [{ role: 'user', content: `GSTIN ${g}. Text copied from the GST portal search result page:\n\n${t.slice(0, 12000)}` }] }, 40000);
+    const x = r.ok ? (d.content || []).find(c => c.type === 'tool_use')?.input : null;
+    if (!x || !x.legal_name) return { ok: false, error: 'Could not read the company details from the pasted text' };
+    gst = { legal_name: clean(x.legal_name, 200), trade_name: clean(x.trade_name, 200), status: clean(x.status, 40), constitution: clean(x.constitution, 80),
+      taxpayer_type: clean(x.taxpayer_type, 40), registered: clean(x.registered, 20), full_address: clean(x.full_address, 400) };
+  }
+  // split the address: "..., Chennai, Tamil Nadu, 600103"
+  const fa = gst.full_address || '';
+  const pin = fa.match(/\b([1-9]\d{5})\b/)?.[1] || '';
+  const parts = fa.replace(/\b[1-9]\d{5}\b/, '').split(',').map(s => s.trim()).filter(Boolean);
+  const stateName = STATE_CODES[g.slice(0, 2)] || '';
+  const si = parts.findIndex(p => p.toLowerCase() === stateName.toLowerCase());
+  const city = si > 0 ? parts[si - 1] : parts.length > 1 ? parts[parts.length - (si === -1 ? 1 : 2)] : '';
+  Object.assign(gst, { address: clean(parts.slice(0, si > 0 ? si - 1 : Math.max(1, parts.length - 1)).join(', '), 300), city: clean(title(city), 80), district: clean(title(city), 80),
+    state: stateName, pincode: pin, source: 'GST portal (pasted)', valid: true });
+  await sql`INSERT INTO crm_gst_cache (gstin, data) VALUES (${g}, ${JSON.stringify(gst)}::jsonb) ON CONFLICT (gstin) DO UPDATE SET data = EXCLUDED.data, fetched_at = now()`;
+  return { ok: true, gstin: g, gst };
+}
