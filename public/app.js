@@ -1860,9 +1860,15 @@ function sapPieceMt(desc, ftext) {
 function wtText(desc, ftext, nos) {
   const w = pieceWeight(`${desc || ''} ${ftext || ''}`, desc, ftext);
   if (!w) return '';
-  if (!w.mt) return `${+(+w.kgm).toFixed(2)} kg/m — add the length in Free text (e.g. X6000) to get the tonnage`;
+  if (!w.mt) return `⚠ ${+(+w.kgm).toFixed(2)} kg/m — type the length in Free text (e.g. X6000 = 6 m); Qty is worked out from it`;
   const n = Number(nos) > 0 ? ` · ${Number(nos)} nos = ${(Math.round(w.mt * 10000) / 10000 * Number(nos)).toFixed(3)} MT` : '';
   return `${w.calc}${n}`;
+}
+// red Free-text box + red note while a per-metre item has no length (so Qty cannot be worked out)
+function lenMark(tr) {
+  const w = tr.querySelector('[data-wt]'), ft = tr.querySelector('[data-f="ftext"]'); if (!w || !ft) return;
+  const need = /^⚠/.test(w.textContent);
+  w.style.color = need ? '#B42318' : '#0A2B66'; ft.style.borderColor = need ? '#B42318' : ''; ft.style.boxShadow = need ? '0 0 0 2px rgba(180,35,24,.15)' : '';
 }
 function pieceWeight(...texts) {
   const parse = raw => {
@@ -1957,7 +1963,7 @@ function quoteEditor(q0) {
         ${askUnit(l) ? `<div class="banner warn small" style="margin:4px 0;padding:6px 8px">Quantity <b>${num(qtyText(l.qty)).toLocaleString('en-IN')}</b> — is this <b>Kg</b> or <b>MT</b>? <button class="btn sm" data-unit="Kg">Kg</button> <button class="btn sm sec" data-unit="MT">MT</button></div>` : ''}
         ${stockHtml(l)}<div class="small" style="color:#01578C">${esc(hint(l))}</div><div class="small b" data-wt style="color:#0A2B66">${esc(wtText(l.description || l.src, l.ftext, l.nos))}</div>${l.note ? `<div class="small warn">${esc(l.note)}</div>` : ''}
         <div class="qdd hidden" style="position:absolute;z-index:30;left:0;right:0;top:34px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"></div></td>
-      <td><input data-f="ftext" value="${esc(l.ftext || '')}" placeholder="X6300" style="width:64px" title="Free text, as in SAP — e.g. the cut length X6300"></td>
+      <td><input data-f="ftext" value="${esc(l.ftext || '')}" placeholder="length" style="width:64px" title="Free text, as in SAP — the length, e.g. X6000 for 6 m"></td>
       <td><select data-f="form" style="width:96px">${(() => { const o = ['', ...QFORMS]; if (l.form && !o.includes(l.form)) o.push(l.form);
         return o.map(x => `<option ${x === (l.form || '') ? 'selected' : ''} value="${esc(x)}">${esc(x || '—')}</option>`).join(''); })()}</select></td>
       <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces"></td>
@@ -2080,7 +2086,7 @@ function quoteEditor(q0) {
     const d = tr.querySelector('[data-f="description"]').value, ft = tr.querySelector('[data-f="ftext"]').value;
     const v = sapPieceMt(d, ft);
     if (v) { tr.querySelector('[data-f="tpc"]').value = String(v); convert(tr, 'tpc'); recalc(); }
-    const w = tr.querySelector('[data-wt]'); if (w) w.textContent = wtText(d, ft, tr.querySelector('[data-f="nos"]').value);
+    const w = tr.querySelector('[data-wt]'); if (w) w.textContent = wtText(d, ft, tr.querySelector('[data-f="nos"]').value); lenMark(tr);
   }
   function convert(tr, f) {
     const t = Number(qtyText(tr.querySelector('[data-f="tpc"]').value)), uom = tr.querySelector('[data-f="uom"]').value; if (!(t > 0) || !isMtUnit(uom)) return;
@@ -2092,6 +2098,7 @@ function quoteEditor(q0) {
   function bindLines() {
     $$('#qL tr').forEach(tr => {
       const i = +tr.dataset.li, inp = tr.querySelector('[data-f="description"]'), dd = tr.querySelector('.qdd');
+      lenMark(tr);
       tr.querySelectorAll('[data-unit]').forEach(btn => btn.onclick = e => { e.preventDefault(); readLines(); const l = q.lines[i];
         if (btn.dataset.unit === 'Kg') { l.uom = 'Kg'; const r = num(l.rate); if (r >= 1000) l.rate = Math.round(r / 1000 * 100) / 100; }
         l.unit_ok = true; redraw(false); });
@@ -2105,7 +2112,7 @@ function quoteEditor(q0) {
         if (x.dataset.f === 'tpc') q.lines[i].tpc_manual = !!x.value.trim();   // typed by hand → keep it; cleared → back to the SAP-style figure
         if (x.dataset.f === 'ftext' || (x.dataset.f === 'tpc' && !x.value.trim())) autoTpc(tr);
         if (['nos', 'qty', 'tpc'].includes(x.dataset.f)) convert(tr, x.dataset.f);
-        if (x.dataset.f === 'nos') { const w = tr.querySelector('[data-wt]'); if (w) w.textContent = wtText(inp.value, tr.querySelector('[data-f="ftext"]').value, x.value); }
+        if (x.dataset.f === 'nos') { const w = tr.querySelector('[data-wt]'); if (w) w.textContent = wtText(inp.value, tr.querySelector('[data-f="ftext"]').value, x.value); lenMark(tr); }
         recalc(); } });
       inp.addEventListener('input', () => autoTpc(tr));
       const qi = tr.querySelector('[data-f="qty"]'); qi.onblur = () => { if (qi.value !== '') { qi.value = q3(qi.value); recalc(); } };
