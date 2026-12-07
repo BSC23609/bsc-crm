@@ -1962,7 +1962,7 @@ function quoteEditor(q0) {
       <td><select data-f="form" style="width:96px">${(() => { const o = ['', ...QFORMS]; if (l.form && !o.includes(l.form)) o.push(l.form);
         return o.map(x => `<option ${x === (l.form || '') ? 'selected' : ''} value="${esc(x)}">${esc(x || '—')}</option>`).join(''); })()}</select></td>
       <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces"></td>
-      <td><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><input data-f="tpc" type="hidden" value="${esc(l.tpc ?? '')}"><input data-f="qty"" type="text" inputmode="decimal" value="${esc(q3(l.qty))}" style="width:74px;text-align:right" title="Quantity in tonnes, 3 decimals — 1.700 = 1.7 MT"></td>
+      <td><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><input data-f="tpc" type="hidden" value="${esc(l.tpc ?? '')}"><input data-f="qty" type="text" inputmode="decimal" value="${esc(q3(l.qty))}" style="width:74px;text-align:right" title="Quantity in tonnes, 3 decimals — 1.700 = 1.7 MT"></td>
       <td><select data-f="uom" style="width:92px">${(() => { const u = showUnit(l.uom), o = ['MT', 'Kg'];
         if (!o.some(x => x.toLowerCase() === String(u).toLowerCase())) o.push(u);   // keep an older unit (Nos, Mtr…) visible on old quotes
         return o.map(x => `<option ${x.toLowerCase() === String(u).toLowerCase() ? 'selected' : ''}>${esc(x)}</option>`).join(''); })()}</select></td>
