@@ -1384,7 +1384,7 @@ async function viewEnquiries() {
     shown = rows0.filter(e => (EF.status === 'all' || (EF.status === 'open' ? ENQ_OPEN.includes(e.status) : e.status === EF.status))
       && (!EF.owner || e.owner_email === EF.owner) && (!EF.source || e.source === EF.source)
       && (!q || [e.ref, e.company, e.contact, e.phone, e.city, e.gstin, itemsText(e.items), e.sap_name].some(v => norm(v).includes(q))));
-    $('#eT').innerHTML = shown.length ? `<table><tr><th>Ref / date</th><th>Name</th><th>Mobile</th><th>Email</th><th>Requirement</th><th>Medium</th><th>Source</th><th>Owner</th><th>Stage</th><th>Next follow-up</th></tr>
+    $('#eT').innerHTML = shown.length ? `<table><tr><th>Ref / date</th><th>Name</th><th>Mobile</th><th>Email</th><th>Requirement</th><th>Medium</th><th>Source</th><th title="The mailbox the enquiry mail came into">Mailbox</th><th>Owner</th><th>Stage</th><th>Next follow-up</th></tr>
       ${shown.map(e => { const od = e.next_follow && new Date(e.next_follow) < new Date(); return `<tr class="click" data-enq="${e.id}">
         <td class="nowrap"><b>${esc(e.ref)}</b><div class="small muted">${fdate(e.enq_date)}</div></td>
         <td><b>${esc(e.company)}</b><div class="small muted">${esc([e.contact, e.city].filter(Boolean).join(' · '))}</div>
@@ -1392,7 +1392,8 @@ async function viewEnquiries() {
         <td class="small nowrap">${e.phone ? esc(e.phone.replace(/^91(?=\d{10}$)/, '')) : '<span class="muted">—</span>'}${canEdit() && e.phone && e.sap_status !== 'existing' ? `<div><button class="btn sm sec" data-kyc="${e.id}" title="Send the ledger form link to this customer on WhatsApp (WATI)">💬 Ledger form</button></div>` : ''}</td>
         <td class="small" style="max-width:180px;word-break:break-all">${esc(e.email || '') || '<span class="muted">—</span>'}</td>
         <td class="small" style="max-width:260px">${esc(itemsText(e.items))}${e.total_qty ? `<div class="muted">${num(e.total_qty).toLocaleString('en-IN')} MT</div>` : ''}</td>
-        <td class="small">${esc(e.source || '')}</td><td class="small">${esc(staffName(e.first_owner || e.owner_email))}</td><td class="small">${e.transfers ? `<b>${esc(staffName(e.owner_email))}</b>${e.transfers > 1 ? ` <span class="muted" title="transferred ${e.transfers} times">↪${e.transfers}</span>` : ''}` : '<span class="muted">—</span>'}</td>
+        <td class="small">${esc(e.source || '')}</td><td class="small">${esc(staffName(e.first_owner || e.owner_email))}</td>
+        <td class="small nowrap">${e.mailbox ? `<span class="chip ${/^info@/i.test(e.mailbox) ? 'info' : 'warn'}" title="${esc(e.mailbox)}">${esc(e.mailbox.split('@')[0])}@</span>` : '<span class="muted">—</span>'}</td><td class="small">${e.transfers ? `<b>${esc(staffName(e.owner_email))}</b>${e.transfers > 1 ? ` <span class="muted" title="transferred ${e.transfers} times">↪${e.transfers}</span>` : ''}` : '<span class="muted">—</span>'}</td>
         <td><span class="chip ${ENQ_C[e.status]}">${ENQ_L[e.status] || e.status}</span>${e.status === 'bp_created' ? `<div class="small"><a href="#/c/${encodeURIComponent(e.card_code)}">${esc(e.card_code)}</a></div>` : ''}
           ${e.status === 'order_received' ? '<div class="small muted">awaiting BP</div>' : ''}${e.status === 'rejected' ? `<div class="small muted">${esc(e.lost_reason || '')}</div>` : ''}${e.quote_value && e.status === 'quoted' ? `<div class="small muted">${inrShort(e.quote_value)}</div>` : ''}</td>
         <td class="nowrap small">${e.next_follow ? `<span class="chip ${od ? 'bad' : 'info'}">${fdt(e.next_follow)}</span>` : (ENQ_OPEN.includes(e.status) ? '<span class="muted">not set</span>' : '')}</td></tr>`; }).join('')}</table>`
@@ -1422,7 +1423,7 @@ async function viewEnquiries() {
     { h: 'Ref', k: 'ref', w: 13 }, { h: 'Date', k: 'enq_date', fmt: 'date', w: 12 }, { h: 'Company', k: 'company', w: 32 }, { h: 'Contact', k: 'contact', w: 18 },
     { h: 'Mobile', k: 'phone', w: 13 }, { h: 'Email', k: 'email', w: 24 }, { h: 'City', k: 'city', w: 13 }, { h: 'GSTIN', k: 'gstin', w: 17 },
     { h: 'SAP', v: r => r.sap_status === 'existing' ? 'Existing ' + r.card_code : r.sap_status === 'possible' ? 'Check ' + r.suggest_code : 'New', w: 16 },
-    { h: 'Requirement', v: r => itemsText(r.items), w: 44 }, { h: 'Qty (MT)', k: 'total_qty', fmt: 'num', total: true, w: 10 }, { h: 'Medium', k: 'source', w: 18 },
+    { h: 'Requirement', v: r => itemsText(r.items), w: 44 }, { h: 'Qty (MT)', k: 'total_qty', fmt: 'num', total: true, w: 10 }, { h: 'Medium', k: 'source', w: 18 }, { h: 'Mailbox', v: r => r.mailbox || '', w: 22 },
     { h: 'Source', v: r => staffName(r.first_owner || r.owner_email), w: 20 }, { h: 'Owner', v: r => r.transfers ? staffName(r.owner_email) : '', w: 20 }, { h: 'Stage', v: r => ENQ_L[r.status], w: 16 }, { h: 'Quote (₹)', k: 'quote_value', fmt: 'inr', w: 14 },
     { h: 'Regret reason', v: r => [r.lost_reason, r.reject_note].filter(Boolean).join(' – '), w: 24 }, { h: 'PO ref', k: 'po_ref', w: 14 }, { h: 'Order date', k: 'order_at', fmt: 'date', w: 12 },
     { h: 'BP created', k: 'bp_at', fmt: 'date', w: 12 }, { h: 'SAP code', k: 'card_code', w: 11 }, { h: 'Next follow-up', v: r => r.next_follow ? fdt(r.next_follow) : '', w: 18 }], shown,

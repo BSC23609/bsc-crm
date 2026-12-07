@@ -6,7 +6,7 @@ import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
 import { gstLookup } from './_gst.js';
 import { readGstCert } from './_gstcert.js';
-import { runMailSync, mailStatus, sapCheck, mailFiles, rereadMail, freshGraphId, markSpam, spamSweep } from './_mail.js';
+import { runMailSync, mailStatus, mailReady, sapCheck, mailFiles, rereadMail, freshGraphId, markSpam, spamSweep } from './_mail.js';
 import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
@@ -349,9 +349,11 @@ export default route(async (req, res) => {
         COALESCE(c.name, s2.name) AS sap_name,
         (SELECT MIN(COALESCE(a.follow_up_ts, (a.follow_up_at + time '09:30') AT TIME ZONE 'Asia/Kolkata')) FROM crm_activities a WHERE a.enquiry_id = e.id AND NOT a.done AND a.follow_up_at IS NOT NULL) AS next_follow,
         (SELECT MAX(a.created_at) FROM crm_activities a WHERE a.enquiry_id = e.id) AS last_activity,
+        (SELECT COALESCE(m.mailbox, 'main') FROM crm_mail m JOIN crm_mail_party mp ON mp.id = m.party_id WHERE mp.enquiry_id = e.id ORDER BY m.received_at LIMIT 1) AS mailbox,
         (SELECT MAX((x->>'at')::timestamptz) FROM jsonb_array_elements(COALESCE(e.stage_log, '[]'::jsonb)) x WHERE x->>'status' = 'quoted') AS quoted_at
       FROM crm_enquiries e LEFT JOIN crm_customers c ON c.card_code = e.card_code LEFT JOIN crm_customers s2 ON s2.card_code = e.suggest_code
       ORDER BY e.enq_date DESC, e.id DESC LIMIT 3000`;
+    const mainBox = mailReady().mailbox; rows.forEach(r => { if (r.mailbox === 'main') r.mailbox = mainBox; });
     return send(res, 200, { rows, statuses: ENQ_STATUS, pick: ENQ_PICK, sources: ENQ_SOURCES, rejectReasons: (await loadConfig()).rejectReasons });
   }
   if (b.action === 'enq_get') {
