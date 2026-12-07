@@ -290,9 +290,14 @@ export default route(async (req, res) => {
   /* ---------- WhatsApp / email: setup status, test send, log (Ledger forms, Receivables, Feedback) ---------- */
   if (b.action === 'delivery_log') {   // every WhatsApp / email the CRM sent, with its delivery status
     const q = clean(b.q, 80), via = ['whatsapp', 'email'].includes(b.via) ? b.via : null, st = clean(b.status, 20) || null;
-    const rows = await sql`SELECT id, at, via, kind, to_addr, subject, ok, status, status_at, detail FROM crm_msg_log
+    const rows = await sql`SELECT id, at, via, kind, to_addr, subject, ok, status, status_at, detail,
+        (SELECT u.name FROM crm_users u WHERE l.via = 'whatsapp' AND length(regexp_replace(COALESCE(u.mobile, ''), '\D', '', 'g')) >= 10
+          AND right(regexp_replace(u.mobile, '\D', '', 'g'), 10) = right(regexp_replace(l.to_addr, '\D', '', 'g'), 10) LIMIT 1) AS staff
+      FROM crm_msg_log l
       WHERE (${via}::text IS NULL OR via = ${via}) AND (${st}::text IS NULL OR status = ${st})
-        AND (${q} = '' OR to_addr ILIKE ${'%' + q + '%'} OR subject ILIKE ${'%' + q + '%'} OR kind ILIKE ${'%' + q + '%'})
+        AND (${q} = '' OR to_addr ILIKE ${'%' + q + '%'} OR subject ILIKE ${'%' + q + '%'} OR kind ILIKE ${'%' + q + '%'}
+          OR EXISTS (SELECT 1 FROM crm_users u WHERE u.name ILIKE ${'%' + q + '%'} AND length(regexp_replace(COALESCE(u.mobile, ''), '\D', '', 'g')) >= 10
+            AND right(regexp_replace(u.mobile, '\D', '', 'g'), 10) = right(regexp_replace(l.to_addr, '\D', '', 'g'), 10)))
       ORDER BY id DESC LIMIT 500`;
     const [c] = await sql`SELECT count(*) FILTER (WHERE at > now() - interval '7 days')::int AS week,
       count(*) FILTER (WHERE at > now() - interval '7 days' AND status IN ('failed', 'bounced'))::int AS bad,

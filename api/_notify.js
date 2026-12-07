@@ -137,7 +137,12 @@ export async function sendKycEmail({ to, name, company, url, logoUrl }) {
 //   Header  Image — the standard ledger-form QR (public/img/ledger-form-qr.png, uploaded once in WATI)
 //   Body    Dear {{name}}, ... ledger for {{company}} ...
 //   Button  Visit website, static  https://crm.bharatsteels.in/kyc
-export async function sendKycWhatsApp({ phone, name, company }) {
+export async function sendKycWhatsApp(o) {
+  const r = await sendKycWhatsApp0(o);
+  await logMsg({ via: 'whatsapp', kind: 'Ledger form', to: waNumber(o.phone) ? '+' + waNumber(o.phone) : o.phone, subject: env('WATI_KYC_TEMPLATE', 'bsc_ledger_form_8') + (o.company ? ' · ' + o.company : ''), ok: r.ok, detail: r.ok ? '' : r.message, ext_id: r.ext_id });
+  return r;
+}
+async function sendKycWhatsApp0({ phone, name, company }) {
   if (!whatsappReady()) return { ok: false, message: 'WhatsApp is not set up (WATI_* settings)' };
   const to = waNumber(phone);
   if (!to) return { ok: false, message: 'No valid mobile number' };
@@ -173,6 +178,11 @@ export async function qrPng(url, size = 600) {
 
 // Password-reset code by WhatsApp: WATI template otp_password2 (the one the group portal uses), {{1}} = the code.
 export async function sendOtpWhatsApp(phone, code) {
+  const r = await sendOtpWhatsApp0(phone, code);
+  await logMsg({ via: 'whatsapp', kind: 'Login code', to: waNumber(phone) ? '+' + waNumber(phone) : phone, subject: 'login code (not shown)', ok: r.ok, detail: r.ok ? '' : r.message });
+  return r;
+}
+async function sendOtpWhatsApp0(phone, code) {
   if (!whatsappReady()) return { ok: false, message: 'WhatsApp is not set up' };
   const to = waNumber(phone);
   if (!to) return { ok: false, message: 'No valid mobile number on this account' };
@@ -247,7 +257,7 @@ async function fitParams(template, params) {
 }
 // Delivery log (Dec 2026): every WhatsApp template and email the CRM sends. WhatsApp rows are moved on to delivered / read / failed by
 // WATI's status webhook; email rows to "bounced" when an Undeliverable report comes back to the mailbox (see _mail.js).
-const KIND = { crm_quote: 'Quotation', crm_ar: 'Payment reminder', crm_kyc: 'Ledger form', crm_fb: 'Feedback', crm_regret: 'Enquiry regret', crm_lead: 'Lead alert', crm: 'Other' };
+const KIND = { crm_quote: 'Quotation / Proforma', crm_ar: 'Payment reminder', crm_kyc: 'Ledger form', crm_fb: 'Feedback', crm_regret: 'Enquiry regret', crm_lead: 'Lead transfer / alert', crm_enq: 'Enquiry transfer / assigned', crm_fu: 'Follow-up reminder', crm_otp: 'Login code', crm: 'Other' };
 export async function logMsg(r) {
   try {
     await getSql()`INSERT INTO crm_msg_log (via, kind, to_addr, subject, ok, status, status_at, detail, ext_id)
@@ -260,7 +270,9 @@ const subjKind = s => /quotation|proforma/i.test(s) ? 'Quotation' : /reminder|ou
 
 export async function watiTemplate(phone, template, params, tag = 'crm') {
   const res = await watiTemplate0(phone, template, params, tag);
-  await logMsg({ via: 'whatsapp', kind: KIND[tag] || KIND[String(tag).replace(/_.*$/, '')] || tag, to: waNumber(phone) ? '+' + waNumber(phone) : phone, subject: (await watiTplVars(template).catch(() => null))?.name || template,
+  const what = Object.entries(params || {}).filter(([k, v]) => v != null && v !== '' && !/link|statement|quotation|proforma|url/i.test(k)).slice(0, 5).map(([k, v]) => `${k}: ${String(v).slice(0, 60)}`).join(' · ');
+  await logMsg({ via: 'whatsapp', kind: KIND[tag] || KIND[String(tag).replace(/_.*$/, '')] || tag, to: waNumber(phone) ? '+' + waNumber(phone) : phone,
+    subject: ((await watiTplVars(template).catch(() => null))?.name || template) + (what ? ' — ' + what : ''),
     ok: res.ok, detail: res.ok ? '' : res.message, ext_id: res.ext_id });
   return res;
 }
@@ -281,7 +293,8 @@ async function watiTemplate0(phone, template, params, tag = 'crm') {
     const tinfo = async () => { const i = await watiTplVars(template); return i ? ` [template "${i.name}" is ${i.status || 'unknown status'} in WATI, variables: ${i.vars.join(', ') || 'none'}]` : ` [template "${template}" not found in WATI]`; };
     if (!r.ok) return { ok: false, message: `WhatsApp failed: WATI HTTP ${r.status}${r.status === 401 ? ' (WATI_TOKEN wrong or expired)' : ''} ${text.slice(0, 120)}${await tinfo()}` };
     if (d.result === false || d.result === 'false' || d.validWhatsAppNumber === false) return { ok: false, message: 'WhatsApp failed: ' + waWhy(d, text, to) + (await tinfo()) };
-    return { ok: true, message: 'WhatsApp sent to +' + to };
+    const rc = (d.receivers || [])[0] || {};
+    return { ok: true, message: 'WhatsApp sent to +' + to, ext_id: String(rc.localMessageId || d.localMessageId || d.id || d.messageId || '') || null };
   } catch (e) { return { ok: false, message: 'WhatsApp failed: ' + e.message }; }
 }
 const inr = v => '₹' + Math.round(Number(v) || 0).toLocaleString('en-IN');

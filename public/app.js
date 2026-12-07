@@ -3204,12 +3204,12 @@ async function viewAdmin() {
       $('#dlS').innerHTML = `Last 7 days: <b>${d.counts.week}</b> sent · <b style="color:var(--ok)">${d.counts.delivered}</b> delivered / read · <b style="color:var(--bad)">${d.counts.bad}</b> failed / bounced`;
       $('#dlT').innerHTML = `<tr><th>When</th><th>Via</th><th>What</th><th>To</th><th>Template / subject</th><th>Status</th><th>Detail</th></tr>` + (d.rows.map(r => `<tr>
         <td class="nowrap small">${fdt(r.at)}</td><td>${r.via === 'whatsapp' ? '💬 WhatsApp' : '✉️ Email'}</td><td class="small">${esc(r.kind || '')}</td>
-        <td class="small" style="max-width:220px;word-break:break-all">${esc(r.to_addr || '')}</td><td class="small" style="max-width:260px">${esc(r.subject || '')}</td>
+        <td class="small" style="max-width:220px;word-break:break-all">${r.staff ? `<b>${esc(r.staff)}</b> <span class="muted">(staff)</span><br>` : ''}${esc(r.to_addr || '')}</td><td class="small" style="max-width:260px">${esc(r.subject || '')}</td>
         <td class="nowrap"><span class="chip ${(ST[r.status] || ['', ''])[1]}">${esc((ST[r.status] || [r.status])[0])}</span>${r.status_at && r.status !== 'sent' && r.status !== 'failed' ? `<div class="small muted">${fdt(r.status_at)}</div>` : ''}</td>
         <td class="small err" style="max-width:280px">${esc(r.detail || '')}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Nothing sent yet.</td></tr>');
     };
     $('#adb').innerHTML = `<div class="card"><h2>Delivery log <span class="small muted">— every WhatsApp and email sent by the CRM</span></h2>
-      <div class="row" style="gap:8px;flex-wrap:wrap;margin:8px 0"><input id="dlQ" placeholder="Search number, email, template, subject…" style="width:280px">
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin:8px 0"><input id="dlQ" placeholder="Search name, number, email, company, template…" style="width:300px">
         <select id="dlV"><option value="">WhatsApp + Email</option><option value="whatsapp">WhatsApp</option><option value="email">Email</option></select>
         <select id="dlSt"><option value="">Any status</option>${Object.entries(ST).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select>
         <button class="btn sec" id="dlR">↻ Refresh</button></div>
