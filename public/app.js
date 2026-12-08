@@ -1477,8 +1477,23 @@ const SAP_SO_ALL = ["Item No.", "Item Description", "Free Text", "Form", "Quanti
 const SAP_SO_DEFAULT = [null, null, null, null, null, 0, 0, 0, null, null, null, null, 0, null, null, null, null, 0, null, null, null, null, 0, null, null, null, null, null, null, null, "Coil to Slitted Coil", "No", "N", "No", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, null, null, null, null, null, 0, null, null, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, null, null, 0, null, null, null, null, null, null, null, null, null, null, 0, null, null, null, null, null, null, 0, null, "RINL STRL", null, null, null, null, null, null, null, null, null, 0, null, 0, null, null, null, null, 0, null, null, 0, 0, 0, 0, null, null, null, null, null, null, null, null, null, 0, null, null, null, null, null, null, null, null, null, null, null, "PENDING", null, null, null, null, null, 0, null, 0, null, null, null, null, null, null, null, 0, 0, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null];
 const SAP_SO_COLS = SAP_SO_ALL;
 async function sapSoXlsx(q) {
-  const lines = (q.lines || []).filter(l => (l.description || '').trim() || l.item_code);
+  const lines = (q.lines || []).filter(l => (l.description || '').trim() || l.item_code).map(l => ({ ...l }));
   if (!lines.length) return toast('No item lines to export');
+  // SAP drops a pasted line that has no Item No. — link hand-typed lines to the SAP item with exactly that name, and stop if any is still unlinked
+  const loose = lines.filter(l => !l.item_code);
+  if (loose.length) {
+    try { const m = (await api('/api/crm', { action: 'item_exact', names: loose.map(l => l.description.trim()) })).codes; loose.forEach(l => { const c = m[l.description.trim()]; if (c) l.item_code = c; }); } catch { /* keep as is */ }
+    const still = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !l.item_code);
+    if (still.length && !await new Promise(ok => {
+      const prev = $('#modalRoot').innerHTML, back = () => { const bg = document.getElementById('soWarn'); if (bg) bg.remove(); };
+      document.body.insertAdjacentHTML('beforeend', `<div id="soWarn" class="modal-bg" style="z-index:10000"><div class="modal"><h2>${still.length} of ${lines.length} line${lines.length === 1 ? '' : 's'} will NOT go into SAP</h2>
+        <p class="small">SAP skips a line that has no <b>Item No.</b> These lines were typed by hand and are not linked to a SAP item:</p>
+        <ul class="small">${still.map(([n, l]) => `<li>Line ${n}: <b>${esc(l.description)}</b></li>`).join('')}</ul>
+        <p class="small">Edit the quotation, click the item box on that line and pick the item from the SAP list, then download again.</p>
+        <div class="acts"><button class="btn sec" id="soAny">Download anyway</button><span class="sp"></span><button class="btn" id="soFix">OK, I'll fix the lines</button></div></div></div>`);
+      document.getElementById('soAny').onclick = () => { back(); ok(true); }; document.getElementById('soFix').onclick = () => { back(); ok(false); };
+    })) return;
+  }
   const net = l => { const r = num(l.rate), d = num(l.disc); return d ? Math.round(r * (1 - d / 100) * 100) / 100 : r; };
   // Filled the way BSC's own SOs are filled (checked against 300 recent SO lines, Dec 2026):
   //   Tax Code CSGST18 in Tamil Nadu / IGST18 outside; Whse 11 (Chennai Warehouse); MOU, Item Grade, Thickness, Width, Length from the SAP item master;

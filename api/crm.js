@@ -658,6 +658,13 @@ export default route(async (req, res) => {
   if (b.action === 'gst_lookup') return send(res, 200, await gstLookup(sql, b.gstin, { online: b.online !== false, refresh: !!b.refresh }));
   if (b.action === 'gst_paste') return send(res, 200, await gstFromPaste(sql, b.gstin, b.text));
   if (b.action === 'gst_poll') return send(res, 200, await gstPoll(sql, b.gstin, b.run));
+  if (b.action === 'item_exact') {   // lines typed by hand: link to the SAP item whose name is exactly the same (spaces / case ignored)
+    const names = (Array.isArray(b.names) ? b.names : []).map(n => clean(n, 200)).filter(Boolean).slice(0, 200);
+    const norm = n => n.toLowerCase().replace(/\s+/g, ' ').trim();
+    const rows = names.length ? await sql`SELECT item_code, name FROM crm_items WHERE in_sap AND active AND lower(regexp_replace(name, ${'\\s+'}, ' ', 'g')) = ANY(${names.map(norm)}::text[])` : [];
+    const by = {}; for (const r of rows) { const k = norm(r.name); (by[k] = by[k] || []).push(r.item_code); }
+    return send(res, 200, { codes: Object.fromEntries(names.map(n => [n, (by[norm(n)] || []).length === 1 ? by[norm(n)][0] : null])) });
+  }
   if (b.action === 'quote_sap_items') {   // SAP item-master fields the SO copies onto each line (MOU, grade, thickness, width, length)
     const codes = (Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 60)).filter(Boolean).slice(0, 200);
     const rows = codes.length ? await sql`SELECT item_code, data->>'U_MOU' AS mou, data->>'U_Grade' AS grade, data->>'U_Thick' AS thick, data->>'U_Width' AS width,
