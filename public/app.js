@@ -1509,6 +1509,16 @@ async function sapSoXlsx(q) {
   //   Form only from SAP's own list. Every other column keeps the value SAP puts in a blank row.
   const codes = [...new Set(lines.map(l => l.item_code).filter(Boolean))];
   const IT = codes.length ? (await api('/api/crm', { action: 'quote_sap_items', codes })).items : {};
+  const noForm = lines.map((l, i) => [i + 1, l]).filter(([, l]) => l.item_code && !QFORMS.includes(l.form) && !sapForm((IT[l.item_code] || {}).form_type));
+  if (noForm.length && !await new Promise(ok => {
+    document.body.insertAdjacentHTML('beforeend', `<div id="soWarn" class="modal-bg" style="z-index:10000"><div class="modal"><h2>Form is not picked on ${noForm.length} line${noForm.length === 1 ? '' : 's'}</h2>
+      <p class="small">SAP needs the <b>Form</b> (Std/Full Length, Cut to Length, Coil, Sheet/Plate…) on every sales order line, and the SAP item master has none for:</p>
+      <ul class="small">${noForm.map(([n, l]) => `<li>Line ${n}: <b>${esc(l.description || l.item_code)}</b></li>`).join('')}</ul>
+      <p class="small">Edit the quotation, pick the Form on those lines and download again.</p>
+      <div class="acts"><button class="btn sec" id="soAny">Download anyway</button><span class="sp"></span><button class="btn" id="soFix">OK, I'll pick the Form</button></div></div></div>`);
+    const back = () => document.getElementById('soWarn')?.remove();
+    document.getElementById('soAny').onclick = () => { back(); ok(true); }; document.getElementById('soFix').onclick = () => { back(); ok(false); };
+  })) return;
   const gst = num(q.gst_pct ?? 18), tn = /tamil|^\s*tn\s*$/i.test(q.state || '') || /^33/.test(q.gstin || '') || (!q.state && !q.gstin);
   const taxCode = (tn ? 'CSGST' : 'IGST') + (Number.isInteger(gst) ? gst : String(gst));
   const at = h => SAP_SO_COLS.reduce((a, x, i) => (x === h ? a.concat(i) : a), []);
@@ -1517,7 +1527,7 @@ async function sapSoXlsx(q) {
   const MOUS = ['JSW H.R.COIL', 'OTHERS', 'RINL ROUNDS', 'RINL STRL', 'RINL TMT', 'SAIL H.R.PLATE', 'SAIL HR COIL', 'SAIL P.M.PLATE', 'SAIL STRUCTURAL', 'SAIL TMT', 'TATA', 'TENDER', 'TMT-EQR', 'NMDC'];
   const row = l => { const r = SAP_SO_DEFAULT.slice(), has = v => v !== '' && v != null, it = IT[l.item_code] || {};
     const one = (h, val) => { const i = SAP_SO_COLS.indexOf(h); if (i >= 0) r[i] = val; };   // first column with that header
-    one('Item No.', l.item_code || ''); one('Item Description', l.description || ''); one('Form', QFORMS.includes(l.form) ? l.form : '');
+    one('Item No.', l.item_code || ''); one('Item Description', l.description || ''); one('Form', QFORMS.includes(l.form) ? l.form : sapForm(it.form_type)); one('FormType', it.form_type || '');
     const kg = /^kgs?$/i.test(l.uom || ''), k = kg ? 1000 : 1;   // SAP sells per MT: a Kg line goes in as tonnes at the per-MT rate
     one('Quantity', has(l.qty) ? Math.round(num(qtyText(l.qty)) / k * 1000) / 1000 : null); one('Nos', has(l.nos) ? num(l.nos) : 0);
     put(r, 'RATE', has(l.rate) ? num(l.rate) * k : 0); one('Unit Price', has(l.rate) ? Math.round(net(l) * k * 100) / 100 : null);
@@ -1911,6 +1921,8 @@ const WT = {
 const IS808 = { ISMB: WT.ISMB, ISMC: WT.ISMC };
 // "Form" column, as in the SAP sales order
 const QFORMS = ['Bend', 'Std/Full Length', 'Cut Length', 'Coil', 'Sheet/Plate', 'Cut to Length'];   // same list as SAP
+// SAP item master form (U_FormType) → one of the SO Form values, if it is one of them (case / spacing ignored)
+const sapForm = v => { const k = String(v || '').toLowerCase().replace(/[^a-z]/g, ''); return QFORMS.find(f => f.toLowerCase().replace(/[^a-z]/g, '') === k) || ''; };
 // Tonnage per piece the way SAP works it out: item size + the Free text length (e.g. "HR COIL 5MMX1250" + "X6300"
 // → 5 × 1250 × 6300 mm × 7.85 = 0.309 MT; section kg/m × length). Null when the size is not readable.
 // Form "Std/Full Length" with no length typed = standard 12 m, as SAP does (22.3 kg/m channel × 12 m = 0.2676 MT a piece)
@@ -2153,6 +2165,7 @@ function quoteEditor(q0) {
   // read = false when the lines were just changed in code (picked item, removed line): re-reading the screen would undo it
   const redraw = (read = true) => { if (read) readLines(); $('#qL').innerHTML = q.lines.map(lineRow).join(''); bindLines(); recalc(); };
   const setItem = (i, it) => { const l = q.lines[i]; Object.assign(l, { item_code: it.item_code, description: it.name, hsn: it.hsn || l.hsn || '', uom: showUnit(it.uom || l.uom), _hint: it });
+    if (!l.form && sapForm(it.form)) l.form = sapForm(it.form);   // Form from the SAP item master when not picked
     if (!Number(l.rate) && it.price) l.rate = Math.round(it.price * 100) / 100;
     if (manualWt(l.form)) l.tpc = ''; else { const v = sapPieceMt(it.name, l.ftext, l.form) || (it.wt?.mt ? Math.round(it.wt.mt * 10000) / 10000 : null); if (v) l.tpc = String(v); }   // weight chart (else SAP's item weight)
     const t = Number(qtyText(l.tpc)); if (t > 0 && Number(l.nos) > 0 && isMtUnit(l.uom)) l.qty = Math.round(t * Number(l.nos) * 1000) / 1000; };

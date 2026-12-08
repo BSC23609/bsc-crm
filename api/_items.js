@@ -8,7 +8,7 @@ export async function loadItems(force = false) {
   const rows = await getSql()`SELECT item_code, name, frgn_name, group_name, uom, hsn, on_hand::float AS on_hand, committed::float AS committed,
       list_price::float AS list_price, last_price::float AS last_price, last_sale, avg_price90::float AS avg_price90, qty365::float AS qty365,
       data->>'SWeight1' AS sw, data->>'SWght1MG' AS swmg, data->>'SWght1UnitName' AS swunit, data->>'UomConv' AS uomconv, data->>'UomBase' AS uombase,
-      data->>'U_Thick' AS u_thick, data->>'U_Width' AS u_width, data->>'U_Length1' AS u_length, data->>'U_Grade' AS u_grade
+      data->>'U_Thick' AS u_thick, data->>'U_Width' AS u_width, data->>'U_Length1' AS u_length, data->>'U_Grade' AS u_grade, data->>'U_FormType' AS u_form
     FROM crm_items WHERE in_sap AND active`;
   for (const r of rows) { r._t = tokens(`${r.name} ${r.frgn_name || ''} ${r.item_code}`); r._p = itemAttrs(r); r.wt = sapWeight(r);
     for (const k of ['sw', 'swmg', 'swunit', 'uomconv', 'uombase', 'u_thick', 'u_width', 'u_length', 'u_grade']) delete r[k]; }
@@ -174,7 +174,7 @@ export function sapWeight(r) {
 export const priceOf = it => it ? (it.last_price || it.avg_price90 || it.list_price || null) : null;
 const pub = (it, sc) => ({ item_code: it.item_code, name: it.name, uom: it.uom, hsn: it.hsn, group: it.group_name, stock: it.on_hand,
   free: it.on_hand != null && it.committed != null ? it.on_hand - it.committed : null, price: priceOf(it), last_price: it.last_price,
-  last_sale: it.last_sale, avg_price90: it.avg_price90, list_price: it.list_price, wt: it.wt || null, ...(sc != null ? { score: Math.round(sc * 10) / 10 } : {}) });
+  last_sale: it.last_sale, avg_price90: it.avg_price90, list_price: it.list_price, wt: it.wt || null, form: it.u_form || null, ...(sc != null ? { score: Math.round(sc * 10) / 10 } : {}) });
 
 // Best SAP items for the customer's words. score >= 8 means product type and main size agree (safe to fill in);
 // a learned pairing (a salesperson chose this item for these exact words before) comes first with score 99.
