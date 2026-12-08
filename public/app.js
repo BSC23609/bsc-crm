@@ -1859,12 +1859,15 @@ async function openQuote(id) {
 
 let QDEF = { chargeLabels: ['Cutting charges', 'Loading charges', 'Transport charges'], roundOff: false, make: 'SAIL/VSP' };
 // Totals exactly as the server works them out (server recomputes on save)
+// Cutting charges (Dec 2026): only lines ticked "✂ Cutting" count. Lines saved before the tick box: everything except plates / sheets.
+const PLATE_SHEET_RE = /\b(plates?|sheets?|plt|chequered)\b/i;
+const cutOn = l => typeof l.cut === 'boolean' ? l.cut : !PLATE_SHEET_RE.test(`${l.description || ''} ${l.item_code || ''}`);
 function quoteTotals(q) {
   const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
   const lines = q.lines.map(l => ({ ...l, amount: r2((Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - Math.min(100, Number(l.disc) || 0) / 100)) }));
   const mtq = q.lines.reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? (Number(l.qty) || 0) / 1000 : Number(l.qty) || 0), 0);   // charges on the total quantity of all lines (Kg lines in tonnes)
   // cutting charges: plates and sheets are not charged for cutting, so their tonnage is left out
-  const cutq = q.lines.filter(l => !/\b(plates?|sheets?|plt|chequered)\b/i.test(`${l.description || ''} ${l.item_code || ''}`)).reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? (Number(l.qty) || 0) / 1000 : Number(l.qty) || 0), 0);
+  const cutq = q.lines.filter(cutOn).reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? (Number(l.qty) || 0) / 1000 : Number(l.qty) || 0), 0);
   const cq = c => /\bcut/i.test(c.label || '') ? cutq : mtq;
   const charges = (q.charges || []).map(c => c.basis === 'mt' ? { label: c.label, basis: 'mt', rate: Number(c.rate) || 0, qty: cq(c), amount: r2((Number(c.rate) || 0) * cq(c)) } : { label: c.label, basis: 'lump', amount: r2(c.amount) })
     .filter(c => c.label && c.amount > 0);
@@ -2014,7 +2017,7 @@ const chRow = (c, k) => { const mt = c.basis === 'mt'; return `<tr data-ch="${k}
   <td class="small nowrap" data-camt style="min-width:190px"></td></tr>`; };
 function quoteEditor(q0) {
   const q = JSON.parse(JSON.stringify(q0)); q.lines = (q.lines || []).length ? q.lines : [{ uom: 'MT' }];
-  q.lines.forEach(l => { l.uom = showUnit(l.uom); });
+  q.lines.forEach(l => { l.uom = showUnit(l.uom); if (typeof l.cut !== 'boolean') l.cut = q.id ? cutOn(l) : false; });   // new quotation: no line charged for cutting until ticked
   // pieces known but no weight yet (from an enquiry / mail / OCR): fill MT from the size
   q.lines.forEach(l => {
     l.tpc_manual = false; if (manualWt(l.form)) l.tpc = ''; { const v = sapPieceMt(l.description || l.src, l.ftext, l.form); if (v) l.tpc = String(v); }
@@ -2054,7 +2057,8 @@ function quoteEditor(q0) {
       <td><select data-f="form" style="width:96px">${(() => { const o = ['', ...QFORMS]; if (l.form && !o.includes(l.form)) o.push(l.form);
         return o.map(x => `<option ${x === (l.form || '') ? 'selected' : ''} value="${esc(x)}">${esc(x || '—')}</option>`).join(''); })()}</select></td>
       <td><input data-f="nos" type="number" min="0" step="1" value="${esc(l.nos ?? '')}" style="width:56px;text-align:right" title="Number of pieces"></td>
-      <td><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><input data-f="tpc" type="hidden" value="${esc(l.tpc ?? '')}"><input data-f="qty" type="text" inputmode="decimal" value="${esc(q3(l.qty))}" style="width:74px;text-align:right" title="Quantity in tonnes, 3 decimals — 1.700 = 1.7 MT"></td>
+      <td><input data-f="hsn" type="hidden" value="${esc(l.hsn || '')}"><input data-f="tpc" type="hidden" value="${esc(l.tpc ?? '')}"><input data-f="qty" type="text" inputmode="decimal" value="${esc(q3(l.qty))}" style="width:74px;text-align:right" title="Quantity in tonnes, 3 decimals — 1.700 = 1.7 MT">
+        <label class="small" style="display:flex;align-items:center;gap:3px;margin-top:3px;white-space:nowrap;color:#475467;font-weight:400" title="Include this line's quantity in the cutting charges"><input type="checkbox" data-cut ${l.cut ? 'checked' : ''} style="width:auto;margin:0"> ✂ Cutting</label></td>
       <td><select data-f="uom" style="width:92px">${(() => { const u = showUnit(l.uom), o = ['MT', 'Kg'];
         if (!o.some(x => x.toLowerCase() === String(u).toLowerCase())) o.push(u);   // keep an older unit (Nos, Mtr…) visible on old quotes
         return o.map(x => `<option ${x.toLowerCase() === String(u).toLowerCase() ? 'selected' : ''}>${esc(x)}</option>`).join(''); })()}</select></td>
@@ -2146,7 +2150,8 @@ function quoteEditor(q0) {
   const NUMF = ['qty', 'rate', 'nos', 'disc'];
   const readLines = () => $$('#qL tr').forEach(tr => { const l = q.lines[+tr.dataset.li]; tr.querySelectorAll('[data-f]').forEach(x => {
     const f = x.dataset.f, v = x.value.trim();
-    l[f] = !NUMF.includes(f) || v === '' ? x.value : String(Number(f === 'qty' ? qtyText(v) : v.replace(/[,\s]/g, '')) || 0); }); });
+    l[f] = !NUMF.includes(f) || v === '' ? x.value : String(Number(f === 'qty' ? qtyText(v) : v.replace(/[,\s]/g, '')) || 0); });
+    const c = tr.querySelector('[data-cut]'); if (c) l.cut = c.checked; });
   S.mctx = { k: 'quote', get: () => { readLines(); Object.assign(q, readTop()); return q; } };
   const recalc = () => {
     readLines(); Object.assign(q, readTop());
@@ -2155,7 +2160,7 @@ function quoteEditor(q0) {
     $$('#qCh tr').forEach(tr => { const basis = tr.querySelector('[data-c="basis"]').value, v = Number(tr.querySelector('[data-c="val"]').value) || 0, o = tr.querySelector('[data-camt]');
       tr.querySelector('[data-c="val"]').placeholder = basis === 'mt' ? '₹ per MT' : '₹ total';
       const cut = /\bcut/i.test(tr.querySelector('[data-c="label"]')?.value || ''), mq = cut ? t.cutq : t.qty, fm = x => num(x).toLocaleString('en-IN', { maximumFractionDigits: 3 });
-      const why = cut && t.cutq !== t.qty ? ` <span class="muted" title="Plates and sheets have no cutting charge">(plates / sheets left out)</span>` : '';
+      const why = cut ? ` <span class="muted" title="Only the lines ticked ✂ Cutting are charged for cutting">(${t.cutq ? 'lines ticked ✂ Cutting' : 'tick ✂ Cutting on the lines to charge'})</span>` : '';
       o.innerHTML = basis === 'mt' ? (v ? `${inr2(v)} × ${fm(mq)} MT = <b>${inr2(v * mq)}</b>${why}` : `<span class="muted">× ${fm(mq)} MT</span>${why}`) : (v ? `<b>${inr2(v)}</b>` : ''); });
     const row = (k, v, b) => `<div style="display:flex;justify-content:space-between;padding:3px 0;${b ? 'font-weight:700;font-size:15px;border-top:2px solid #0A2B66;margin-top:4px;padding-top:6px' : ''}"><span class="${b ? '' : 'muted'}">${k}</span><span>${v}</span></div>`;
     $('#qTot').innerHTML = row('Sub total', inr2(t.subtotal)) + t.charges.map(c => row(esc(c.label), inr2(c.amount))).join('')
@@ -2219,9 +2224,10 @@ function quoteEditor(q0) {
         if (x.dataset.f === 'nos') { const w = tr.querySelector('[data-wt]'); if (w) w.textContent = wtText(inp.value, tr.querySelector('[data-f="ftext"]').value, x.value, tr.querySelector('[data-f="form"]')?.value); lenMark(tr); }
         recalc(); } });
       inp.addEventListener('input', () => autoTpc(tr));
+      const ck = tr.querySelector('[data-cut]'); if (ck) ck.onchange = () => recalc();
       const qi = tr.querySelector('[data-f="qty"]'); qi.onblur = () => { if (qi.value !== '') { qi.value = q3(qi.value); recalc(); } };
       tr.querySelectorAll('[data-pick]').forEach(a => a.onclick = e => { e.preventDefault(); readLines(); setItem(i, q.lines[i].matches[+a.dataset.pick]); redraw(false); });
-      const del = tr.querySelector('[data-del]'); if (del) del.onclick = () => { readLines(); q.lines.splice(i, 1); if (!q.lines.length) q.lines.push({ uom: 'MT' }); redraw(false); };
+      const del = tr.querySelector('[data-del]'); if (del) del.onclick = () => { readLines(); q.lines.splice(i, 1); if (!q.lines.length) q.lines.push({ uom: 'MT', cut: false }); redraw(false); };
       if (!ed) return;
       inp.oninput = () => { q.lines[i].item_code = null; clearTimeout(tmr); const v = inp.value.trim(); if (v.length < 2) { dd.classList.add('hidden'); return; }
         tmr = setTimeout(async () => {
@@ -2244,7 +2250,7 @@ function quoteEditor(q0) {
   if ($('#qChAdd')) $('#qChAdd').onclick = () => { $('#qCh').insertAdjacentHTML('beforeend', chRow({ label: '', basis: 'mt', rate: '' }, $$('#qCh tr').length)); bindCh(); };
   if (ed) gstAuto({ g: '#qG', company: '#qC', address: '#qA', city: '#qCi', state: '#qSt', pincode: '#qPi', contact: '#qP', phone: '#qM', email: '#qE' });
   $('#qShS').onchange = () => { $('#qShB').style.display = $('#qShS').checked ? 'none' : ''; };
-  if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'MT' }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
+  if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'MT', cut: false }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
   $$('[data-rev]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.rev); });
 
   const save = async () => {
@@ -2255,7 +2261,7 @@ function quoteEditor(q0) {
     if (big.length && !confirm(`Please check the quantity:\n${big.map(b => `Line ${b.n}: ${num(b.qty).toLocaleString('en-IN')} MT`).join('\n')}\n\nThat is very large for one quotation — was it entered in Kg? Click OK to save as it is, Cancel to correct it.`)) return;
     const body = { action: 'quote_save', id: q.id || null, doc_type: q.doc_type, enquiry_id: q.enquiry_id || null, lead_id: q.lead_id || null, card_code: q.card_code || null,
       create_enquiry: !!q.create_enquiry, source_doc: q.source_doc || null, mail_party_id: q.mail_party_id || null, mail_id: q.mail_id || null, ...readTop(),
-      lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note, ftext: l.ftext, form: l.form, tpc: l.tpc, unit_ok: l.unit_ok })) };
+      lines: q.lines.filter(l => (l.description || '').trim() || l.item_code).map(l => ({ item_code: l.item_code, description: l.description, hsn: l.hsn, nos: l.nos, uom: l.uom, qty: l.qty, rate: l.rate, disc: l.disc, src: l.src, note: l.note, ftext: l.ftext, form: l.form, tpc: l.tpc, unit_ok: l.unit_ok, cut: !!l.cut })) };
     const r = await api('/api/crm', body);
     q.id = r.id; q.ref = r.ref; if (r.enquiry_id) q.enquiry_id = r.enquiry_id; q.create_enquiry = false; q.mail_party_id = null;
     return r;

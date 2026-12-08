@@ -32,14 +32,16 @@ export function computeQuote(cfg, q) {
       nos: l.nos === '' || l.nos == null ? null : Math.max(0, Math.round(Number(l.nos) || 0)),
       qty: r2(qty * 1000) / 1000, rate: r2(rate), disc: r2(disc), amount: r2(qty * rate * (1 - disc / 100)), note: clean(l.note, 200) || null,
       src: clean(l.src, 300) || null, tpc: clean(l.tpc, 30) || null, tpc_manual: !!l.tpc_manual || undefined, unit_ok: !!l.unit_ok || undefined,   // tpc: Tonnage / pc
-      ftext: clean(l.ftext, 60) || null, form: clean(l.form, 40) || null };   // SAP-style Free text (e.g. X6300) and Form (Cut to Length…)
+      ftext: clean(l.ftext, 60) || null, form: clean(l.form, 40) || null,
+      cut: typeof l.cut === 'boolean' ? l.cut : undefined };   // ✂ Cutting tick: this line's quantity is charged for cutting   // SAP-style Free text (e.g. X6300) and Form (Cut to Length…)
   }).filter(l => l.description || l.item_code);
   const subtotal = r2(lines.reduce((a, l) => a + l.amount, 0));
   // other charges (cutting / loading / transport…), all taxable. Old quotations only had one freight figure.
   // a charge is per MT (rate × total MT of the quotation) or a lump sum; saved before Dec 2026 = lump sum
   const mtQty = r2(lines.reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? l.qty / 1000 : l.qty), 0) * 1000) / 1000;   // all charges on the total quantity of all lines (Kg lines in tonnes)
   // cutting charges: plates and sheets are not charged for cutting, so their tonnage is left out
-  const cutQty = r2(lines.filter(l => !PLATE_SHEET.test(`${l.description || ''} ${l.item_code || ''}`)).reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? l.qty / 1000 : l.qty), 0) * 1000) / 1000;
+  // Dec 2026: only lines ticked "✂ Cutting"; lines saved before the tick box keep the old rule (all but plates / sheets)
+  const cutQty = r2(lines.filter(l => typeof l.cut === 'boolean' ? l.cut : !PLATE_SHEET.test(`${l.description || ''} ${l.item_code || ''}`)).reduce((a, l) => a + (/^kgs?$/i.test(String(l.uom || '').trim()) ? l.qty / 1000 : l.qty), 0) * 1000) / 1000;
   let charges = (Array.isArray(q.charges) ? q.charges : []).map(c => {
     const basis = c.basis === 'mt' ? 'mt' : 'lump', rate = r2(Math.max(0, Number(c.rate) || 0)), cq = CUTTING.test(c.label || '') ? cutQty : mtQty;
     return basis === 'mt' ? { label: clean(c.label, 60), basis, rate, qty: cq, amount: r2(rate * cq) } : { label: clean(c.label, 60), basis, amount: r2(Math.max(0, Number(c.amount) || 0)) };
