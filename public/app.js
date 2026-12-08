@@ -3770,7 +3770,7 @@ async function visitModal(v, done) {
     </div></div>
     <div class="vbox" id="vmSiF"><h3 class="vsec">📍 Site details</h3><div class="fg">
       <div class="f" style="grid-column:1/-1"><label>Site address / project name</label><input id="vmSa" value="${esc(v.site_address || '')}" placeholder="e.g. Warehouse project, Oragadam SIPCOT"></div>
-      <div class="f" id="vmLocF" style="grid-column:1/-1"><label>Site location</label><button type="button" class="btn sm sec" id="vmLoc">📍 Add my current location</button> <span class="small muted" id="vmLocT">${v.lat ? `<a href="https://maps.google.com/?q=${v.lat},${v.lng}" target="_blank" rel="noopener">saved — open map</a>` : ''}</span></div>
+      <div class="f" id="vmLocF" style="grid-column:1/-1"><label>Site location</label><span class="small muted" id="vmLocT">${v.lat ? `✓ captured${v.loc_acc ? ` (±${v.loc_acc} m)` : ''} · <a href="https://maps.google.com/?q=${v.lat},${v.lng}" target="_blank" rel="noopener">open map</a>` : '📍 Your current location is captured automatically when you save — allow location if the phone asks.'}</span></div>
     </div></div>
     <div class="f"><label>What was discussed *</label><textarea id="vmDi" rows="4" placeholder="Requirement, sizes and grades, prices quoted, competitor rates, complaints, payment…">${esc(v.discussion || '')}</textarea></div>
     <div class="fg"><div class="f" style="grid-column:1/-1"><label>Outcome / next step</label><input id="vmOu" value="${esc(v.outcome || '')}" placeholder="e.g. send quotation for 20 MT plates, call on Monday"></div>
@@ -3825,25 +3825,27 @@ async function visitModal(v, done) {
     }, 300);
   });
   $('#vmC').addEventListener('blur', () => setTimeout(() => $('#vmCl') && $('#vmCl').classList.add('hidden'), 200));
-  $('#vmLoc').onclick = () => {
-    if (!navigator.geolocation) { $('#vmLocT').textContent = 'This phone/browser cannot give the location'; return; }
-    $('#vmLocT').textContent = 'Getting location…';
-    navigator.geolocation.getCurrentPosition(p => { loc.lat = +p.coords.latitude.toFixed(6); loc.lng = +p.coords.longitude.toFixed(6); loc.acc = Math.round(p.coords.accuracy);
-      $('#vmLocT').innerHTML = `✓ added (±${loc.acc} m) · <a href="https://maps.google.com/?q=${loc.lat},${loc.lng}" target="_blank" rel="noopener">map</a>`; },
-      e => { $('#vmLocT').textContent = e.code === 1 ? 'Location permission was refused — allow it for this site in the browser settings' : 'Could not get the location — try again outdoors'; },
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
-  };
+  // site visit: the phone's location is taken at the moment of saving (not asked again when an already-located visit is edited)
+  const getLoc = () => new Promise(ok => {
+    if (!navigator.geolocation) return ok('This phone/browser cannot give the location');
+    navigator.geolocation.getCurrentPosition(p => { loc.lat = +p.coords.latitude.toFixed(6); loc.lng = +p.coords.longitude.toFixed(6); loc.acc = Math.round(p.coords.accuracy); ok(null); },
+      e => ok(e.code === 1 ? 'location permission was refused (allow location for crm.bharatsteels.in in the browser settings)' : 'location could not be found'),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+  });
   S.mctx = { k: 'visit' };
   if ($('#vmDel')) $('#vmDel').onclick = async () => { if (!confirm('Delete this visit? Its entry in the lead\'s activity is removed too.')) return; await api('/api/crm', { action: 'visit_delete', id: v.id }); closeModal(); toast('Visit deleted'); done && done(); };
   if ($('#vmGo')) $('#vmGo').onclick = async () => {
     const at = $('#vmAt').value; $('#vmErr').textContent = '';
+    let locErr = null;
+    if (kind === 'site' && loc.lat == null) { $('#vmGo').disabled = true; $('#vmLocT').textContent = '📍 Getting your location…'; locErr = await getLoc();
+      $('#vmLocT').textContent = locErr ? '⚠ Not captured: ' + locErr : `✓ captured (±${loc.acc} m)`; $('#vmGo').disabled = false; }
     const body = { action: 'visit_save', id: v.id || null, lead_id: pick.lead_id || null, card_code: pick.card_code || null, customer_type: ctype, contractor: kind === 'site' ? $('#vmCo').value : '', contractor_contact: kind === 'site' ? $('#vmCoP').value : '', contractor_phone: kind === 'site' ? $('#vmCoPh').value : '', contractor_email: kind === 'site' ? $('#vmCoE').value : '', contractor_gstin: kind === 'site' ? $('#vmCoG').value : '', site_address: kind === 'site' ? $('#vmSa').value : '', kind, visit_at: at ? new Date(at).toISOString() : '', by_email: $('#vmBy').value, purpose: $('#vmPu').value,
       gstin: $('#vmG').value, company: $('#vmC').value, contact: $('#vmP').value, designation: $('#vmD').value, phone: $('#vmPh').value, email: $('#vmE').value,
       address: $('#vmAd').value, city: $('#vmCi').value, state: $('#vmSt').value, pincode: $('#vmPi').value, product: $('#vmPr').value, est_mt: $('#vmMt').value,
       discussion: $('#vmDi').value, outcome: $('#vmOu').value, follow_up_at: $('#vmFu').value, follow_up_time: $('#vmFt').value, lat: loc.lat, lng: loc.lng, loc_acc: loc.acc };
     $('#vmGo').disabled = true;
     try { const r = await api('/api/crm', body); closeModal();
-      toast(r.new_lead ? `Visit saved — new lead #${r.lead_id} made for ${r.lead_company}` : `Visit saved — added to lead #${r.lead_id} (${r.lead_company})`, 5000); done && done(); }
+      toast((r.new_lead ? `Visit saved — new lead #${r.lead_id} made for ${r.lead_company}` : `Visit saved — added to lead #${r.lead_id} (${r.lead_company})`) + (kind === 'site' ? (loc.lat != null ? ' · location captured' : ' · location NOT captured: ' + (locErr || '')) : ''), 6000); done && done(); }
     catch (e) { $('#vmErr').textContent = e.message; $('#vmGo').disabled = false; }
   };
 }

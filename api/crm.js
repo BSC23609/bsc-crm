@@ -238,7 +238,7 @@ export default route(async (req, res) => {
       est: b.est_mt === '' || b.est_mt == null ? null : Math.max(0, Number(b.est_mt) || 0), outcome: cleanMulti(b.outcome, 1000) || null,
       due: dateOrNull(b.follow_up_at), by: clean(b.by_email, 120).toLowerCase() || me.email,
       lat: Number.isFinite(Number(b.lat)) && b.lat !== '' && b.lat != null ? Number(b.lat) : null, lng: Number.isFinite(Number(b.lng)) && b.lng !== '' && b.lng != null ? Number(b.lng) : null,
-      acc: Number.isFinite(Number(b.loc_acc)) ? Math.round(Number(b.loc_acc)) : null,
+      acc: b.loc_acc != null && b.loc_acc !== '' && Number.isFinite(Number(b.loc_acc)) ? Math.round(Number(b.loc_acc)) : null,
       contractor: kind === 'site' ? clean(b.contractor, 160) || null : null, cc: kind === 'site' ? clean(b.contractor_contact, 120) || null : null, cph: kind === 'site' ? phoneDigits(b.contractor_phone) || null : null,
       cem: kind === 'site' ? clean(b.contractor_email, 160).toLowerCase() || null : null, cg: kind === 'site' ? clean(b.contractor_gstin, 15).toUpperCase() || null : null, site: kind === 'site' ? clean(b.site_address, 400) || null : null, ctype: b.customer_type === 'new' ? 'new' : 'existing', card: clean(b.card_code, 40) || null
     };
