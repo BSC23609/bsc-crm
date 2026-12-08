@@ -962,7 +962,7 @@ Bharat Steel (Chennai) Pvt. Ltd.${S.me.mobile ? '\nMobile: ' + S.me.mobile.repla
       <div class="f"><label>Note <span class="muted small">(own words, required for Other)</span></label><input id="gN" maxlength="300"></div></div>
     <label style="display:block;font-weight:500;color:var(--ink);margin:4px 0 8px"><input type="checkbox" id="gM" ${S.meta.emailReady ? 'checked' : 'disabled'}> Send the regret mail from info@bharatsteels.in${S.meta.emailReady ? '' : ' <span class="muted small">(email not set up — will only be recorded)</span>'}</label>
     <div id="gMail"><div class="fg"><div class="f"><label>To</label><input id="gTo" value="${esc((p.emails && p.emails.length ? p.emails : [p.email]).filter(Boolean).join(', '))}"></div>
-      <div class="f"><label>Cc <span class="muted small">(optional)</span></label><input id="gCc" value="sales@bharatsteels.in" placeholder="${esc(S.me.email || '')}"></div></div>
+      <div class="f"><label>Cc <span class="muted small">(optional)</span></label><input id="gCc" placeholder="${esc(S.me.email || '')}"></div></div>
       <div class="f"><label>Subject</label><input id="gS" value="${esc(subj)}"></div>
       ${mails[0] ? `<p class="small muted" style="margin:-4px 0 8px">↩ Goes as a reply in the customer's mail thread (${esc(fdt(mails[0].received_at))}), with their mail quoted below.</p>` : ''}
       <div class="f"><label>Message</label><textarea id="gT" rows="13">${esc(msg(''))}</textarea></div></div>
@@ -2438,7 +2438,7 @@ async function enquiryModal(id, d, pre = {}) {
     <div class="fg" id="eStageR"><div class="f"><label>Regret reason *</label><select id="eLr">${opts(d.rejectReasons || [], e.lost_reason, '—')}</select></div>
       <div class="f" style="grid-column:span 2"><label>Details</label><input id="eRn" value="${esc(e.reject_note || '')}" placeholder="e.g. Customer needs 2 MT, our MOQ is 5 MT"></div>
       ${e.status !== 'rejected' ? `<div style="grid-column:1/-1"><label style="display:block;font-weight:500;color:var(--ink);margin:4px 0 6px"><input type="checkbox" id="eRgM" ${S.meta.emailReady ? '' : 'disabled'}> 📧 Send a regret mail to the customer${S.meta.emailReady ? '' : ' <span class="muted small">(mail sending is not set up)</span>'}</label>
-        <div id="eRgBox" style="display:none"><div class="fg"><div class="f"><label>To *</label><input id="eRgTo" placeholder="customer email"></div><div class="f"><label>Cc</label><input id="eRgCc" value="sales@bharatsteels.in"></div>
+        <div id="eRgBox" style="display:none"><div class="fg"><div class="f"><label>To *</label><input id="eRgTo" placeholder="customer email"></div><div class="f"><label>Cc</label><input id="eRgCc" value="${e.validated_by ? 'sales@bharatsteels.in' : ''}" placeholder="optional"></div>
           <div class="f"><label>Subject</label><input id="eRgS"></div></div>
           <div class="f"><label>Message <span class="muted small">(fills in from the reason — edit as needed)</span></label><textarea id="eRgT" rows="11"></textarea></div></div></div>` : ''}</div>
     <div class="fg" id="eStageO"><div class="f"><label>Customer PO / order ref</label><input id="ePo" value="${esc(e.po_ref || '')}"></div>

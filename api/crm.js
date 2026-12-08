@@ -495,6 +495,9 @@ export default route(async (req, res) => {
       FROM crm_enquiries e LEFT JOIN crm_customers c ON c.card_code = e.card_code LEFT JOIN crm_customers s2 ON s2.card_code = e.suggest_code WHERE e.id = ${Number(b.id)}`;
     if (!e) throw fail(404, 'Enquiry not found');
     const acts = await sql`SELECT * FROM crm_activities WHERE enquiry_id = ${e.id} ORDER BY created_at DESC`;
+    // forwarded by the online-leads validator (Vijayalakshmi) → its regret mail copies sales@bharatsteels.in
+    const [fw] = e.lead_id ? await sql`SELECT who FROM crm_lead_log WHERE lead_id = ${e.lead_id} AND action = 'forward' ORDER BY at DESC LIMIT 1` : [];
+    e.validated_by = fw?.who || null;
     return send(res, 200, { enquiry: e, activities: acts });
   }
 
