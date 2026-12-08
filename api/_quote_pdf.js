@@ -118,7 +118,7 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
     const lines = q.lines || [];
     const REST = 300;   // room needed after the grid (charges box + commercial terms + signatures)
     lines.forEach((l, i) => {
-      const desc = [l.description || '', l.ftext || '', l.form ? '(' + l.form + ')' : ''].filter(Boolean).join(' ').toUpperCase();   // Free text + Form as on the SAP order
+      const desc = [l.description || '', l.ftext || ''].filter(Boolean).join(' ').toUpperCase();   // item + free text (Form is not printed)
       doc.font('R').fontSize(7.4);
       const h = Math.max(17, doc.heightOfString(desc, { width: cols[1][1] - 8 }) + 7);
       if (y + h > B - FOOT - 30) {   // next page: close this grid, start again under the letterhead
