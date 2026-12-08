@@ -1534,6 +1534,8 @@ async function sapSoXlsx(q) {
     one('Quantity', has(l.qty) ? Math.round(num(qtyText(l.qty)) / k * 1000) / 1000 : null); one('Nos', has(l.nos) ? num(l.nos) : 0);
     put(r, 'RATE', has(l.rate) ? num(l.rate) * k : 0); one('Unit Price', has(l.rate) ? Math.round(net(l) * k * 100) / 100 : null);
     one('Tax Code', taxCode); one('Whse', '11'); put(r, 'WhsCode', '11');
+    // what SAP itself puts on a filled item line (a blank row has 0 / empty, which SAP rejects for a real item)
+    one('Items per Unit', 1); one('UoM Code', 'Manual'); one('Distribute Freight', 'Yes'); one('Loc.', 'Chennai');
     put(r, 'MOU', MOUS.includes(String(it.mou || '').trim()) ? String(it.mou).trim() : '');
     put(r, 'Item Grade', it.grade || ''); put(r, 'Thickness', n0(it.thick)); put(r, 'Width', n0(it.width));
     const cut = String(l.ftext || '').match(/^\s*x?\s*(\d{3,5})\b/i);   // free text "X6300" = cut length
