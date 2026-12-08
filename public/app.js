@@ -997,6 +997,10 @@ const mailActs = p => `${p.quote_id ? `<div class="small"><a href="#" data-oq="$
   ${p.regret ? `<div class="small" style="color:var(--bad)" title="${esc(`${p.regret.reason}${p.regret.note ? ' – ' + p.regret.note : ''} · ${p.regret.by_name || p.regret.by || ''}`)}">🙏 Regret sent ${fdate(p.regret.at)}</div>` : ''}
   ${canEdit() && p.sap_status !== 'ignored' ? `<div style="margin-top:4px"><button class="btn sm" data-mq="${p.id}">📄 Quotation</button><button class="btn sm sec" data-mr="${p.id}">🙏 Regret</button></div>` : ''}`;
 const MF = { tab: 'enq', q: '', logF: 'customer' };
+// Which mailbox a mail came into: info@ (blank on older mails) or VB's vb@
+const boxKey = b => { const x = String(b || '').toLowerCase(); return !x || x.startsWith('info@') ? 'info' : x.split('@')[0]; };
+const boxChip = b => { const k = boxKey(b); return `<span class="chip ${k === 'info' ? '' : 'warn'}" title="${esc(b || 'info@bharatsteels.in')}">${esc(k === 'info' ? 'info@' : k + '@')}</span>`; };
+const boxesChips = bs => [...new Set((bs || ['']).map(boxKey))].sort().map(k => boxChip(k === 'info' ? '' : k + '@')).join(' ');
 async function viewMail() {
   loading();
   const d = await api('/api/crm', { action: 'mail_overview' });
@@ -1031,14 +1035,14 @@ async function viewMail() {
   const rowsNow = () => { const q = norm(MF.q).trim(); return P.filter(p => p.sap_status === MF.tab && (!q || [p.company, p.contact, p.email, p.mobile, p.phone, p.gstin, p.city, p.card_code, p.sap_name, p.last_summary, prodText(p.products)].some(v => norm(v).includes(q)))); };
   $('#mX').onclick = () => {
     if (MF.tab === 'enq' || MF.tab === 'po') return downloadXlsx(`BSC-mail-${MF.tab === 'po' ? 'PO-received' : 'enquiries'}-${today()}.xlsx`, MF.tab === 'po' ? 'PO received' : 'Enquiries', [
-      { h: 'Received', k: 'received_at', fmt: 'date', w: 12 }, { h: 'Customer', v: r => r.sap_name || r.company || r.from_name, w: 32 }, { h: 'SAP', v: r => r.card_code ? 'Existing ' + r.card_code : r.sap_status === 'possible' ? 'Check match' : 'New', w: 14 },
+      { h: 'Received', k: 'received_at', fmt: 'date', w: 12 }, { h: 'Mailbox', v: r => boxKey(r.mailbox) + '@', w: 9 }, { h: 'Customer', v: r => r.sap_name || r.company || r.from_name, w: 32 }, { h: 'SAP', v: r => r.card_code ? 'Existing ' + r.card_code : r.sap_status === 'possible' ? 'Check match' : 'New', w: 14 },
       { h: 'Contact', k: 'contact', w: 18 }, { h: 'Email', k: 'from_email', w: 28 }, { h: 'Mobile', v: r => r.mobile || r.phone || '', w: 13 }, { h: 'Subject', k: 'subject', w: 40 },
       { h: 'Requirement', v: r => prodText(r.products), w: 45 }, { h: 'Summary', k: 'summary', w: 45 }, { h: 'Enquiry', k: 'enquiry_ref', w: 13 }, { h: 'Quotation', k: 'quote_ref', w: 14 }],
       MF.rows || [], `Bharat Steel (Chennai) Pvt. Ltd. — ${MF.tab === 'po' ? 'purchase orders' : 'enquiries'} received at ${st.mailbox} — ${fdate(today())}`);
     const rows = MF.tab === 'log' ? P : rowsNow();
     downloadXlsx(`BSC-mail-customers-${today()}.xlsx`, 'Customer data sheet', [
       { h: 'SAP status', v: r => ({ existing: 'In SAP', possible: 'Check match', new: 'New customer', ignored: 'Not a customer' })[r.sap_status], w: 13 }, { h: 'SAP code', k: 'card_code', w: 11 },
-      { h: 'Company', k: 'company', w: 34 }, { h: 'Contact', k: 'contact', w: 20 }, { h: 'Designation', k: 'designation', w: 16 }, { h: 'Mobile', k: 'mobile', w: 13 }, { h: 'Phone', k: 'phone', w: 13 },
+      { h: 'Company', k: 'company', w: 34 }, { h: 'Mailbox', v: r => [...new Set((r.boxes || ['']).map(boxKey))].sort().map(k => k + '@').join(', '), w: 11 }, { h: 'Contact', k: 'contact', w: 20 }, { h: 'Designation', k: 'designation', w: 16 }, { h: 'Mobile', k: 'mobile', w: 13 }, { h: 'Phone', k: 'phone', w: 13 },
       { h: 'Email', k: 'email', w: 28 }, { h: 'GSTIN', k: 'gstin', w: 17 }, { h: 'City', k: 'city', w: 14 }, { h: 'State', k: 'state', w: 12 }, { h: 'Business', k: 'segment', w: 16 },
       { h: 'Requirement', v: r => prodText(r.products), w: 40 }, { h: 'Latest mail', k: 'last_summary', w: 50 }, { h: 'Via', k: 'via_portal', w: 10 }, { h: 'Mails', k: 'mails', w: 7 },
       { h: 'First mail', k: 'first_at', fmt: 'date', w: 12 }, { h: 'Last mail', k: 'last_at', fmt: 'date', w: 12 }, { h: 'Lead', v: r => r.lead_id ? STAGE_L[r.lead_stage] || 'Lead' : '', w: 10 }],
@@ -1050,11 +1054,11 @@ async function viewMail() {
     if (MF.tab === 'spam') return drawSpam();
     if (MF.tab === 'enq') return drawEnq();
     const rows = rowsNow();
-    $('#mBody').innerHTML = rows.length ? `<div class="tw flat"><table><colgroup><col style="width:16%"><col style="width:19%"><col style="width:9%"><col><col style="width:9%"><col style="width:11%"><col style="width:140px"></colgroup>
-      <tr><th>Company / contact</th><th>Phone / email</th><th>City</th><th>Wants</th><th>Last mail</th><th>SAP</th><th>Action</th></tr>
+    $('#mBody').innerHTML = rows.length ? `<div class="tw flat"><table><colgroup><col style="width:16%"><col style="width:17%"><col style="width:8%"><col style="width:7%"><col><col style="width:9%"><col style="width:11%"><col style="width:140px"></colgroup>
+      <tr><th>Company / contact</th><th>Phone / email</th><th>City</th><th>Mailbox</th><th>Wants</th><th>Last mail</th><th>SAP</th><th>Action</th></tr>
       ${rows.slice(0, 500).map(p => `<tr class="click" data-party="${p.id}"><td><b>${esc(p.company || p.contact || p.email)}</b>${p.via_portal ? ` <span class="chip">${esc(p.via_portal)}</span>` : ''}
         <div class="small muted">${esc([p.contact, p.designation].filter(Boolean).join(', '))}${p.gstin ? ' · ' + esc(p.gstin) : ''}</div></td>
-        <td class="small">${esc(p.mobile || p.phone || '')}<div class="muted">${esc(p.email || '')}</div></td><td>${esc(p.city || '')}<div class="small muted">${esc(p.state || '')}</div></td>
+        <td class="small">${esc(p.mobile || p.phone || '')}<div class="muted">${esc(p.email || '')}</div></td><td>${esc(p.city || '')}<div class="small muted">${esc(p.state || '')}</div></td><td>${boxesChips(p.boxes)}</td>
         <td class="small" style="max-width:320px">${catChip(p.last_category)} ${esc(p.last_summary || '')}${prodText(p.products) ? `<div class="muted">${esc(prodText(p.products))}</div>` : ''}</td>
         <td>${fdate(p.last_at)}<div class="small muted">${p.mails} mail${p.mails === 1 ? '' : 's'}</div></td>
         <td>${sapChip(p)}${p.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(p.card_code)}">${esc(p.card_code)}</a> · ${esc(p.match_basis || '')}</div>` : p.suggest_code ? `<div class="small muted">${esc(p.suggest_name || p.suggest_code)}?<br>${esc(p.match_basis || '')}</div>` : ''}
@@ -1073,10 +1077,10 @@ async function viewMail() {
     const att = m => (m.attachments || []).map(a => typeof a === 'string' ? a : a.name).filter(Boolean);
     const sapOf = m => m.card_code ? `<span class="chip ok">Existing</span><div class="small"><a href="#/c/${encodeURIComponent(m.card_code)}">${esc(m.card_code)}</a></div>`
       : m.sap_status === 'possible' ? `<span class="chip warn">Check match</span>${m.suggest_code ? `<div class="small muted">${esc(m.suggest_code)}?</div>` : ''}` : '<span class="chip info">New customer</span>';
-    $('#mBody').innerHTML = r.rows.length ? `<div class="tw flat"><table><colgroup><col style="width:105px"><col style="width:20%"><col><col style="width:11%"><col style="width:12%"><col style="width:140px"></colgroup>
-      <tr><th>Received</th><th>Customer</th><th>Enquiry</th><th>SAP</th><th>In CRM</th><th>Action</th></tr>
-      ${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdate(m.received_at)}<div class="small muted">${new Date(m.received_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div></td>
-        <td><b>${esc(m.sap_name || m.company || m.from_name || m.from_email)}</b>${m.via_portal ? ` <span class="chip">${esc(m.via_portal)}</span>` : ''}${m.mailbox ? ` <span class="chip warn" title="Came into ${esc(m.mailbox)}">${esc(m.mailbox.split('@')[0].toUpperCase())} mailbox</span>` : ''}<div class="small muted">${esc([m.contact || m.from_name, m.city].filter(Boolean).join(' · '))}</div>
+    $('#mBody').innerHTML = r.rows.length ? `<div class="tw flat"><table><colgroup><col style="width:105px"><col style="width:75px"><col style="width:20%"><col><col style="width:11%"><col style="width:12%"><col style="width:140px"></colgroup>
+      <tr><th>Received</th><th>Mailbox</th><th>Customer</th><th>Enquiry</th><th>SAP</th><th>In CRM</th><th>Action</th></tr>
+      ${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdate(m.received_at)}<div class="small muted">${new Date(m.received_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div></td><td>${boxChip(m.mailbox)}</td>
+        <td><b>${esc(m.sap_name || m.company || m.from_name || m.from_email)}</b>${m.via_portal ? ` <span class="chip">${esc(m.via_portal)}</span>` : ''}<div class="small muted">${esc([m.contact || m.from_name, m.city].filter(Boolean).join(' · '))}</div>
           <div class="small muted">${esc(m.from_email || '')}${m.mobile || m.phone ? ' · ' + esc(m.mobile || m.phone) : ''}</div></td>
         <td class="small"><b>${esc(m.subject || '(no subject)')}</b><div>${esc(m.summary || '')}</div>${prodText(m.products) ? `<div class="muted">${esc(prodText(m.products))}</div>` : ''}
           ${att(m).length ? `<div class="muted">${att(m).map(n => `📎 ${esc(n)}`).join(' ')}</div>` : ''}</td>
@@ -1095,8 +1099,8 @@ async function viewMail() {
     const r = await api('/api/crm', { action: 'mail_spam_list' }); MF.rows = r.rows;
     const q = norm(MF.q).trim(), rows = r.rows.filter(m => !q || [m.from_email, m.from_name, m.subject].some(v => norm(v).includes(q)));
     $('#mBody').innerHTML = `<p class="small muted">Spam and sales pitches from the last 120 days: marked by Outlook's spam filter, recognised by Claude, or marked by the team. They are kept out of Enquiries. Earlier mails are checked again automatically, a batch after every mail check.${isAdmin() ? ' <button class="btn sm sec" id="mSw">🔍 Check earlier mails now</button>' : ''}${r.blocked.length ? ` · <a href="#" id="mBl">${r.blocked.length} blocked sender${r.blocked.length > 1 ? 's' : ''}</a>` : ''}</p>
-      ${rows.length ? `<div class="tw flat"><table><colgroup><col style="width:110px"><col style="width:24%"><col><col style="width:150px"></colgroup><tr><th>Received</th><th>From</th><th>Subject</th><th></th></tr>
-      ${rows.map(m => `<tr><td class="nowrap">${fdate(m.received_at)}</td><td>${esc(m.from_name || '')}<div class="small muted">${esc(m.from_email || '')}</div>${m.blocked ? `<span class="chip bad">blocked ${esc(m.blocked.startsWith('@') ? 'domain' : 'sender')}</span>` : ''}</td>
+      ${rows.length ? `<div class="tw flat"><table><colgroup><col style="width:110px"><col style="width:75px"><col style="width:24%"><col><col style="width:150px"></colgroup><tr><th>Received</th><th>Mailbox</th><th>From</th><th>Subject</th><th></th></tr>
+      ${rows.map(m => `<tr><td class="nowrap">${fdate(m.received_at)}</td><td>${boxChip(m.mailbox)}</td><td>${esc(m.from_name || '')}<div class="small muted">${esc(m.from_email || '')}</div>${m.blocked ? `<span class="chip bad">blocked ${esc(m.blocked.startsWith('@') ? 'domain' : 'sender')}</span>` : ''}</td>
         <td><b>${esc(m.subject || '(no subject)')}</b><div class="small">${esc(m.summary || m.snippet || '').slice(0, 220)}</div><div class="small muted">${esc(m.category === 'marketing_or_spam' ? 'Claude: marketing / spam' : m.reason || 'spam')}</div></td>
         <td>${canEdit() ? `<button class="btn sm sec" data-ns="${esc(m.id)}" title="Unblock the sender and let Claude read the mail again">✓ Not spam</button>` : ''}</td></tr>`).join('')}</table></div>` : '<div class="card empty">No spam. 🎉</div>'}`;
     $$('#mBody [data-ns]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Reading again…';
@@ -1118,9 +1122,9 @@ async function viewMail() {
     $('#mBody').innerHTML = '<div class="card empty">Loading purchase orders…</div>';
     const r = await api('/api/crm', { action: 'mail_po', q: MF.q }); MF.rows = r.rows;
     const att = m => (m.attachments || []).map(a => typeof a === 'string' ? a : a.name).filter(Boolean);
-    $('#mBody').innerHTML = r.rows.length ? `<div class="tw flat"><table><colgroup><col style="width:110px"><col style="width:19%"><col><col style="width:17%"><col style="width:14%"></colgroup>
-      <tr><th>Received</th><th>Customer</th><th>Purchase order</th><th>Attachments</th><th>In CRM</th></tr>
-      ${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdate(m.received_at)}<div class="small muted">${new Date(m.received_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div></td>
+    $('#mBody').innerHTML = r.rows.length ? `<div class="tw flat"><table><colgroup><col style="width:110px"><col style="width:75px"><col style="width:19%"><col><col style="width:17%"><col style="width:14%"></colgroup>
+      <tr><th>Received</th><th>Mailbox</th><th>Customer</th><th>Purchase order</th><th>Attachments</th><th>In CRM</th></tr>
+      ${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdate(m.received_at)}<div class="small muted">${new Date(m.received_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div></td><td>${boxChip(m.mailbox)}</td>
         <td><b>${esc(m.sap_name || m.company || m.from_name || m.from_email)}</b><div class="small muted">${esc(m.contact || m.from_name || '')}</div><div class="small muted">${esc(m.from_email || '')}</div>
           ${m.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(m.card_code)}">${esc(m.card_code)}</a></div>` : m.sap_status ? `<div>${sapChip(m)}</div>` : ''}</td>
         <td class="small"><b>${esc(m.subject || '(no subject)')}</b><div>${esc(m.summary || '')}</div>${prodText(m.products) ? `<div class="muted">${esc(prodText(m.products))}</div>` : ''}

@@ -356,7 +356,8 @@ export default route(async (req, res) => {
         COUNT(*) FILTER (WHERE is_customer AND received_at > now() - interval '30 days')::int AS customer30, MIN(received_at) AS oldest, MAX(received_at) AS newest FROM crm_mail`;
     const parties = await sql`SELECT p.id, p.company, p.contact, p.designation, p.mobile, p.phone, p.email, p.city, p.state, p.gstin, p.segment, p.products, p.last_summary, p.last_category,
         p.sap_status, p.card_code, p.match_basis, p.suggest_code, p.lead_id, p.via_portal, p.mails, p.first_at, p.last_at, c.name AS sap_name, s.name AS suggest_name, l.stage AS lead_stage,
-        p.regret, p.quote_id, q.ref AS quote_ref, q.status AS quote_status
+        p.regret, p.quote_id, q.ref AS quote_ref, q.status AS quote_status,
+        ARRAY(SELECT DISTINCT COALESCE(lower(m.mailbox), '') FROM crm_mail m WHERE m.party_id = p.id) AS boxes
       FROM crm_mail_party p LEFT JOIN crm_customers c ON c.card_code = p.card_code LEFT JOIN crm_customers s ON s.card_code = p.suggest_code LEFT JOIN crm_leads l ON l.id = p.lead_id LEFT JOIN crm_quotes q ON q.id = p.quote_id
       ORDER BY p.last_at DESC NULLS LAST LIMIT 3000`;
     const cats = await sql`SELECT COALESCE(category, 'skipped: ' || COALESCE(reason, '')) AS k, COUNT(*)::int AS n FROM crm_mail WHERE status <> 'error' GROUP BY 1 ORDER BY 2 DESC`;
@@ -392,7 +393,7 @@ export default route(async (req, res) => {
   }
   /* ---------------- spam ---------------- */
   if (b.action === 'mail_spam_list') {
-    const rows = await sql`SELECT m.id, m.received_at, m.from_email, m.from_name, m.subject, m.reason, m.category, m.extracted->>'summary' AS summary, m.snippet,
+    const rows = await sql`SELECT m.id, m.received_at, m.from_email, m.from_name, m.subject, m.reason, m.category, m.mailbox, m.extracted->>'summary' AS summary, m.snippet,
         (SELECT addr FROM crm_mail_spam s WHERE s.addr = m.from_email OR s.addr = '@' || split_part(m.from_email, '@', 2) LIMIT 1) AS blocked
       FROM crm_mail m WHERE m.category IN ('spam', 'marketing_or_spam') AND m.received_at > now() - interval '120 days' ORDER BY m.received_at DESC LIMIT 400`;
     const blocked = await sql`SELECT addr, by_email, at FROM crm_mail_spam ORDER BY at DESC`;
