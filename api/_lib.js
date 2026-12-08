@@ -46,7 +46,7 @@ export const DEFAULT_CFG = {
   kycOpen: true,                 // public /kyc form accepts responses
   feedbackOpen: true,            // public /feedback form accepts responses
   dormantDays: 90,               // no invoice for this many days = dormant
-  leadSources: ['Website', 'WhatsApp', 'WhatsApp ad', 'Phone call', 'Referral', 'Existing customer', 'IndiaMART', 'Exhibition', 'Field visit', 'Vijayalakshmi', 'Other'],
+  leadSources: ['Website', 'WhatsApp', 'WhatsApp ad', 'Phone call', 'Referral', 'Existing customer', 'IndiaMART', 'Email', 'Exhibition', 'Field visit', 'Vijayalakshmi', 'Other'],
   products: ['HR Coil', 'HR Sheet / Plate', 'CR Coil / Sheet', 'Structural (Beam/Channel/Angle)', 'Chequered Plate', 'Slitting / CTL job work', 'Ready-to-use (base plates, flanges, webs, flats)', 'Other'],
   lostReasons: ['Price', 'Delivery time', 'Grade / size not available', 'Credit terms', 'Went to competitor', 'Requirement dropped', 'Other'],
   // WhatsApp lead capture (WATI webhook) — edited in Admin → WATI
@@ -421,6 +421,11 @@ export function ensureSchema() {
     // lead source "Vijayalakshmi" added once to a saved source list (Dec 2026); an admin can still remove it afterwards
     await sql`UPDATE crm_config SET data = jsonb_set(jsonb_set(data, '{leadSources}', (data->'leadSources') || '["Vijayalakshmi"]'::jsonb), '{srcVijayalakshmi}', 'true'::jsonb)
       WHERE id = 1 AND jsonb_typeof(data->'leadSources') = 'array' AND NOT (data->'leadSources') ? 'Vijayalakshmi' AND NOT data ? 'srcVijayalakshmi'`;
+    // lead source "Email" added once to a saved source list, before "Other" (Dec 2026); an admin can still remove it afterwards
+    await sql`UPDATE crm_config SET data = jsonb_set(jsonb_set(data, '{leadSources}',
+        COALESCE((SELECT jsonb_agg(x ORDER BY o) FROM (SELECT x, CASE WHEN x = '"Other"'::jsonb THEN 2 ELSE 0 END * 1000 + o AS o FROM jsonb_array_elements(data->'leadSources') WITH ORDINALITY t(x, o)
+          UNION ALL SELECT '"Email"'::jsonb, 1500) z), '[]'::jsonb)), '{srcEmail}', 'true'::jsonb)
+      WHERE id = 1 AND jsonb_typeof(data->'leadSources') = 'array' AND NOT (data->'leadSources') ? 'Email' AND NOT data ? 'srcEmail'`;
     // mail enquiries recorded with source "Other" (came through a B2B portal such as BildMart): source Email, "Via <portal>" in the detail
     if ((await sql`SELECT to_regclass('crm_enquiries') AS t`)[0]?.t) await sql`UPDATE crm_enquiries e SET source = 'Email', source_detail = left('Via ' || p.via_portal || ' · ' || COALESCE(e.source_detail, ''), 160)
       FROM crm_mail_party p WHERE p.enquiry_id = e.id AND e.source = 'Other' AND e.created_by IN ('MAIL', 'import') AND COALESCE(e.source_detail, '') LIKE 'Mail:%'`;
