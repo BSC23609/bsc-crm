@@ -595,7 +595,7 @@ export default route(async (req, res) => {
     }
     if (l.review !== 'pending') throw fail(400, 'This lead was already validated');
     if (b.action === 'lead_regret') {   // genuine BSC lead, but we don't supply what they asked for
-      const reason = clean(b.reason, 80);
+      const reason = clean(b.reason, 200);
       if (!reason) throw fail(400, 'Pick why we are regretting');
       const note = clean(b.note, 300) || null, company = clean(b.company, 200) || l.company;
       await sql`UPDATE crm_leads SET review = 'regret', review_by = ${me.email}, review_at = now(), stage = 'lost', lost_reason = ${'Regret: ' + reason}, company = ${company},

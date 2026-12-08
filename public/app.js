@@ -959,7 +959,8 @@ Bharat Steel (Chennai) Pvt. Ltd.${S.me.mobile ? '\nMobile: ' + S.me.mobile.repla
     ${p.regret ? `<div class="banner warn">A regret was already recorded on ${fdt(p.regret.at)} by ${esc(p.regret.by_name || p.regret.by || '')} (${esc(p.regret.reason)}).</div>` : ''}
     ${req ? `<p class="small muted" style="margin-top:-6px">Requirement: ${esc(req)}</p>` : ''}
     <div class="fg"><div class="f"><label>Reason *</label><select id="gR"><option value="">—</option>${rs.map(r => `<option>${esc(r)}</option>`).join('')}</select></div>
-      <div class="f"><label>Note <span class="muted small">(own words, required for Other)</span></label><input id="gN" maxlength="300"></div></div>
+      <div class="f"><label>Note <span class="muted small">(optional)</span></label><input id="gN" maxlength="300"></div>
+      <div class="f" id="gOw" style="display:none;grid-column:1/-1"><label style="color:#B42318">Exact regret details * <span class="muted small">(what exactly — shown to the team and used in the mail)</span></label><textarea id="gO" rows="2" maxlength="300" placeholder="e.g. Customer wants SS 304 pipes 2 inch — we do not deal in stainless steel"></textarea></div></div>
     <label style="display:block;font-weight:500;color:var(--ink);margin:4px 0 8px"><input type="checkbox" id="gM" ${S.meta.emailReady ? 'checked' : 'disabled'}> Send the regret mail from info@bharatsteels.in${S.meta.emailReady ? '' : ' <span class="muted small">(email not set up — will only be recorded)</span>'}</label>
     <div id="gMail"><div class="fg"><div class="f"><label>To</label><input id="gTo" value="${esc((p.emails && p.emails.length ? p.emails : [p.email]).filter(Boolean).join(', '))}"></div>
       <div class="f"><label>Cc <span class="muted small">(optional)</span></label><input id="gCc" placeholder="${esc(S.me.email || '')}"></div></div>
@@ -972,7 +973,10 @@ Bharat Steel (Chennai) Pvt. Ltd.${S.me.mobile ? '\nMobile: ' + S.me.mobile.repla
   let edited = false;
   $('#gT').oninput = () => { edited = true; };
   const wa = () => { if ($('#gWa')) $('#gWa').href = waLink(p.mobile, $('#gT').value); };
-  $('#gR').onchange = () => { const r = $('#gR').value; if (!edited || confirm('Replace the message with the wording for this reason?')) { $('#gT').value = msg(REGRET_WHY[r] || ($('#gN').value || '').trim()); edited = false; } wa(); };
+  const othW = () => { $('#gOw').style.display = $('#gR').value === 'Other' ? '' : 'none'; };
+  $('#gO').oninput = () => { if (!edited && $('#gR').value === 'Other') $('#gT').value = msg($('#gO').value.trim()); wa(); };
+  $('#gR').addEventListener('change', () => { othW(); if ($('#gR').value === 'Other') $('#gO').focus(); });
+  $('#gR').onchange = () => { const r = $('#gR').value; if (!edited || confirm('Replace the message with the wording for this reason?')) { $('#gT').value = msg(REGRET_WHY[r] || (r === 'Other' ? $('#gO').value : $('#gN').value || '').trim()); edited = false; } wa(); };
   $('#gN').oninput = () => { if (!edited && !REGRET_WHY[$('#gR').value]) $('#gT').value = msg($('#gN').value.trim()); wa(); };
   $('#gM').onchange = () => { $('#gMail').style.display = $('#gM').checked ? '' : 'none'; $('#gGo').textContent = $('#gM').checked ? 'Send regret' : 'Record regret'; };
   if (!S.meta.emailReady) $('#gM').onchange();
@@ -980,10 +984,11 @@ Bharat Steel (Chennai) Pvt. Ltd.${S.me.mobile ? '\nMobile: ' + S.me.mobile.repla
   $('#gGo').onclick = async () => {
     const r = $('#gR').value, t = $('#gT').value;
     if (!r) return $('#gErr').textContent = 'Pick the reason';
+    if (r === 'Other' && !$('#gO').value.trim()) { $('#gO').focus(); return $('#gErr').textContent = 'Type the exact regret details'; }
     if ($('#gM').checked && /\[reason\]/.test(t)) return $('#gErr').textContent = 'Write the reason in the message (replace [reason])';
     $('#gGo').disabled = true; $('#gGo').textContent = 'Sending…'; $('#gErr').textContent = '';
     try {
-      const x = await api('/api/crm', { action: 'mail_regret', id, reason: r, note: $('#gN').value, send_email: $('#gM').checked, to: $('#gTo').value, cc: $('#gCc').value, subject: $('#gS').value, message: t, reply_to: mails[0] ? mails[0].id : null });
+      const x = await api('/api/crm', { action: 'mail_regret', id, reason: r, note: r === 'Other' ? [$('#gO').value.trim(), $('#gN').value.trim()].filter(Boolean).join(' – ') : $('#gN').value, send_email: $('#gM').checked, to: $('#gTo').value, cc: $('#gCc').value, subject: $('#gS').value, message: t, reply_to: mails[0] ? mails[0].id : null });
       toast(x.message); closeModal(); done && done();
     } catch (e) { $('#gErr').textContent = e.message; $('#gGo').disabled = false; $('#gGo').textContent = $('#gM').checked ? 'Send regret' : 'Record regret'; }
   };
@@ -2277,15 +2282,18 @@ function convModal(q) {
     <p class="small muted">${esc(q.company || '')} · ${inr2(q.total)}${q.so_num ? ` · SAP SO ${esc(q.so_num)} already matched` : ''}</p>
     <div class="f"><label><input type="radio" name="cv" value="accepted" ${st === 'accepted' ? 'checked' : ''}> ✓ Converted — customer placed the order</label></div>
     <div class="f"><label><input type="radio" name="cv" value="rejected" ${st === 'rejected' ? 'checked' : ''}> ✗ Not converted</label></div>
-    <div class="f" id="cvRw" style="display:${st === 'rejected' ? '' : 'none'};margin-left:22px"><label>Why not? *</label><select id="cvR">${opts(rs, q.reject_reason || '', '—')}</select></div>
+    <div class="f" id="cvRw" style="display:${st === 'rejected' ? '' : 'none'};margin-left:22px"><label>Why not? *</label><select id="cvR">${opts(rs, rs.includes(q.reject_reason) ? q.reject_reason : q.reject_reason ? 'Other' : '', '—')}</select>
+      <div id="cvOw" style="display:${q.reject_reason && !rs.includes(q.reject_reason) ? '' : 'none'};margin-top:6px"><label style="color:#B42318">Exact details *</label><textarea id="cvO" rows="2" maxlength="110" placeholder="e.g. Customer bought from a local trader at a lower price">${esc(q.reject_reason && !rs.includes(q.reject_reason) ? q.reject_reason.replace(/^Other – /, '') : '')}</textarea></div></div>
     ${['accepted', 'rejected'].includes(st) ? '<div class="f"><label><input type="radio" name="cv" value="sent"> Not decided yet (undo)</label></div>' : ''}
     <div class="err" id="cvE"></div><div class="acts"><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn" id="cvGo">Save</button></div>`);
+  $('#cvR').onchange = () => { const o = $('#cvR').value === 'Other'; $('#cvOw').style.display = o ? '' : 'none'; if (o) $('#cvO').focus(); };
   $$('[name=cv]').forEach(x => x.onchange = () => { $('#cvRw').style.display = x.value === 'rejected' && x.checked ? '' : 'none'; });
   $('#cvGo').onclick = async () => {
     const v = ($$('[name=cv]').find(x => x.checked) || {}).value;
     if (!v) return $('#cvE').textContent = 'Pick converted or not converted';
     if (v === st && v !== 'rejected') return closeModal();
-    try { await api('/api/crm', { action: 'quote_status', id: q.id, status: v, reason: v === 'rejected' ? $('#cvR').value : null });
+    if (v === 'rejected' && $('#cvR').value === 'Other' && !$('#cvO').value.trim()) { $('#cvO').focus(); return $('#cvE').textContent = 'Type the exact details'; }
+    try { await api('/api/crm', { action: 'quote_status', id: q.id, status: v, reason: v === 'rejected' ? ($('#cvR').value === 'Other' ? 'Other – ' + $('#cvO').value.trim() : $('#cvR').value) : null });
       toast(v === 'accepted' ? 'Marked converted' : v === 'rejected' ? 'Marked not converted' : 'Back to undecided'); closeModal(); route(); } catch (e) { $('#cvE').textContent = e.message; }
   };
 }
@@ -2436,7 +2444,8 @@ async function enquiryModal(id, d, pre = {}) {
         : `<select id="eS">${opts(d.pick.map(x => [x, ENQ_L[x]]), e.status, null)}</select>`}</div></div>
     <div class="fg" id="eStageQ"><div class="f"><label>Quote value (₹) *</label><input id="eQv" type="number" min="0" value="${esc(e.quote_value ?? '')}"></div></div>
     <div class="fg" id="eStageR"><div class="f"><label>Regret reason *</label><select id="eLr">${opts(d.rejectReasons || [], e.lost_reason, '—')}</select></div>
-      <div class="f" style="grid-column:span 2"><label>Details</label><input id="eRn" value="${esc(e.reject_note || '')}" placeholder="e.g. Customer needs 2 MT, our MOQ is 5 MT"></div>
+      <div class="f" style="grid-column:span 2"><label id="eRnL">Details</label><input id="eRn" value="${esc(e.reject_note || '')}" placeholder="e.g. Customer needs 2 MT, our MOQ is 5 MT"></div>
+      <div class="f" id="eRow" style="display:none;grid-column:1/-1"><label style="color:#B42318">Exact regret details * <span class="muted small">(what exactly — shown to the team)</span></label><textarea id="eRo" rows="2" maxlength="300" placeholder="e.g. Customer wants SS 304 pipes 2 inch — we do not deal in stainless steel"></textarea></div>
       ${e.status !== 'rejected' ? `<div style="grid-column:1/-1"><label style="display:block;font-weight:500;color:var(--ink);margin:4px 0 6px"><input type="checkbox" id="eRgM" ${S.meta.emailReady ? '' : 'disabled'}> 📧 Send a regret mail to the customer${S.meta.emailReady ? '' : ' <span class="muted small">(mail sending is not set up)</span>'}</label>
         <div id="eRgBox" style="display:none"><div class="fg"><div class="f"><label>To *</label><input id="eRgTo" placeholder="customer email"></div><div class="f"><label>Cc</label><input id="eRgCc" value="${e.validated_by ? 'sales@bharatsteels.in' : ''}" placeholder="optional"></div>
           <div class="f"><label>Subject</label><input id="eRgS"></div></div>
@@ -2460,16 +2469,18 @@ async function enquiryModal(id, d, pre = {}) {
     $('#eBpNote').innerHTML = bp ? `✅ BP created in SAP ${fdt(e.bp_at)} — ${esc(e.card_code)}` : e.sap_status === 'existing' || linkCode ? '✅ Customer already in SAP — saving moves this to <b>BP created</b>.'
       : '⏳ After saving, the CRM watches SAP (every 15 minutes) and moves this to <b>BP created</b> as soon as the customer\'s BP appears.'; };
   stageUi(); if ($('#eS').tagName === 'SELECT') $('#eS').onchange = stageUi;
+  { const oth = () => { const o = $('#eLr').value === 'Other'; $('#eRow').style.display = o ? '' : 'none'; if (o && !$('#eRo').value && e.lost_reason === 'Other') $('#eRo').value = e.reject_note || ''; };
+    $('#eLr').addEventListener('change', () => { oth(); if ($('#eLr').value === 'Other') $('#eRo').focus(); }); oth(); }
   // regret mail to the customer (Cc sales@): the message follows the reason until someone edits it
   if ($('#eRgM')) {
     let edited = false;
     const reqTxt = () => $$('.irow').map(r => [r.querySelector('.iP').value, r.querySelector('.iG').value, r.querySelector('.iS').value].map(x => x.trim()).filter(Boolean).join(' ')).filter(Boolean).join(', ');
-    const fill = () => { if (edited) return; const r = $('#eLr').value, n = $('#eRn').value.trim(), why = r === 'Other' ? n : [r, n].filter(Boolean).join(' – '), req = reqTxt();
+    const fill = () => { if (edited) return; const r = $('#eLr').value, n = $('#eRn').value.trim(), why = r === 'Other' ? $('#eRo').value.trim() : [r, n].filter(Boolean).join(' – '), req = reqTxt();
       $('#eRgT').value = `Dear ${$('#eP') && $('#eP').value.trim() || 'Sir / Madam'},\n\nThank you for your enquiry${req ? ` for ${req.length > 160 ? req.slice(0, 157) + '…' : req}` : ''}.\n\nWe regret to inform you that we are unable to offer for this requirement at present, as ${why ? why.charAt(0).toLowerCase() + why.slice(1) : '[reason]'}.\n\nWe value your interest in Bharat Steel (Chennai) Pvt. Ltd. and look forward to serving you for your future requirements.\n\nRegards,\n${[S.me.name, S.me.designation].filter(Boolean).join('\n')}\nBharat Steel (Chennai) Pvt. Ltd.${S.me.mobile ? '\nMobile: ' + S.me.mobile.replace(/^(\d{5})(\d{5})$/, '$1 $2') : ''}${S.me.landline ? '\nLandline: ' + S.me.landline : ''}`; };
     $('#eRgM').onchange = () => { const on = $('#eRgM').checked; $('#eRgBox').style.display = on ? '' : 'none';
       if (on) { if (!$('#eRgTo').value) $('#eRgTo').value = $('#eE').value.trim(); if (!$('#eRgS').value) $('#eRgS').value = `Your enquiry${e.ref ? ' ' + e.ref : ''} – Bharat Steel (Chennai) Pvt. Ltd.`; fill(); } };
     $('#eRgT').oninput = () => { edited = true; };
-    $('#eLr').addEventListener('change', fill); $('#eRn').addEventListener('input', fill);
+    $('#eLr').addEventListener('change', fill); $('#eRn').addEventListener('input', fill); $('#eRo').addEventListener('input', fill);
   }
   if ($('#eRg')) $('#eRg').onclick = () => { $('#eS').value = 'rejected'; stageUi(); $('#eLr').scrollIntoView({ block: 'center' }); $('#eLr').focus();
     const tr = e.transfers || [], src = tr.length ? tr[0].from : e.owner_email;
@@ -2508,6 +2519,7 @@ async function enquiryModal(id, d, pre = {}) {
     const items = $$('.irow').map(r => ({ product: r.querySelector('.iP').value.trim(), grade: r.querySelector('.iG').value.trim(), size: r.querySelector('.iS').value.trim(),
       qty: r.querySelector('.iQ').value, unit: r.querySelector('.iU').value })).filter(x => x.product);
     if (!$('#eSo').value) { $('#eErr').textContent = 'Pick the source of the enquiry'; return; }
+    if ($('#eS').value === 'rejected' && $('#eLr').value === 'Other' && !$('#eRo').value.trim()) { $('#eErr').textContent = 'Type the exact regret details'; $('#eRo').focus(); return; }
     if ($('#eRgM') && $('#eRgM').checked && $('#eS').value === 'rejected' && !/@/.test($('#eRgTo').value)) { $('#eErr').textContent = 'Enter the customer\'s email for the regret mail (or untick it)'; return; }
     if ($('#eFt').value && !$('#eFd').value) { $('#eErr').textContent = 'Pick the follow-up date as well as the time'; return; }
     $('#eGo').disabled = true; $('#eErr').textContent = '';
@@ -2516,7 +2528,7 @@ async function enquiryModal(id, d, pre = {}) {
         gstin: $('#eG').value, address: $('#eA').value, city: $('#eCi').value, state: $('#eSt').value, pincode: $('#ePi').value, items, enq_date: $('#eDt').value,
         required_by: $('#eRb').value, delivery_at: $('#eDl').value, source: $('#eSo').value, source_detail: $('#eSd').value, remarks: $('#eR').value,
         owner_email: $('#eO').value, transfer_to: $('#eT2').value, transfer_note: $('#eTn').value, status: $('#eS').value, quote_value: $('#eQv').value,
-        lost_reason: $('#eLr').value, reject_note: $('#eRn').value,
+        lost_reason: $('#eLr').value, reject_note: $('#eLr').value === 'Other' ? [$('#eRo').value.trim(), $('#eRn').value.trim()].filter((x, i, a) => x && a.indexOf(x) === i).join(' – ') : $('#eRn').value,
         regret_mail: $('#eRgM') && $('#eRgM').checked && $('#eS').value === 'rejected' ? { to: $('#eRgTo').value, cc: $('#eRgCc').value, subject: $('#eRgS').value, text: $('#eRgT').value } : null, po_ref: $('#ePo').value, card_code: linkCode, follow_up_at: $('#eFd').value, follow_up_time: $('#eFt').value, follow_up_note: $('#eFn').value, lead_id: e.lead_id || pre.lead_id });
       const n = (r.notified || []).map(x => x.why === 'regret_mail' ? `${x.ok ? '📧 Regret mail sent to' : '⚠️ Regret mail NOT sent to'} ${x.to || 'customer'}${x.ok ? '' : ': ' + x.message}` : x.why === 'regret' ? `${x.ok ? '💬 Regret sent to' : '⚠️ Could not tell'} ${x.to}${x.ok ? (/email/.test(x.message || '') ? ' (by email)' : '') : ': ' + x.message}` : `${x.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${x.to}${x.ok ? '' : ': ' + x.message}`).join(' · ');
       if (pendingFiles.length && r.id) { toast(`Uploading ${pendingFiles.length} file(s)…`); const fd = await api('/api/crm', { action: 'enq_files', id: r.id }); await uploadFiles('enq', r.id, pendingFiles, fd.storage); }
@@ -2644,11 +2656,15 @@ function validateModal(v, cats = []) {
     const res = box.querySelector('[data-vres]');
     res.innerHTML = `<div class="toolbar" style="margin:6px 0 0;flex-wrap:wrap;gap:6px;background:#fff7ed;padding:6px 8px;border-radius:6px"><span class="small b">Regret — why?</span>
       <select data-rgr>${opts(S.meta.rejectReasons || [], 'Product not available', '—')}</select><input data-rgn placeholder="What they asked for / note (optional)" style="flex:2 1 200px">
+      <textarea data-rgo rows="2" maxlength="300" placeholder="Exact regret details * — e.g. needs SS 304 pipes, we do not deal in stainless steel" style="display:none;flex:1 1 100%;border-color:#B42318"></textarea>
       <button class="btn sm" data-rggo>Mark regret</button><button class="btn sm sec" data-rgx>Cancel</button></div>`;
     res.querySelector('[data-rgx]').onclick = () => { res.innerHTML = ''; };
+    res.querySelector('[data-rgr]').onchange = ev => { const o = ev.target.value === 'Other', t = res.querySelector('[data-rgo]'); t.style.display = o ? '' : 'none'; if (o) t.focus(); };
     res.querySelector('[data-rggo]').onclick = async () => {
-      const reason = res.querySelector('[data-rgr]').value, note = res.querySelector('[data-rgn]').value.trim();
-      if (!reason) return toast('Pick the reason');
+      const reason0 = res.querySelector('[data-rgr]').value, other = res.querySelector('[data-rgo]').value.trim(), note = res.querySelector('[data-rgn]').value.trim();
+      if (!reason0) return toast('Pick the reason');
+      if (reason0 === 'Other' && !other) { res.querySelector('[data-rgo]').focus(); return toast('Type the exact regret details'); }
+      const reason = reason0 === 'Other' ? other : reason0;
       await act(box, { action: 'lead_regret', reason, note, company: box.querySelector('[data-vco]').value.trim(), category: box.querySelector('[data-vcat]').value }, x => {
         const msg = `Dear ${x.contact || 'Sir/Madam'},\n\nThank you for contacting Bharat Steel (Chennai) Pvt. Ltd. We regret that we are unable to offer for this requirement${note ? ' (' + note + ')' : ''} at present, as ${reason.toLowerCase()}.\n\nWe deal in structural steel, plates, sheets, coils and processed steel. Please do reach out to us for any of these in future.\n\nRegards,\nBharat Steel (Chennai) Pvt. Ltd.`;
         return `Marked regret (${esc(reason)}) — moved to Leads as Lost.${x.phone ? ` <a href="${esc(waLink(x.phone, msg))}" target="_blank" rel="noopener">💬 Send a polite reply on WhatsApp</a>` : ''}`;
