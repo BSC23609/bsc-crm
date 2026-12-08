@@ -3769,6 +3769,12 @@ async function visitModal(v, done) {
   const local = x => { const t = x ? new Date(x) : new Date(); return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}T${pad(t.getHours())}:${pad(t.getMinutes())}`; };
   let kind = v.kind || 'site';
   modal(`<h2>${v.id ? 'Field visit' : 'Record visit'}${v.lead_id ? ` <span class="chip">lead #${v.lead_id}</span>` : ''}</h2>
+    <div class="vbox"><h3 class="vsec">📎 Attachments &amp; scan</h3>
+      <div class="toolbar" style="margin-bottom:6px">${ro ? '' : `<label class="btn sm" style="cursor:pointer">📷 Scan card / document<input type="file" id="vmOcr" accept="image/*,application/pdf" hidden></label>
+        <span id="vmOcrTo" class="small">Fill into <select id="vmOcrT"><option value="company">Company details</option><option value="contractor">Contractor details</option></select></span>
+        <label class="btn sm sec" style="cursor:pointer">📎 Add files<input type="file" id="vmFile" multiple hidden></label>`}</div>
+      <div class="small muted" id="vmOcrR" style="margin-bottom:6px">${ro ? '' : 'Start here: scan a visiting card, letterhead, name board or enquiry and the form below fills in. Photos and files are saved with the visit and the lead.'}</div>
+      <div id="vmFiles" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px"></div></div>
     <div class="f"><div class="seg" id="vmK"><button type="button" data-k="office">🏢 Office visit</button><button type="button" data-k="site">📍 Site visit</button></div>
       <div class="small muted" id="vmKh" style="margin-top:4px"></div></div>
     <div class="f"><label>Customer</label><div class="seg" id="vmT"><button type="button" data-t="existing">Existing customer</button><button type="button" data-t="new">New customer</button></div>
@@ -3799,12 +3805,6 @@ async function visitModal(v, done) {
       <div class="f" style="grid-column:1/-1"><label>Site address / project name</label><input id="vmSa" value="${esc(v.site_address || '')}" placeholder="e.g. Warehouse project, Oragadam SIPCOT"></div>
       <div class="f" id="vmLocF" style="grid-column:1/-1"><label>Site location</label><span class="small muted" id="vmLocT">${v.lat ? `✓ captured${v.loc_acc ? ` (±${v.loc_acc} m)` : ''} · <a href="https://maps.google.com/?q=${v.lat},${v.lng}" target="_blank" rel="noopener">open map</a>` : '📍 Your current location is captured automatically when you save — allow location if the phone asks.'}</span></div>
     </div></div>
-    <div class="vbox"><h3 class="vsec">📎 Attachments &amp; scan</h3>
-      <div class="toolbar" style="margin-bottom:6px">${ro ? '' : `<label class="btn sm" style="cursor:pointer">📷 Scan card / document<input type="file" id="vmOcr" accept="image/*,application/pdf" hidden></label>
-        <span id="vmOcrTo" class="small">Fill into <select id="vmOcrT"><option value="company">Company details</option><option value="contractor">Contractor details</option></select></span>
-        <label class="btn sm sec" style="cursor:pointer">📎 Add files<input type="file" id="vmFile" multiple hidden></label>`}</div>
-      <div class="small muted" id="vmOcrR" style="margin-bottom:6px">${ro ? '' : 'Scan a visiting card, letterhead, name board or enquiry — the details are read and filled in. Photos and files are saved with the visit and the lead.'}</div>
-      <div id="vmFiles" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px"></div></div>
     <div class="f"><label>What was discussed *</label><textarea id="vmDi" rows="4" placeholder="Requirement, sizes and grades, prices quoted, competitor rates, complaints, payment…">${esc(v.discussion || '')}</textarea></div>
     <div class="fg"><div class="f" style="grid-column:1/-1"><label>Outcome / next step</label><input id="vmOu" value="${esc(v.outcome || '')}" placeholder="e.g. send quotation for 20 MT plates, call on Monday"></div>
       <div class="f"><label>Next follow-up on <span class="muted small">(WhatsApp reminder)</span></label><input id="vmFu" type="date" value="${esc(d10(v.follow_up_at))}"></div>
