@@ -1889,13 +1889,17 @@ const QFORMS = ['Bend', 'Std/Full Length', 'Cut Length', 'Coil', 'Sheet/Plate', 
 // Structurals (priced per metre) with no length typed: Std/Full Length = 12 m, Cut to Length / Cut Length = 6 m
 const formLen = form => /^std|full\s*length/i.test(String(form || '')) ? 'X12000' : /cut/i.test(String(form || '')) ? 'X6000' : '';
 const effLen = (desc, ftext, form) => String(ftext || '').trim() || !formLen(form) || (pieceWeight(String(desc || ''), desc, '')?.mt) ? ftext : formLen(form);
+// Form "Cut to Length": no weight worked out — the user types the quantity (MT) by hand (Dec 2026)
+const manualWt = form => /^cut\s*-?\s*to\s*-?\s*length$/i.test(String(form || '').trim());
 function sapPieceMt(desc, ftext, form) {
+  if (manualWt(form)) return null;
   ftext = effLen(desc, ftext, form);
   const w = pieceWeight(`${desc || ''} ${ftext || ''}`, desc, ftext);
   return w?.mt ? Math.round(w.mt * 10000) / 10000 : null;
 }
 // the line under the item: "4.5 × 6 = 0.0270 MT per piece" (× Nos = Qty)
 function wtText(desc, ftext, nos, form) {
+  if (manualWt(form)) return '✎ Cut to Length — type the quantity (MT) by hand; weight is not worked out';
   const std = !String(ftext || '').trim() && effLen(desc, ftext, form) ? (effLen(desc, ftext, form) === 'X12000' ? 12 : 6) : 0; ftext = effLen(desc, ftext, form);
   const w = pieceWeight(`${desc || ''} ${ftext || ''}`, desc, ftext);
   if (!w) return '';
@@ -1969,7 +1973,7 @@ function quoteEditor(q0) {
   q.lines.forEach(l => { l.uom = showUnit(l.uom); });
   // pieces known but no weight yet (from an enquiry / mail / OCR): fill MT from the size
   q.lines.forEach(l => {
-    l.tpc_manual = false; { const v = sapPieceMt(l.description || l.src, l.ftext, l.form); if (v) l.tpc = String(v); }
+    l.tpc_manual = false; if (manualWt(l.form)) l.tpc = ''; { const v = sapPieceMt(l.description || l.src, l.ftext, l.form); if (v) l.tpc = String(v); }
     const t = Number(qtyText(l.tpc)); if (t > 0 && Number(l.nos) > 0 && !(Number(l.qty) > 0)) l.qty = Math.round(t * Number(l.nos) * 1000) / 1000; });
   // other charges: the saved ones, else the standard labels (old quotations had one freight figure)
   if (!Array.isArray(q.charges) || !q.charges.length) {
@@ -2122,7 +2126,7 @@ function quoteEditor(q0) {
   const redraw = (read = true) => { if (read) readLines(); $('#qL').innerHTML = q.lines.map(lineRow).join(''); bindLines(); recalc(); };
   const setItem = (i, it) => { const l = q.lines[i]; Object.assign(l, { item_code: it.item_code, description: it.name, hsn: it.hsn || l.hsn || '', uom: showUnit(it.uom || l.uom), _hint: it });
     if (!Number(l.rate) && it.price) l.rate = Math.round(it.price * 100) / 100;
-    { const v = sapPieceMt(it.name, l.ftext, l.form) || (it.wt?.mt ? Math.round(it.wt.mt * 10000) / 10000 : null); if (v) l.tpc = String(v); }   // weight chart (else SAP's item weight)
+    if (manualWt(l.form)) l.tpc = ''; else { const v = sapPieceMt(it.name, l.ftext, l.form) || (it.wt?.mt ? Math.round(it.wt.mt * 10000) / 10000 : null); if (v) l.tpc = String(v); }   // weight chart (else SAP's item weight)
     const t = Number(qtyText(l.tpc)); if (t > 0 && Number(l.nos) > 0 && isMtUnit(l.uom)) l.qty = Math.round(t * Number(l.nos) * 1000) / 1000; };
   // Nos ⇄ Qty from the Tonnage / pc the user typed (free text; used only when it is a number)
   // Tonnage / pc worked out like SAP from the item size + Free text length, unless someone typed their own figure
@@ -2130,10 +2134,16 @@ function quoteEditor(q0) {
     const d = tr.querySelector('[data-f="description"]').value, ft = tr.querySelector('[data-f="ftext"]').value;
     const fm = tr.querySelector('[data-f="form"]')?.value || '';
     const v = sapPieceMt(d, ft, fm);
+    if (manualWt(fm)) {   // switched to Cut to Length: drop the worked-out weight, and the Qty too if it was only that figure
+      const tp = tr.querySelector('[data-f="tpc"]'), qy = tr.querySelector('[data-f="qty"]'), n = Number(tr.querySelector('[data-f="nos"]').value), t = Number(qtyText(tp.value));
+      if (t > 0 && n > 0 && Math.abs(Number(qtyText(qy.value)) - t * n) < 0.001) { qy.value = ''; recalc(); }
+      tp.value = '';
+    }
     if (v) { tr.querySelector('[data-f="tpc"]').value = String(v); convert(tr, 'tpc'); recalc(); }
     const w = tr.querySelector('[data-wt]'); if (w) w.textContent = wtText(d, ft, tr.querySelector('[data-f="nos"]').value, fm); lenMark(tr);
   }
   function convert(tr, f) {
+    if (manualWt(tr.querySelector('[data-f="form"]')?.value)) return;   // Cut to Length: Qty and Nos stay as typed
     const t = Number(qtyText(tr.querySelector('[data-f="tpc"]').value)), uom = tr.querySelector('[data-f="uom"]').value; if (!(t > 0) || !isMtUnit(uom)) return;
     const n = tr.querySelector('[data-f="nos"]'), qy = tr.querySelector('[data-f="qty"]');
     if ((f === 'nos' || f === 'tpc') && Number(n.value) > 0) qy.value = q3(t * Number(n.value));
