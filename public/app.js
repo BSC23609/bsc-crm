@@ -3698,7 +3698,7 @@ async function viewVisits() {
     $('#vT2').innerHTML = rows.length ? `<div class="tw"><table><tr><th>When</th><th>Visit</th><th>Customer</th><th>Purpose</th><th>Discussion</th><th>By</th><th>Lead</th><th>Follow-up</th></tr>
       ${rows.map(r => `<tr class="click" data-v="${r.id}"><td class="nowrap">${fdt(r.visit_at)}</td>
         <td class="nowrap"><span class="chip ${r.kind === 'site' ? 'info' : 'ok'}">${VK[r.kind]}</span>${r.kind === 'site' && r.lat ? `<div class="small"><a href="https://maps.google.com/?q=${r.lat},${r.lng}" target="_blank" rel="noopener" data-stop="1">map</a></div>` : ''}</td>
-        <td><b>${esc(r.company)}</b>${r.customer_type === 'new' ? ' <span class="chip info">new customer</span>' : ''}<div class="small muted">${esc([r.contact, r.phone, r.city].filter(Boolean).join(' · '))}</div>${r.contractor ? `<div class="small">Contractor: ${esc(r.contractor)}</div>` : ''}</td>
+        <td><b>${esc(r.company)}</b>${r.customer_type === 'new' ? ' <span class="chip info">new customer</span>' : ''}<div class="small muted">${esc([r.contact, r.phone, r.city].filter(Boolean).join(' · '))}</div>${r.contractor ? `<div class="small">👷 ${esc(r.contractor)}${r.contractor_phone ? ' · ' + esc(r.contractor_phone) : ''}</div>` : ''}${r.site_address ? `<div class="small muted">📍 ${esc(r.site_address)}</div>` : ''}</td>
         <td class="small">${esc(r.purpose || '')}${r.product ? `<div class="muted">${esc(r.product)}${r.est_mt ? ' · ' + r.est_mt + ' MT/month' : ''}</div>` : ''}</td>
         <td class="small" style="max-width:340px;white-space:pre-line">${esc((r.discussion || '').slice(0, 220))}${(r.discussion || '').length > 220 ? '…' : ''}${r.outcome ? `<div class="muted">➜ ${esc(r.outcome.slice(0, 120))}</div>` : ''}</td>
         <td class="small">${esc(staffName(r.by_email))}</td>
@@ -3729,27 +3729,38 @@ async function visitModal(v, done) {
       <div class="f"><label>Date &amp; time *</label><input id="vmAt" type="datetime-local" value="${local(v.visit_at)}"></div>
       <div class="f"><label id="vmByL">Visited by</label><select id="vmBy">${opts(S.meta.staff.map(s => [s.email, s.name || s.email]), v.by_email || S.me.key, null)}</select></div>
       <div class="f"><label>Purpose</label><select id="vmPu">${opts(M.purposes, v.purpose, '—')}</select></div>
+    </div>
+    <div class="vbox"><h3 class="vsec">🏢 Company details</h3><div class="fg">
       <div class="f" style="grid-column:1/-1;position:relative"><label>Company *</label><input id="vmC" autocomplete="off" value="${esc(v.company || '')}">
         <div id="vmCl" class="hidden" style="position:absolute;left:0;right:0;top:100%;z-index:20;background:#fff;border:1px solid #cfd7e3;border-radius:8px;box-shadow:0 8px 24px rgba(10,43,102,.15);max-height:300px;overflow:auto"></div>
         <div class="small" id="vmCi2" style="margin-top:3px"></div></div>
-      <div class="f" id="vmCoF" style="grid-column:1/-1"><label>Contractor name</label><input id="vmCo" value="${esc(v.contractor || '')}" placeholder="Contractor / builder working at the site"></div>
       <div class="f"><label>GSTIN</label><input id="vmG" maxlength="15" style="text-transform:uppercase" value="${esc(v.gstin || '')}"></div>
       <div class="f"><label>Contact person</label><input id="vmP" value="${esc(v.contact || '')}"></div>
       <div class="f"><label>Designation</label><input id="vmD" value="${esc(v.designation || '')}"></div>
       <div class="f"><label>Phone</label><input id="vmPh" inputmode="tel" value="${esc(v.phone || '')}"></div>
       <div class="f"><label>Email</label><input id="vmE" type="email" value="${esc(v.email || '')}"></div>
-      <div class="f" style="grid-column:1/-1"><label id="vmAdL">Address</label><input id="vmAd" value="${esc(v.address || '')}"></div>
+      <div class="f" style="grid-column:1/-1"><label>Company address</label><input id="vmAd" value="${esc(v.address || '')}"></div>
       <div class="f"><label>City</label><input id="vmCi" value="${esc(v.city || '')}"></div>
       <div class="f"><label>State</label><input id="vmSt" value="${esc(v.state || '')}"></div>
       <div class="f"><label>Pincode</label><input id="vmPi" maxlength="6" inputmode="numeric" value="${esc(v.pincode || '')}"></div>
       <div class="f"><label>Product interest</label><select id="vmPr">${opts(M.products, v.product, '—')}</select></div>
       <div class="f"><label>Estimated MT / month</label><input id="vmMt" type="number" min="0" step="0.5" value="${esc(v.est_mt ?? '')}"></div>
-    </div>
+    </div></div>
+    <div class="vbox" id="vmCoF"><h3 class="vsec">👷 Contractor details</h3><div class="fg">
+      <div class="f" style="grid-column:1/-1"><label>Contractor name</label><input id="vmCo" value="${esc(v.contractor || '')}" placeholder="Contractor / builder working at the site"></div>
+      <div class="f"><label>Contact person</label><input id="vmCoP" value="${esc(v.contractor_contact || '')}"></div>
+      <div class="f"><label>Phone</label><input id="vmCoPh" inputmode="tel" value="${esc(v.contractor_phone || '')}"></div>
+      <div class="f"><label>Email</label><input id="vmCoE" type="email" value="${esc(v.contractor_email || '')}"></div>
+      <div class="f"><label>GSTIN</label><input id="vmCoG" maxlength="15" style="text-transform:uppercase" value="${esc(v.contractor_gstin || '')}"></div>
+    </div></div>
+    <div class="vbox" id="vmSiF"><h3 class="vsec">📍 Site details</h3><div class="fg">
+      <div class="f" style="grid-column:1/-1"><label>Site address / project name</label><input id="vmSa" value="${esc(v.site_address || '')}" placeholder="e.g. Warehouse project, Oragadam SIPCOT"></div>
+      <div class="f" id="vmLocF" style="grid-column:1/-1"><label>Site location</label><button type="button" class="btn sm sec" id="vmLoc">📍 Add my current location</button> <span class="small muted" id="vmLocT">${v.lat ? `<a href="https://maps.google.com/?q=${v.lat},${v.lng}" target="_blank" rel="noopener">saved — open map</a>` : ''}</span></div>
+    </div></div>
     <div class="f"><label>What was discussed *</label><textarea id="vmDi" rows="4" placeholder="Requirement, sizes and grades, prices quoted, competitor rates, complaints, payment…">${esc(v.discussion || '')}</textarea></div>
     <div class="fg"><div class="f" style="grid-column:1/-1"><label>Outcome / next step</label><input id="vmOu" value="${esc(v.outcome || '')}" placeholder="e.g. send quotation for 20 MT plates, call on Monday"></div>
       <div class="f"><label>Next follow-up on <span class="muted small">(WhatsApp reminder)</span></label><input id="vmFu" type="date" value="${esc(d10(v.follow_up_at))}"></div>
       <div class="f"><label>At</label><input id="vmFt" type="time" value="${v.follow_up_ts ? new Date(v.follow_up_ts).toTimeString().slice(0, 5) : '10:00'}"></div>
-      <div class="f" id="vmLocF"><label>Site location</label><button type="button" class="btn sm sec" id="vmLoc">📍 Add my current location</button> <span class="small muted" id="vmLocT">${v.lat ? `<a href="https://maps.google.com/?q=${v.lat},${v.lng}" target="_blank" rel="noopener">saved — open map</a>` : ''}</span></div>
     </div>
     ${v.lead_id || v.id ? '' : '<div class="small muted" style="margin-bottom:8px">Saved into this customer\'s lead — matched by GSTIN, phone, email or company name; a new lead (source “Field visit”) is made if there is none.</div>'}
     <div class="err" id="vmErr"></div>
@@ -3758,14 +3769,14 @@ async function visitModal(v, done) {
   const loc = { lat: v.lat ?? null, lng: v.lng ?? null, acc: v.loc_acc ?? null };
   const setKind = k => { kind = k; $$('#vmK button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
     $('#vmKh').textContent = k === 'office' ? 'The customer came to our office.' : 'We went to the customer\'s site / factory.';
-    $('#vmByL').textContent = k === 'office' ? 'Met by' : 'Visited by'; $('#vmAdL').textContent = k === 'office' ? 'Customer address' : 'Site address';
-    $('#vmLocF').style.display = k === 'site' ? '' : 'none'; $('#vmCoF').style.display = k === 'site' ? '' : 'none'; };
+    $('#vmByL').textContent = k === 'office' ? 'Met by' : 'Visited by';
+    $('#vmCoF').style.display = $('#vmSiF').style.display = k === 'site' ? '' : 'none'; };
   setKind(kind);
   $$('#vmK button').forEach(b => b.onclick = () => setKind(b.dataset.k));
   gstAuto({ g: '#vmG', company: '#vmC', address: '#vmAd', city: '#vmCi', state: '#vmSt', pincode: '#vmPi' });
   // Existing customer: type the name (or GSTIN / phone / SAP code) and pick — everything known about them fills in
   let ctype = v.customer_type || (v.id || v.lead_id ? 'existing' : 'existing'), pick = { lead_id: v.lead_id || null, card_code: v.card_code || null };
-  const FMAP = { company: '#vmC', contact: '#vmP', designation: '#vmD', phone: '#vmPh', email: '#vmE', gstin: '#vmG', address: '#vmAd', city: '#vmCi', state: '#vmSt', pincode: '#vmPi', contractor: '#vmCo' };
+  const FMAP = { company: '#vmC', contact: '#vmP', designation: '#vmD', phone: '#vmPh', email: '#vmE', gstin: '#vmG', address: '#vmAd', city: '#vmCi', state: '#vmSt', pincode: '#vmPi', contractor: '#vmCo', contractor_contact: '#vmCoP', contractor_phone: '#vmCoPh', contractor_email: '#vmCoE', contractor_gstin: '#vmCoG', site_address: '#vmSa' };
   const setType = t => { ctype = t; $$('#vmT button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
     $('#vmTh').textContent = t === 'existing' ? 'Type the company name, GSTIN, phone or SAP code and pick the customer — their details fill in.' : 'First visit — type the details once; next time pick them under Existing customer.';
     $('#vmC').placeholder = t === 'existing' ? '🔎 Search company, GSTIN, phone or SAP code' : 'Company name';
@@ -3811,7 +3822,7 @@ async function visitModal(v, done) {
   if ($('#vmDel')) $('#vmDel').onclick = async () => { if (!confirm('Delete this visit? Its entry in the lead\'s activity is removed too.')) return; await api('/api/crm', { action: 'visit_delete', id: v.id }); closeModal(); toast('Visit deleted'); done && done(); };
   if ($('#vmGo')) $('#vmGo').onclick = async () => {
     const at = $('#vmAt').value; $('#vmErr').textContent = '';
-    const body = { action: 'visit_save', id: v.id || null, lead_id: pick.lead_id || null, card_code: pick.card_code || null, customer_type: ctype, contractor: kind === 'site' ? $('#vmCo').value : '', kind, visit_at: at ? new Date(at).toISOString() : '', by_email: $('#vmBy').value, purpose: $('#vmPu').value,
+    const body = { action: 'visit_save', id: v.id || null, lead_id: pick.lead_id || null, card_code: pick.card_code || null, customer_type: ctype, contractor: kind === 'site' ? $('#vmCo').value : '', contractor_contact: kind === 'site' ? $('#vmCoP').value : '', contractor_phone: kind === 'site' ? $('#vmCoPh').value : '', contractor_email: kind === 'site' ? $('#vmCoE').value : '', contractor_gstin: kind === 'site' ? $('#vmCoG').value : '', site_address: kind === 'site' ? $('#vmSa').value : '', kind, visit_at: at ? new Date(at).toISOString() : '', by_email: $('#vmBy').value, purpose: $('#vmPu').value,
       gstin: $('#vmG').value, company: $('#vmC').value, contact: $('#vmP').value, designation: $('#vmD').value, phone: $('#vmPh').value, email: $('#vmE').value,
       address: $('#vmAd').value, city: $('#vmCi').value, state: $('#vmSt').value, pincode: $('#vmPi').value, product: $('#vmPr').value, est_mt: $('#vmMt').value,
       discussion: $('#vmDi').value, outcome: $('#vmOu').value, follow_up_at: $('#vmFu').value, follow_up_time: $('#vmFt').value, lat: loc.lat, lng: loc.lng, loc_acc: loc.acc };

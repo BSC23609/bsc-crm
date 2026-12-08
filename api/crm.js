@@ -207,7 +207,7 @@ export default route(async (req, res) => {
   if (b.action === 'visit_lookup') {   // existing customer for a field visit: earlier visits, leads and SAP customers, merged per company
     const q = clean(b.q, 80); if (q.replace(/\W/g, '').length < 2) return send(res, 200, { rows: [] });
     const like = '%' + q.toLowerCase().replace(/[%_]/g, '') + '%', dig = q.replace(/\D/g, '');
-    const visits = await sql`SELECT DISTINCT ON (lower(company)) company, contact, designation, phone, email, gstin, address, city, state, pincode, product, contractor, lead_id, card_code, visit_at
+    const visits = await sql`SELECT DISTINCT ON (lower(company)) company, contact, designation, phone, email, gstin, address, city, state, pincode, product, contractor, contractor_contact, contractor_phone, contractor_email, contractor_gstin, site_address, lead_id, card_code, visit_at
       FROM crm_visits WHERE lower(company) LIKE ${like} OR gstin ILIKE ${like} OR (${dig.length >= 5} AND phone LIKE ${'%' + dig + '%'}) ORDER BY lower(company), visit_at DESC LIMIT 15`;
     const leads = await sql`SELECT id AS lead_id, company, contact, designation, phone, email, gstin, address, city, state, pincode, product, card_code, stage FROM crm_leads
       WHERE NOT hidden AND broker IS NULL AND (lower(company) LIKE ${like} OR gstin ILIKE ${like} OR (${dig.length >= 5} AND phone LIKE ${'%' + dig + '%'})) ORDER BY updated_at DESC LIMIT 15`;
@@ -215,7 +215,7 @@ export default route(async (req, res) => {
         NULLIF(concat_ws(', ', NULLIF(data->>'Address', ''), NULLIF(data->>'Block', ''), NULLIF(data->>'Street', '')), '') AS address
       FROM crm_customers WHERE in_sap AND (lower(name) LIKE ${like} OR gstin ILIKE ${like} OR card_code ILIKE ${like} OR (${dig.length >= 5} AND (phone LIKE ${'%' + dig + '%'} OR data->>'Cellular' LIKE ${'%' + dig + '%'}))) ORDER BY sales365 DESC LIMIT 15`;
     const key = r => r.gstin || String(r.company || '').toLowerCase().replace(/\b(m\/?s|messrs|the|private|pvt|limited|ltd|llp)\b/g, '').replace(/[^a-z0-9]/g, '');
-    const out = new Map(), F = ['company', 'contact', 'designation', 'phone', 'email', 'gstin', 'address', 'city', 'state', 'pincode', 'product', 'contractor', 'lead_id', 'card_code'];
+    const out = new Map(), F = ['company', 'contact', 'designation', 'phone', 'email', 'gstin', 'address', 'city', 'state', 'pincode', 'product', 'contractor', 'contractor_contact', 'contractor_phone', 'contractor_email', 'contractor_gstin', 'site_address', 'lead_id', 'card_code'];
     const add = (r, src) => { const k = key(r); if (!k) return; const o = out.get(k) || { src: [] };
       for (const f of F) if ((o[f] == null || o[f] === '') && r[f] != null && r[f] !== '') o[f] = r[f];
       if (r.visit_at && !o.last_visit) o.last_visit = r.visit_at; if (r.stage && !o.stage) o.stage = r.stage; o.src.push(src); out.set(k, o); };
@@ -239,9 +239,11 @@ export default route(async (req, res) => {
       due: dateOrNull(b.follow_up_at), by: clean(b.by_email, 120).toLowerCase() || me.email,
       lat: Number.isFinite(Number(b.lat)) && b.lat !== '' && b.lat != null ? Number(b.lat) : null, lng: Number.isFinite(Number(b.lng)) && b.lng !== '' && b.lng != null ? Number(b.lng) : null,
       acc: Number.isFinite(Number(b.loc_acc)) ? Math.round(Number(b.loc_acc)) : null,
-      contractor: kind === 'site' ? clean(b.contractor, 160) || null : null, ctype: b.customer_type === 'new' ? 'new' : 'existing', card: clean(b.card_code, 40) || null
+      contractor: kind === 'site' ? clean(b.contractor, 160) || null : null, cc: kind === 'site' ? clean(b.contractor_contact, 120) || null : null, cph: kind === 'site' ? phoneDigits(b.contractor_phone) || null : null,
+      cem: kind === 'site' ? clean(b.contractor_email, 160).toLowerCase() || null : null, cg: kind === 'site' ? clean(b.contractor_gstin, 15).toUpperCase() || null : null, site: kind === 'site' ? clean(b.site_address, 400) || null : null, ctype: b.customer_type === 'new' ? 'new' : 'existing', card: clean(b.card_code, 40) || null
     };
     if (v.gstin) { const e = gstinProblem(v.gstin); if (e) return send(res, 400, { error: e }); }
+    if (v.cg) { const e = gstinProblem(v.cg); if (e) return send(res, 400, { error: 'Contractor ' + e }); }
     if (await isBrokerKey(sql, v.by)) return send(res, 400, { error: 'Pick a BSC salesperson as the person who made the visit' });
     v.ts = v.due ? followTs(v.due, b.follow_up_time || '10:00') : null;
     const KL = kind === 'site' ? 'Site visit' : 'Office visit';
@@ -255,13 +257,14 @@ export default route(async (req, res) => {
     if (!lead) {
       const nm = x => String(x || '').toLowerCase().replace(/\b(m\/?s|messrs|sri|shri|the|private|pvt|limited|ltd|llp|co|company|and|&)\b/g, ' ').replace(/[^a-z0-9]+/g, '');
       const word = x => (String(x || '').toLowerCase().replace(/\b(m\/?s|messrs|sri|shri|the)\b/g, ' ').match(/[a-z0-9]{3,}/) || [''])[0];
+      const two = x => (String(x || '').toLowerCase().replace(/\b(m\/?s|messrs|sri|shri|the)\b/g, ' ').match(/[a-z0-9]+/g) || []).slice(0, 2).join(' ');
       const cands = await sql`SELECT * FROM crm_leads WHERE NOT hidden AND broker IS NULL AND (
           (${v.gstin}::text IS NOT NULL AND gstin = ${v.gstin}) OR (${v.phone}::text IS NOT NULL AND phone = ${v.phone}) OR (${v.email}::text IS NOT NULL AND lower(email) = ${v.email})
           OR lower(regexp_replace(company, '[^a-zA-Z0-9]', '', 'g')) LIKE ${'%' + word(company) + '%'})
         ORDER BY (stage IN ('won', 'lost')), updated_at DESC LIMIT 50`;
       // GSTIN or same company name decides; phone / email alone only when the names agree or the lead has no real name yet (e.g. a WhatsApp number)
       const ok = l => (v.gstin && l.gstin === v.gstin) || (nm(l.company) && nm(l.company) === nm(company))
-        || (((v.phone && l.phone === v.phone) || (v.email && (l.email || '').toLowerCase() === v.email)) && (!/[a-z]{3}/i.test(l.company || '') || word(l.company) === word(company)));
+        || (((v.phone && l.phone === v.phone) || (v.email && (l.email || '').toLowerCase() === v.email)) && (!/[a-z]{3}/i.test(l.company || '') || two(l.company) === two(company)));
       lead = cands.find(l => v.gstin && l.gstin === v.gstin) || cands.find(ok) || null;
     }
     if (!lead) {
@@ -282,7 +285,8 @@ export default route(async (req, res) => {
     // ---- the visit shows in the lead's activity (and in Follow-ups when a follow-up date is set)
     const subject = `${KL}${v.purpose ? ' — ' + v.purpose : ''}`;
     const notes = [discussion, v.outcome ? 'Outcome / next step: ' + v.outcome : '', v.product ? 'Product: ' + v.product + (v.est ? ' · ' + v.est + ' MT/month' : '') : '',
-      v.contractor ? 'Contractor: ' + v.contractor : '', v.contact ? 'Met: ' + v.contact + (v.designation ? ' (' + v.designation + ')' : '') : '', kind === 'site' && v.address ? 'Site: ' + v.address : ''].filter(Boolean).join('\n');
+      v.contact ? 'Met: ' + v.contact + (v.designation ? ' (' + v.designation + ')' : '') : '',
+      v.contractor ? 'Contractor: ' + [v.contractor, v.cc, v.cph, v.cem, v.cg ? 'GSTIN ' + v.cg : ''].filter(Boolean).join(' · ') : '', v.site ? 'Site: ' + v.site : ''].filter(Boolean).join('\n');
     let actId = old?.activity_id || null;
     if (actId) await sql`UPDATE crm_activities SET lead_id = ${lead.id}, subject = ${subject}, notes = ${notes}, follow_up_at = ${v.due}, follow_up_ts = ${v.ts}, owner_email = ${v.by},
         reminded_at = CASE WHEN follow_up_ts IS DISTINCT FROM ${v.ts}::timestamptz THEN NULL ELSE reminded_at END, updated_at = now() WHERE id = ${actId}`;
@@ -296,6 +300,7 @@ export default route(async (req, res) => {
         discussion, outcome, follow_up_at, follow_up_ts, lat, lng, loc_acc, lead_id, activity_id, new_lead, by_email, created_by)
       VALUES (${kind}, ${v.at}, ${company}, ${v.contact}, ${v.designation}, ${v.phone}, ${v.email}, ${v.gstin}, ${v.address}, ${v.city}, ${v.state}, ${v.pincode}, ${v.purpose}, ${v.product}, ${v.est},
         ${discussion}, ${v.outcome}, ${v.due}, ${v.ts}, ${v.lat}, ${v.lng}, ${v.acc}, ${lead.id}, ${actId}, ${made}, ${v.by}, ${me.email}) RETURNING id`;
+    await sql`UPDATE crm_visits SET contractor_contact = ${v.cc}, contractor_phone = ${v.cph}, contractor_email = ${v.cem}, contractor_gstin = ${v.cg}, site_address = ${v.site} WHERE id = ${id}`;
     await sql`UPDATE crm_visits SET contractor = ${v.contractor}, customer_type = ${v.ctype}, card_code = COALESCE(${v.card}, card_code) WHERE id = ${id}`;
     if (v.card) await sql`UPDATE crm_leads SET card_code = COALESCE(card_code, ${v.card}) WHERE id = ${lead.id}`;
     await audit(me.email, 'visit_save', { id, kind, lead: lead.id, new_lead: made });

@@ -597,6 +597,7 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_visits ADD COLUMN IF NOT EXISTS contractor TEXT`;
     await sql`ALTER TABLE crm_visits ADD COLUMN IF NOT EXISTS customer_type TEXT`;
     await sql`ALTER TABLE crm_visits ADD COLUMN IF NOT EXISTS card_code TEXT`;
+    for (const col of ['contractor_contact', 'contractor_phone', 'contractor_email', 'contractor_gstin', 'site_address']) await sql.query(`ALTER TABLE crm_visits ADD COLUMN IF NOT EXISTS ${col} TEXT`);
     await sql`CREATE INDEX IF NOT EXISTS crm_leads_review ON crm_leads(review) WHERE review IS NOT NULL`;
     const [mh] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_hide_auto_leads', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (mh) await sql`UPDATE crm_leads SET hidden = true WHERE notes ~ 'Enquiry ENQ-[0-9]{2}-[0-9]+ [(]' AND COALESCE(created_by, '') NOT IN ('WHATSAPP', 'WEB', 'GADS') AND broker IS NULL`;
