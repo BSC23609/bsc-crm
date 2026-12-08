@@ -1523,16 +1523,17 @@ async function sapSoXlsx(q) {
     const cut = String(l.ftext || '').match(/^\s*x?\s*(\d{3,5})\b/i);   // free text "X6300" = cut length
     put(r, 'Length', cut ? Number(cut[1]) : n0(it.length));
     return r; };
-  const X = await excel(), wb = new X.Workbook();
-  // one sheet: SAP's column headers on row 1, the lines underneath — select from A1 and paste; SAP checks the headers, then pastes the values
-  const ws = wb.addWorksheet('SAP SO lines', { views: [{ state: 'frozen', ySplit: 1, xSplit: 2 }] });
-  const hr = ws.getRow(1); hr.values = SAP_SO_COLS;
-  const KEYC = ['Item No.', 'Item Description', 'Quantity', 'Nos', 'Unit Price', 'Whse', 'Loc.', 'Discount %', 'Tax Code', 'Total (LC)', 'Remarks'];
-  hr.eachCell((c, n) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: n <= KEYC.length ? 'FF0A2B66' : 'FF5B6574' } }; });
-  lines.forEach((l, i) => { const r = ws.getRow(i + 2); r.values = row(l);
-    const fmt = (h, f) => { const i = SAP_SO_COLS.indexOf(h); if (i >= 0) r.getCell(i + 1).numFmt = f; }; fmt('Quantity', '0.000'); fmt('Nos', '0'); fmt('Unit Price', '0.00'); fmt('RATE', '0.00');
-    if (!l.item_code) { r.getCell(2).font = { bold: true, color: { argb: 'FFB42318' } }; r.getCell(2).note = 'Not linked to a SAP item — pick the SAP item in the quotation before pasting'; } });
-  SAP_SO_COLS.forEach((h, i) => ws.getColumn(i + 1).width = [16, 44, 11, 7, 11, 8, 8, 10, 10, 11, 14][i] || Math.max(9, Math.min(22, String(h).length + 2)));
+  // The download IS BSC's own SAP SO template (public/templates/sap_so_headers.xlsx, exported from SAP): its header row stays as it is
+  // and the lines go underneath, in the template's column order. To follow a new SAP layout, replace that file — nothing else changes.
+  const X = await excel(); let wb = new X.Workbook(), ws = null;
+  try { const t = await fetch('/templates/sap_so_headers.xlsx?v=' + APP_V, { cache: 'no-cache' }); if (!t.ok) throw new Error(t.status); await wb.xlsx.load(await t.arrayBuffer()); ws = wb.worksheets[0]; }
+  catch { wb = new X.Workbook(); ws = wb.addWorksheet('Sheet1'); ws.getRow(1).values = SAP_SO_COLS; }
+  const HDR = []; ws.getRow(1).eachCell({ includeEmpty: true }, (c, n) => { HDR[n - 1] = c.value == null ? '' : String(c.value).trim(); });
+  // template column → the same header in the CRM's list (2nd "Quantity" in the template ↔ 2nd "Quantity" in the list, and so on)
+  const seen = {}, src = HDR.map(h => { const k = seen[h] = (seen[h] || 0) + 1; let i = -1; for (let n = 0, j = 0; n < k; n++) { i = SAP_SO_COLS.indexOf(h, j); if (i < 0) break; j = i + 1; } return h ? i : -1; });
+  const unknown = HDR.filter((h, i) => h && src[i] < 0);
+  if (unknown.length) console.warn('SAP SO template columns the CRM does not fill:', unknown);
+  lines.forEach((l, k) => { const full = row(l), out = src.map(i => (i >= 0 ? full[i] : null)); ws.getRow(k + 2).values = out; });
   const buf = await wb.xlsx.writeBuffer();
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
   a.download = `${(q.ref || 'quotation').replace(/[^\w.-]+/g, '-')} SAP SO lines.xlsx`; document.body.appendChild(a); a.click(); a.remove();
