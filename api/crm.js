@@ -1,6 +1,7 @@
 import { arStatementPdf } from './_ar_pdf.js';
 import crypto from 'node:crypto';
 // Activities & follow-ups, leads pipeline, dashboard.
+import { claudeMessages } from './_ai.js';
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES, isBroker, isBrokerKey, brokerOwner } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
@@ -305,6 +306,35 @@ export default route(async (req, res) => {
     if (v.card) await sql`UPDATE crm_leads SET card_code = COALESCE(card_code, ${v.card}) WHERE id = ${lead.id}`;
     await audit(me.email, 'visit_save', { id, kind, lead: lead.id, new_lead: made });
     return send(res, 200, { ok: true, id, lead_id: lead.id, new_lead: made, lead_company: lead.company });
+  }
+  if (b.action === 'visit_files') {   // files attached to one field visit (kept on the lead, tagged with the visit)
+    const rows = Number(b.id) ? await sql`SELECT id, name, size, content_type, uploaded_by, created_at FROM crm_files WHERE kind = 'lead' AND doc_type = ${'visit:' + Number(b.id)} ORDER BY created_at` : [];
+    return send(res, 200, { rows, storage: { ready: blobReady(), mode: blobMode(), access: blobAccess() } });
+  }
+  if (b.action === 'visit_ocr') {   // photo of a visiting card / letterhead / board / document → the visit form's fields
+    if (!canEdit(me)) return send(res, 403, { error: 'You have view-only access' });
+    const key = process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY;
+    if (!key) return send(res, 400, { error: 'ANTHROPIC_API_KEY is not set in Vercel — needed to read photos' });
+    const type = String(b.type || ''), data = String(b.data || '');
+    if (!/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(type)) return send(res, 400, { error: 'Only a photo (JPG/PNG) or a PDF can be read' });
+    if (!data || data.length > 4.2e6) return send(res, 400, { error: 'The file is too large to read — take the photo again or use a smaller PDF' });
+    const block = type === 'application/pdf' ? { type: 'document', source: { type: 'base64', media_type: type, data } } : { type: 'image', source: { type: 'base64', media_type: type, data } };
+    const S = { type: 'string' };
+    const TOOL = { name: 'visit_details', description: 'Details read from the photo or document', input_schema: { type: 'object', properties: {
+      doc_kind: { type: 'string', description: 'visiting_card | letterhead | name_board | purchase_order | enquiry | drawing | other' },
+      company: S, contact: { type: 'string', description: 'person name' }, designation: S, phone: { type: 'string', description: 'best mobile number, 10 digits if Indian' },
+      other_phones: S, email: S, address: { type: 'string', description: 'full address in one line, with city and pincode' }, gstin: S, website: S,
+      requirement: { type: 'string', description: 'any material / steel requirement written on it (sizes, grades, quantities), else empty' } } } };
+    const { r, d } = await claudeMessages(key, { model: process.env.VISIT_OCR_MODEL || process.env.QUOTE_AI_MODEL || 'claude-sonnet-5-5', max_tokens: 1000,
+      tools: [TOOL], tool_choice: { type: 'tool', name: TOOL.name },
+      system: 'You read photos taken by steel salespeople on customer visits in India: visiting cards, letterheads, company name boards, purchase orders, enquiry lists. Copy text exactly as printed; never guess. Leave a field empty if it is not there.',
+      messages: [{ role: 'user', content: [block, { type: 'text', text: 'Read the company and contact details from this.' }] }] }, 60000);
+    if (!r.ok) return send(res, 502, { error: `Could not read the photo (Claude ${r.status}${d?.error?.message ? ': ' + d.error.message : ''})` });
+    const x = (d.content || []).find(c => c.type === 'tool_use')?.input || {};
+    const out = {}; for (const k of ['doc_kind', 'company', 'contact', 'designation', 'other_phones', 'email', 'address', 'gstin', 'website', 'requirement']) out[k] = clean(x[k], k === 'requirement' ? 1000 : 300);
+    out.phone = phoneDigits(x.phone) || ''; out.email = out.email.toLowerCase(); out.gstin = out.gstin.toUpperCase().replace(/[^0-9A-Z]/g, '');
+    if (!Object.entries(out).some(([k, v]) => k !== 'doc_kind' && v)) return send(res, 200, { ok: false, error: 'No details could be read — take a clearer, closer photo' });
+    return send(res, 200, { ok: true, details: out });
   }
   if (b.action === 'visit_delete') {
     if (!isAdmin(me)) return send(res, 403, { error: 'Only an admin can delete a visit' });
@@ -848,7 +878,7 @@ export default route(async (req, res) => {
     let host = ''; try { host = new URL(b.url).hostname; } catch { /* bad */ }
     if (!host.endsWith('.blob.vercel-storage.com') || !String(b.pathname || '').startsWith(`lead/${id}/staff/`)) return send(res, 400, { error: 'Bad file location' });
     const [r] = await sql`INSERT INTO crm_files (kind, ref, doc_type, name, size, content_type, url, pathname, uploaded_by)
-      VALUES ('lead', ${String(id)}, 'file', ${clean(b.name, 160) || 'file'}, ${Math.max(0, Number(b.size) || 0)}, ${clean(b.type, 80) || null}, ${b.url}, ${b.pathname}, ${me.email || me.key}) RETURNING id`;
+      VALUES ('lead', ${String(id)}, ${Number(b.visit_id) ? 'visit:' + Number(b.visit_id) : 'file'}, ${clean(b.name, 160) || 'file'}, ${Math.max(0, Number(b.size) || 0)}, ${clean(b.type, 80) || null}, ${b.url}, ${b.pathname}, ${me.email || me.key}) RETURNING id`;
     await sql`INSERT INTO crm_lead_log (lead_id, who, action, note) VALUES (${id}, ${me.email || me.key}, 'file', ${clean(b.name, 160)})`;
     await sql`UPDATE crm_leads SET updated_at = now() WHERE id = ${id}`;
     return send(res, 200, { ok: true, id: r.id });

@@ -2742,7 +2742,7 @@ async function leadModal(l, d) {
 let blobMod = null;
 const leadFiles = id => fileBox('lead', id, '#lFiles', '#lFile');
 // upload picked files to a lead / enquiry (path <kind>/<id>/staff/<file>) and register them
-async function uploadFiles(kind, id, files, storage) {
+async function uploadFiles(kind, id, files, storage, extra = {}) {
   if (!storage.ready) { toast('File storage is not connected yet'); return; }
   for (const file of files) {
     if (file.size > 15 * 1024 * 1024) { toast(file.name + ' is over 15 MB'); continue; }
@@ -2751,7 +2751,7 @@ async function uploadFiles(kind, id, files, storage) {
       const up = storage.mode === 'presigned' ? blobMod.uploadPresigned : blobMod.upload;
       const safe = (file.name.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+/, '') || 'file').slice(-100);
       const blob = await up(`${kind}/${id}/staff/${safe}`, file, { access: storage.access, handleUploadUrl: '/api/upload', contentType: file.type || undefined });
-      await api('/api/crm', { action: kind + '_file_add', id, name: file.name, size: file.size, type: file.type, url: blob.url, pathname: blob.pathname });
+      await api('/api/crm', { action: kind + '_file_add', id, name: file.name, size: file.size, type: file.type, url: blob.url, pathname: blob.pathname, ...extra });
     } catch (e) { toast('Upload failed: ' + (e.message || e)); }
   }
 }
@@ -3799,6 +3799,12 @@ async function visitModal(v, done) {
       <div class="f" style="grid-column:1/-1"><label>Site address / project name</label><input id="vmSa" value="${esc(v.site_address || '')}" placeholder="e.g. Warehouse project, Oragadam SIPCOT"></div>
       <div class="f" id="vmLocF" style="grid-column:1/-1"><label>Site location</label><span class="small muted" id="vmLocT">${v.lat ? `✓ captured${v.loc_acc ? ` (±${v.loc_acc} m)` : ''} · <a href="https://maps.google.com/?q=${v.lat},${v.lng}" target="_blank" rel="noopener">open map</a>` : '📍 Your current location is captured automatically when you save — allow location if the phone asks.'}</span></div>
     </div></div>
+    <div class="vbox"><h3 class="vsec">📎 Attachments &amp; scan</h3>
+      <div class="toolbar" style="margin-bottom:6px">${ro ? '' : `<label class="btn sm" style="cursor:pointer">📷 Scan card / document<input type="file" id="vmOcr" accept="image/*,application/pdf" hidden></label>
+        <span id="vmOcrTo" class="small">Fill into <select id="vmOcrT"><option value="company">Company details</option><option value="contractor">Contractor details</option></select></span>
+        <label class="btn sm sec" style="cursor:pointer">📎 Add files<input type="file" id="vmFile" multiple hidden></label>`}</div>
+      <div class="small muted" id="vmOcrR" style="margin-bottom:6px">${ro ? '' : 'Scan a visiting card, letterhead, name board or enquiry — the details are read and filled in. Photos and files are saved with the visit and the lead.'}</div>
+      <div id="vmFiles" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px"></div></div>
     <div class="f"><label>What was discussed *</label><textarea id="vmDi" rows="4" placeholder="Requirement, sizes and grades, prices quoted, competitor rates, complaints, payment…">${esc(v.discussion || '')}</textarea></div>
     <div class="fg"><div class="f" style="grid-column:1/-1"><label>Outcome / next step</label><input id="vmOu" value="${esc(v.outcome || '')}" placeholder="e.g. send quotation for 20 MT plates, call on Monday"></div>
       <div class="f"><label>Next follow-up on <span class="muted small">(WhatsApp reminder)</span></label><input id="vmFu" type="date" value="${esc(d10(v.follow_up_at))}"></div>
@@ -3812,7 +3818,8 @@ async function visitModal(v, done) {
   const setKind = k => { kind = k; $$('#vmK button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
     $('#vmKh').textContent = k === 'office' ? 'The customer came to our office.' : 'We went to the customer\'s site / factory.';
     $('#vmByL').textContent = k === 'office' ? 'Met by' : 'Visited by';
-    $('#vmCoF').style.display = $('#vmSiF').style.display = k === 'site' ? '' : 'none'; };
+    $('#vmCoF').style.display = $('#vmSiF').style.display = k === 'site' ? '' : 'none';
+    if ($('#vmOcrTo')) { $('#vmOcrTo').style.display = k === 'site' ? '' : 'none'; if (k !== 'site') $('#vmOcrT').value = 'company'; } };
   setKind(kind);
   $$('#vmK button').forEach(b => b.onclick = () => setKind(b.dataset.k));
   // Existing customer: type the name (or GSTIN / phone / SAP code) and pick — everything known about them fills in
@@ -3860,6 +3867,53 @@ async function visitModal(v, done) {
       e => ok(e.code === 1 ? 'location permission was refused (allow location for crm.bharatsteels.in in the browser settings)' : 'location could not be found'),
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
   });
+  // ---- attachments (uploaded to the lead after saving, tagged with this visit) and OCR
+  const pend = [];   // files picked in this window, not uploaded yet
+  let saved = [], storage = { ready: false };
+  const fsz = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  const drawFiles = () => {
+    $('#vmFiles').innerHTML = saved.map(f => `<div class="card" style="margin:0;padding:6px 8px;width:150px">${/^image\//.test(f.content_type || '') ? `<a href="/api/files?id=${f.id}" target="_blank" rel="noopener"><img src="/api/files?id=${f.id}" style="width:100%;height:80px;object-fit:cover;border-radius:4px"></a>` : ''}
+        <div class="small" style="word-break:break-all"><a href="/api/files?id=${f.id}" target="_blank" rel="noopener">${esc(f.name)}</a></div><div class="small muted">saved</div></div>`).join('')
+      + pend.map((f, i) => `<div class="card" style="margin:0;padding:6px 8px;width:150px">${f.url ? `<img src="${f.url}" style="width:100%;height:80px;object-fit:cover;border-radius:4px">` : ''}
+        <div class="small" style="word-break:break-all">${esc(f.file.name)}</div><div class="small muted">${fsz(f.file.size)} · uploads on Save · <a href="#" data-px="${i}">remove</a></div></div>`).join('');
+    $$('#vmFiles [data-px]').forEach(a => a.onclick = e => { e.preventDefault(); const [x] = pend.splice(+a.dataset.px, 1); if (x?.url) URL.revokeObjectURL(x.url); drawFiles(); });
+  };
+  const addPend = files => { for (const file of files) { if (file.size > 15 * 1024 * 1024) { toast(file.name + ' is over 15 MB'); continue; }
+    pend.push({ file, url: /^image\/(jpeg|png|webp|gif)$/.test(file.type) ? URL.createObjectURL(file) : null }); } drawFiles(); };
+  api('/api/crm', { action: 'visit_files', id: v.id || 0 }).then(r => { saved = r.rows; storage = r.storage; drawFiles();
+    if (!storage.ready && !ro) $('#vmOcrR').insertAdjacentHTML('beforeend', ' <span class="err">File storage is not connected in Vercel, so files cannot be saved (scanning still works).</span>'); }).catch(() => {});
+  if ($('#vmFile')) $('#vmFile').onchange = e => { addPend([...e.target.files]); e.target.value = ''; };
+  // photo → smaller JPEG (max 1600 px) so it uploads fast and fits the reader
+  const shrink = file => new Promise(ok => { const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => { const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u); ok(c.toDataURL('image/jpeg', 0.85).split(',')[1]); };
+    img.onerror = () => { URL.revokeObjectURL(u); ok(null); }; img.src = u; });
+  const b64 = file => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => ok(null); r.readAsDataURL(file); });
+  if ($('#vmOcr')) $('#vmOcr').onchange = async e => {
+    const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+    addPend([file]);
+    const pdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (pdf && file.size > 3e6) { $('#vmOcrR').innerHTML = '<span class="err">PDF is too large to read (over 3 MB) — it is still attached.</span>'; return; }
+    $('#vmOcrR').innerHTML = '⏳ Reading the photo… (10–20 seconds)';
+    const data = pdf ? await b64(file) : await shrink(file);
+    if (!data) { $('#vmOcrR').innerHTML = '<span class="err">This photo could not be opened — try JPG or PNG. It is still attached.</span>'; return; }
+    let r; try { r = await api('/api/crm', { action: 'visit_ocr', type: pdf ? 'application/pdf' : 'image/jpeg', data, name: file.name }); } catch (er) { r = { ok: false, error: er.message }; }
+    if (!r.ok) { $('#vmOcrR').innerHTML = `<span class="err">${esc(r.error)}</span> The photo is still attached.`; return; }
+    const x = r.details, to = kind === 'site' && $('#vmOcrT').value === 'contractor' ? 'contractor' : 'company';
+    const M = to === 'contractor' ? { company: '#vmCo', contact: '#vmCoP', phone: '#vmCoPh', email: '#vmCoE' }
+      : { company: '#vmC', contact: '#vmP', phone: '#vmPh', email: '#vmE', address: '#vmAd' };
+    const L = { company: to === 'contractor' ? 'contractor name' : 'company', contact: 'contact person', phone: 'phone', email: 'email', address: 'address' };
+    const filled = [], diff = [];
+    for (const [k, sel] of Object.entries(M)) { const el = $(sel); if (!el || !x[k]) continue;
+      if (!el.value.trim()) { el.value = x[k]; el.dispatchEvent(new Event('input', { bubbles: true })); filled.push(k); } else if (el.value.trim().toLowerCase() !== x[k].toLowerCase()) diff.push(k); }
+    if (to === 'company') { if (x.gstin && !keep.gstin) keep.gstin = x.gstin; if (x.designation && !keep.designation) keep.designation = x.designation; }
+    else if (x.gstin && !keep.contractor_gstin) keep.contractor_gstin = x.gstin;
+    if (x.requirement && !$('#vmDi').value.trim()) { $('#vmDi').value = 'Requirement (from the photo): ' + x.requirement; filled.push('requirement'); }
+    $('#vmCl') && $('#vmCl').classList.add('hidden');
+    $('#vmOcrR').innerHTML = `✓ Read ${esc((x.doc_kind || 'document').replace(/_/g, ' '))}${x.company ? ': <b>' + esc(x.company) + '</b>' : ''}${x.designation ? ' · ' + esc(x.contact || '') + ' (' + esc(x.designation) + ')' : ''}${x.other_phones ? ' · other numbers ' + esc(x.other_phones) : ''}${x.website ? ' · ' + esc(x.website) : ''}.
+      ${filled.length ? 'Filled: ' + filled.map(k => L[k] || k).join(', ') + '.' : 'Nothing empty to fill.'}${diff.length ? ` <a href="#" id="vmOcrUse">Replace ${diff.map(k => L[k]).join(', ')} with what was read</a>` : ''} Check before saving.`;
+    if ($('#vmOcrUse')) $('#vmOcrUse').onclick = ev => { ev.preventDefault(); diff.forEach(k => { $(M[k]).value = x[k]; }); ev.target.remove(); };
+  };
   S.mctx = { k: 'visit' };
   if ($('#vmDel')) $('#vmDel').onclick = async () => { if (!confirm('Delete this visit? Its entry in the lead\'s activity is removed too.')) return; await api('/api/crm', { action: 'visit_delete', id: v.id }); closeModal(); toast('Visit deleted'); done && done(); };
   if ($('#vmGo')) $('#vmGo').onclick = async () => {
@@ -3872,7 +3926,9 @@ async function visitModal(v, done) {
       address: $('#vmAd').value, product: $('#vmPr').value, est_mt: $('#vmMt').value,
       discussion: $('#vmDi').value, outcome: $('#vmOu').value, follow_up_at: $('#vmFu').value, follow_up_time: $('#vmFt').value, lat: loc.lat, lng: loc.lng, loc_acc: loc.acc };
     $('#vmGo').disabled = true;
-    try { const r = await api('/api/crm', body); closeModal();
+    try { const r = await api('/api/crm', body);
+      if (pend.length) { $('#vmErr').innerHTML = `<span class="muted">Uploading ${pend.length} file(s)…</span>`; await uploadFiles('lead', r.lead_id, pend.map(x => x.file), storage, { visit_id: r.id }); }
+      closeModal();
       toast((r.new_lead ? `Visit saved — new lead #${r.lead_id} made for ${r.lead_company}` : `Visit saved — added to lead #${r.lead_id} (${r.lead_company})`) + (kind === 'site' ? (loc.lat != null ? ' · location captured' : ' · location NOT captured: ' + (locErr || '')) : ''), 6000); done && done(); }
     catch (e) { $('#vmErr').textContent = e.message; $('#vmGo').disabled = false; }
   };
