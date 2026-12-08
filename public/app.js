@@ -1486,6 +1486,8 @@ const SAP_SO_ALL = ["Item No.", "Item Description", "Free Text", "Form", "Quanti
 const SAP_SO_DEFAULT = [null, null, null, null, null, 0, 0, 0, null, null, null, null, 0, null, null, null, null, 0, null, null, null, null, 0, null, null, null, null, null, null, null, "Coil to Slitted Coil", "No", "N", "No", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, null, null, null, null, null, 0, null, null, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, null, null, 0, null, null, null, null, null, null, null, null, null, null, 0, null, null, null, null, null, null, 0, null, "RINL STRL", null, null, null, null, null, null, null, null, null, 0, null, 0, null, null, null, null, 0, null, null, 0, 0, 0, 0, null, null, null, null, null, null, null, null, null, 0, null, null, null, null, null, null, null, null, null, null, null, "PENDING", null, null, null, null, null, 0, null, 0, null, null, null, null, null, null, null, 0, 0, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null];
 const SAP_SO_COLS = SAP_SO_ALL;
 async function sapSoXlsx(q) {
+  // never build the SAP file with an old copy of the CRM: if a newer version is out, reload first (the quotation is already saved)
+  if (await checkVersion()) { toast('The CRM was just updated — reloading. Click ⤓ SAP SO Excel again after it opens.', 6000); setTimeout(() => { try { localStorage.removeItem(DRAFT_KEY); } catch {} location.reload(); }, 1500); return; }
   const lines = (q.lines || []).filter(l => (l.description || '').trim() || l.item_code).map(l => ({ ...l }));
   if (!lines.length) return toast('No item lines to export');
   // SAP drops a pasted line that has no Item No. — link hand-typed lines to the SAP item with exactly that name, and stop if any is still unlinked
@@ -1540,7 +1542,7 @@ async function sapSoXlsx(q) {
   // The download IS BSC's own SAP SO template (public/templates/sap_so_headers.xlsx, exported from SAP): its header row stays as it is
   // and the lines go underneath, in the template's column order. To follow a new SAP layout, replace that file — nothing else changes.
   const X = await excel(); let wb = new X.Workbook(), ws = null;
-  try { const t = await fetch('/templates/sap_so_headers.xlsx?v=' + APP_V, { cache: 'no-cache' }); if (!t.ok) throw new Error(t.status); await wb.xlsx.load(await t.arrayBuffer()); ws = wb.worksheets[0]; }
+  try { const t = await fetch('/templates/sap_so_headers.xlsx?t=' + Date.now(), { cache: 'no-store' }); if (!t.ok) throw new Error(t.status); await wb.xlsx.load(await t.arrayBuffer()); ws = wb.worksheets[0]; }
   catch { wb = new X.Workbook(); ws = wb.addWorksheet('Sheet1'); ws.getRow(1).values = SAP_SO_COLS; }
   const HDR = []; ws.getRow(1).eachCell({ includeEmpty: true }, (c, n) => { HDR[n - 1] = c.value == null ? '' : String(c.value).trim(); });
   // template column → the same header in the CRM's list (2nd "Quantity" in the template ↔ 2nd "Quantity" in the list, and so on)
