@@ -284,7 +284,9 @@ export async function sendQuote(sql, cfg, me, id, opt) {
   if (['superseded', 'rejected', 'expired'].includes(q.status)) throw new Error(`This quotation is ${q.status}`);
   const bad = (q.lines || []).findIndex(l => !Number(l.qty) || !Number(l.rate));
   if (bad >= 0) throw new Error(`Line ${bad + 1} has no quantity or rate — fill it in and save before sending`);
-  const to = { email: emailOk(opt.email) ? String(opt.email).trim() : q.email, phone: phoneDigits(opt.phone) || q.phone };
+  const mob = x => { const d = phoneDigits(x); return /^[6-9][0-9]{9}$/.test(d || '') ? d : null; };   // Indian 10-digit mobile only
+  const mainNums = String(opt.phone || '').split(/[,;/\n]+/).map(mob).filter(Boolean);   // "98410 12345," or two numbers in the main box both work
+  const to = { email: emailOk(opt.email) ? String(opt.email).trim() : q.email, phone: mainNums[0] || q.phone };
   const link = `${appUrl()}/q/${q.token}`;
   const out = [];
   if (opt.send_email) {
@@ -302,11 +304,17 @@ export async function sendQuote(sql, cfg, me, id, opt) {
     }
   }
   if (opt.send_wa) {
-    if (!to.phone) out.push({ via: 'whatsapp', ok: false, message: 'No mobile number' });
-    else out.push({ via: 'whatsapp', ...(await sendQuoteWhatsApp(to.phone, { name: (q.contact || 'Sir / Madam').split(' ')[0], ref: q.ref, total: q.total, valid: q.valid_until, link, proforma: q.doc_type === 'proforma' })) });
+    // main number (from the box, else the quotation's) + any additional numbers typed in the send window; each gets its own WhatsApp
+    const extra = String(opt.phone2 || '').split(/[,;/\n]+/).map(mob).filter(Boolean);
+    const nums = [...new Set([to.phone, ...mainNums.slice(1), ...extra].filter(Boolean))];
+    const bad = (String(opt.phone || '') + ',' + String(opt.phone2 || '')).split(/[,;/\n]+/).map(x => x.trim()).filter(x => x && !mob(x));
+    for (const b of bad) out.push({ via: 'whatsapp', ok: false, to: b, message: `"${b}" is not a valid mobile number` });
+    if (!nums.length) out.push({ via: 'whatsapp', ok: false, message: 'No mobile number' });
+    for (const n of nums) { const r = await sendQuoteWhatsApp(n, { name: (q.contact || 'Sir / Madam').split(' ')[0], ref: q.ref, total: q.total, valid: q.valid_until, link, proforma: q.doc_type === 'proforma' });
+      out.push({ via: 'whatsapp', to: n, ...r, message: (nums.length > 1 ? n + ': ' : '') + (r.message || '') }); }
   }
   const log = out.map(x => ({ via: x.via, ok: x.ok, message: x.message, at: new Date().toISOString(), by: me.email, by_name: me.name || '',
-    to: x.via === 'email' ? to.email || '' : to.phone || '', ...(x.via === 'whatsapp' ? { pdf: !!x.pdf } : {}) }));
+    to: x.via === 'email' ? to.email || '' : x.to || to.phone || '', ...(x.via === 'whatsapp' ? { pdf: !!x.pdf } : {}) }));
   const anyOk = out.some(x => x.ok);
   await sql`UPDATE crm_quotes SET sent_log = sent_log || ${JSON.stringify(log)}::jsonb,
     status = CASE WHEN ${anyOk} AND status = 'draft' THEN 'sent' ELSE status END,

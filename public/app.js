@@ -2396,7 +2396,8 @@ async function sendQuoteModal(id) {
   modal(`<h2>Send ${q.doc_type === 'proforma' ? 'Proforma Invoice' : 'quotation'} ${esc(q.ref)}</h2>
     <p class="small muted">${esc(q.company)} · <b>${inr2(q.total)}</b> incl. GST · valid till ${fdate(q.valid_until)}. Email carries the PDF; WhatsApp carries a link to it (template <code>bsc_quotation</code>).</p>
     <div class="fg"><div class="f"><label><input type="checkbox" id="sqE" ${q.email ? 'checked' : ''}> Email</label><input id="sqEm" value="${esc(q.email || '')}" placeholder="customer@company.com"></div>
-      <div class="f"><label><input type="checkbox" id="sqW" ${q.phone ? 'checked' : ''}> WhatsApp</label><input id="sqPh" value="${esc(q.phone || '')}" placeholder="10-digit mobile"></div></div>
+      <div class="f"><label><input type="checkbox" id="sqW" ${q.phone ? 'checked' : ''}> WhatsApp</label><input id="sqPh" value="${esc(q.phone || '')}" placeholder="10-digit mobile"></div>
+      <div class="f"></div><div class="f"><label>Additional WhatsApp number(s) <span class="muted small">— optional, separate with a comma</span></label><input id="sqPh2" inputmode="tel" placeholder="e.g. 98410 12345, 94440 67890"></div></div>
     <p class="small"><a href="${esc(q.link)}" target="_blank" rel="noopener">Preview the PDF</a> before sending.</p>
     <div id="sqR"></div><div class="err" id="sqErr"></div>
     <div class="acts"><button class="btn sec" id="sqMan" title="Opens WhatsApp on this computer / phone with the message and PDF link — no WATI template needed">💬 Open in WhatsApp (send yourself)</button><span class="sp"></span><button class="btn sec" id="sqC">Close</button><button class="btn" id="sqGo">Send</button></div>`);
@@ -2411,7 +2412,7 @@ async function sendQuoteModal(id) {
   $('#sqGo').onclick = async () => {
     $('#sqErr').textContent = ''; $('#sqGo').disabled = true;
     try {
-      const x = await api('/api/crm', { action: 'quote_send', id, send_email: $('#sqE').checked, send_wa: $('#sqW').checked, email: $('#sqEm').value, phone: $('#sqPh').value });
+      const x = await api('/api/crm', { action: 'quote_send', id, send_email: $('#sqE').checked, send_wa: $('#sqW').checked, email: $('#sqEm').value, phone: $('#sqPh').value, phone2: $('#sqPh2').value });
       $('#sqR').innerHTML = x.results.map(m => `<div class="banner ${m.ok ? 'ok' : 'bad'} small" style="margin-bottom:6px">${m.ok ? '✅' : '⚠️'} ${esc(m.message)}</div>`).join('')
         + (x.results.some(m => m.ok) ? `<p class="small">Quotation marked <b>Sent</b>${q.enquiry_id ? '; its enquiry moved to <b>Quote shared</b>' : ''}.</p>${quoteFuHtml(q, r.followup)}` : '');
       if (x.results.some(m => m.ok)) bindQuoteFu(q);
