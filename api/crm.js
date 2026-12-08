@@ -1307,6 +1307,24 @@ export default route(async (req, res) => {
       }
       await tell(owner, prev ? 'owner changed' : 'assigned');
     }
+    // Regret mail to the customer (Cc sales@bharatsteels.in by default), sent from info@ — in the customer's own mail thread when the enquiry came by mail
+    if (status === 'rejected' && (!prev || prev.status !== 'rejected') && b.regret_mail && typeof b.regret_mail === 'object') {
+      const rm = b.regret_mail, to = clean(rm.to, 400), text = cleanMulti(rm.text, 6000);
+      let r;
+      if (!/@/.test(to)) r = { ok: false, message: 'no customer email given' };
+      else if (!text) r = { ok: false, message: 'message was empty' };
+      else {
+        const [th] = await sql`SELECT m.id, m.graph_id, m.subject, m.mailbox FROM crm_mail m JOIN crm_mail_party p ON p.id = m.party_id
+            WHERE p.enquiry_id = ${id} AND m.status <> 'error' ORDER BY m.received_at DESC LIMIT 1`.catch(() => []);
+        if (th) try { await freshGraphId(sql, th, { reply: true }); } catch { th.graph_id = null; }
+        const subject = clean(rm.subject, 200) || (th?.subject ? (/^re:/i.test(th.subject) ? th.subject : 'Re: ' + th.subject) : `Your enquiry ${ref} – Bharat Steel (Chennai) Pvt. Ltd.`);
+        r = await sendPlainEmail({ to, cc: clean(rm.cc, 400) || null, subject, text, thread: th || null }).catch(err => ({ ok: false, message: err.message }));
+      }
+      notes.push({ why: 'regret_mail', to, ok: r.ok, message: r.message });
+      await sql`INSERT INTO crm_activities (enquiry_id, card_code, type, subject, notes, done, owner_email, created_by)
+        VALUES (${id}, ${card}, 'email', ${r.ok ? 'Regret mail sent to customer' : 'Regret mail NOT sent'}, ${(r.ok ? 'To ' + to + (clean(rm.cc, 400) ? ', cc ' + clean(rm.cc, 400) : '') : r.message) || null}, true, ${owner}, ${me.email})`;
+      await audit(me.email, 'enq_regret_mail', { id, ref, to, ok: r.ok });
+    }
     // Regret: tell the person the enquiry came from (Source — e.g. Vijayalakshmi, who passed it to Varsha) on WhatsApp, else by mail
     if (status === 'rejected' && (!prev || prev.status !== 'rejected')) {
       const [x] = await sql`SELECT COALESCE(transfers->0->>'from', owner_email) AS src FROM crm_enquiries WHERE id = ${id}`;

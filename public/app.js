@@ -962,7 +962,7 @@ Bharat Steel (Chennai) Pvt. Ltd.${S.me.mobile ? '\nMobile: ' + S.me.mobile.repla
       <div class="f"><label>Note <span class="muted small">(own words, required for Other)</span></label><input id="gN" maxlength="300"></div></div>
     <label style="display:block;font-weight:500;color:var(--ink);margin:4px 0 8px"><input type="checkbox" id="gM" ${S.meta.emailReady ? 'checked' : 'disabled'}> Send the regret mail from info@bharatsteels.in${S.meta.emailReady ? '' : ' <span class="muted small">(email not set up — will only be recorded)</span>'}</label>
     <div id="gMail"><div class="fg"><div class="f"><label>To</label><input id="gTo" value="${esc((p.emails && p.emails.length ? p.emails : [p.email]).filter(Boolean).join(', '))}"></div>
-      <div class="f"><label>Cc <span class="muted small">(optional)</span></label><input id="gCc" placeholder="${esc(S.me.email || '')}"></div></div>
+      <div class="f"><label>Cc <span class="muted small">(optional)</span></label><input id="gCc" value="sales@bharatsteels.in" placeholder="${esc(S.me.email || '')}"></div></div>
       <div class="f"><label>Subject</label><input id="gS" value="${esc(subj)}"></div>
       ${mails[0] ? `<p class="small muted" style="margin:-4px 0 8px">↩ Goes as a reply in the customer's mail thread (${esc(fdt(mails[0].received_at))}), with their mail quoted below.</p>` : ''}
       <div class="f"><label>Message</label><textarea id="gT" rows="13">${esc(msg(''))}</textarea></div></div>
@@ -2436,7 +2436,11 @@ async function enquiryModal(id, d, pre = {}) {
         : `<select id="eS">${opts(d.pick.map(x => [x, ENQ_L[x]]), e.status, null)}</select>`}</div></div>
     <div class="fg" id="eStageQ"><div class="f"><label>Quote value (₹) *</label><input id="eQv" type="number" min="0" value="${esc(e.quote_value ?? '')}"></div></div>
     <div class="fg" id="eStageR"><div class="f"><label>Regret reason *</label><select id="eLr">${opts(d.rejectReasons || [], e.lost_reason, '—')}</select></div>
-      <div class="f" style="grid-column:span 2"><label>Details</label><input id="eRn" value="${esc(e.reject_note || '')}" placeholder="e.g. Customer needs 2 MT, our MOQ is 5 MT"></div></div>
+      <div class="f" style="grid-column:span 2"><label>Details</label><input id="eRn" value="${esc(e.reject_note || '')}" placeholder="e.g. Customer needs 2 MT, our MOQ is 5 MT"></div>
+      ${e.status !== 'rejected' ? `<div style="grid-column:1/-1"><label style="display:block;font-weight:500;color:var(--ink);margin:4px 0 6px"><input type="checkbox" id="eRgM" ${S.meta.emailReady ? '' : 'disabled'}> 📧 Send a regret mail to the customer${S.meta.emailReady ? '' : ' <span class="muted small">(mail sending is not set up)</span>'}</label>
+        <div id="eRgBox" style="display:none"><div class="fg"><div class="f"><label>To *</label><input id="eRgTo" placeholder="customer email"></div><div class="f"><label>Cc</label><input id="eRgCc" value="sales@bharatsteels.in"></div>
+          <div class="f"><label>Subject</label><input id="eRgS"></div></div>
+          <div class="f"><label>Message <span class="muted small">(fills in from the reason — edit as needed)</span></label><textarea id="eRgT" rows="11"></textarea></div></div></div>` : ''}</div>
     <div class="fg" id="eStageO"><div class="f"><label>Customer PO / order ref</label><input id="ePo" value="${esc(e.po_ref || '')}"></div>
       <div class="f" style="grid-column:span 2"><div id="eBpNote" class="small" style="padding-top:22px"></div></div></div>
     ${(e.stage_log || []).length ? `<p class="small muted">Stage history: ${e.stage_log.map(x => `<b>${esc(ENQ_L[x.status] || x.status)}</b> ${fdt(x.at)} (${esc(x.by === 'SAP' ? 'SAP sync' : staffName(x.by))})`).join(' → ')}</p>` : ''}
@@ -2456,6 +2460,17 @@ async function enquiryModal(id, d, pre = {}) {
     $('#eBpNote').innerHTML = bp ? `✅ BP created in SAP ${fdt(e.bp_at)} — ${esc(e.card_code)}` : e.sap_status === 'existing' || linkCode ? '✅ Customer already in SAP — saving moves this to <b>BP created</b>.'
       : '⏳ After saving, the CRM watches SAP (every 15 minutes) and moves this to <b>BP created</b> as soon as the customer\'s BP appears.'; };
   stageUi(); if ($('#eS').tagName === 'SELECT') $('#eS').onchange = stageUi;
+  // regret mail to the customer (Cc sales@): the message follows the reason until someone edits it
+  if ($('#eRgM')) {
+    let edited = false;
+    const reqTxt = () => $$('.irow').map(r => [r.querySelector('.iP').value, r.querySelector('.iG').value, r.querySelector('.iS').value].map(x => x.trim()).filter(Boolean).join(' ')).filter(Boolean).join(', ');
+    const fill = () => { if (edited) return; const r = $('#eLr').value, n = $('#eRn').value.trim(), why = r === 'Other' ? n : [r, n].filter(Boolean).join(' – '), req = reqTxt();
+      $('#eRgT').value = `Dear ${$('#eP') && $('#eP').value.trim() || 'Sir / Madam'},\n\nThank you for your enquiry${req ? ` for ${req.length > 160 ? req.slice(0, 157) + '…' : req}` : ''}.\n\nWe regret to inform you that we are unable to offer for this requirement at present, as ${why ? why.charAt(0).toLowerCase() + why.slice(1) : '[reason]'}.\n\nWe value your interest in Bharat Steel (Chennai) Pvt. Ltd. and look forward to serving you for your future requirements.\n\nRegards,\n${[S.me.name, S.me.designation].filter(Boolean).join('\n')}\nBharat Steel (Chennai) Pvt. Ltd.${S.me.mobile ? '\nMobile: ' + S.me.mobile.replace(/^(\d{5})(\d{5})$/, '$1 $2') : ''}${S.me.landline ? '\nLandline: ' + S.me.landline : ''}`; };
+    $('#eRgM').onchange = () => { const on = $('#eRgM').checked; $('#eRgBox').style.display = on ? '' : 'none';
+      if (on) { if (!$('#eRgTo').value) $('#eRgTo').value = $('#eE').value.trim(); if (!$('#eRgS').value) $('#eRgS').value = `Your enquiry${e.ref ? ' ' + e.ref : ''} – Bharat Steel (Chennai) Pvt. Ltd.`; fill(); } };
+    $('#eRgT').oninput = () => { edited = true; };
+    $('#eLr').addEventListener('change', fill); $('#eRn').addEventListener('input', fill);
+  }
   if ($('#eRg')) $('#eRg').onclick = () => { $('#eS').value = 'rejected'; stageUi(); $('#eLr').scrollIntoView({ block: 'center' }); $('#eLr').focus();
     const tr = e.transfers || [], src = tr.length ? tr[0].from : e.owner_email;
     $('#eErr').textContent = ''; toast(`Pick the regret reason and click Save — ${staffName(src)} will get a message.`, 6000); };
@@ -2493,6 +2508,7 @@ async function enquiryModal(id, d, pre = {}) {
     const items = $$('.irow').map(r => ({ product: r.querySelector('.iP').value.trim(), grade: r.querySelector('.iG').value.trim(), size: r.querySelector('.iS').value.trim(),
       qty: r.querySelector('.iQ').value, unit: r.querySelector('.iU').value })).filter(x => x.product);
     if (!$('#eSo').value) { $('#eErr').textContent = 'Pick the source of the enquiry'; return; }
+    if ($('#eRgM') && $('#eRgM').checked && $('#eS').value === 'rejected' && !/@/.test($('#eRgTo').value)) { $('#eErr').textContent = 'Enter the customer\'s email for the regret mail (or untick it)'; return; }
     if ($('#eFt').value && !$('#eFd').value) { $('#eErr').textContent = 'Pick the follow-up date as well as the time'; return; }
     $('#eGo').disabled = true; $('#eErr').textContent = '';
     try {
@@ -2500,8 +2516,9 @@ async function enquiryModal(id, d, pre = {}) {
         gstin: $('#eG').value, address: $('#eA').value, city: $('#eCi').value, state: $('#eSt').value, pincode: $('#ePi').value, items, enq_date: $('#eDt').value,
         required_by: $('#eRb').value, delivery_at: $('#eDl').value, source: $('#eSo').value, source_detail: $('#eSd').value, remarks: $('#eR').value,
         owner_email: $('#eO').value, transfer_to: $('#eT2').value, transfer_note: $('#eTn').value, status: $('#eS').value, quote_value: $('#eQv').value,
-        lost_reason: $('#eLr').value, reject_note: $('#eRn').value, po_ref: $('#ePo').value, card_code: linkCode, follow_up_at: $('#eFd').value, follow_up_time: $('#eFt').value, follow_up_note: $('#eFn').value, lead_id: e.lead_id || pre.lead_id });
-      const n = (r.notified || []).map(x => x.why === 'regret' ? `${x.ok ? '💬 Regret sent to' : '⚠️ Could not tell'} ${x.to}${x.ok ? (/email/.test(x.message || '') ? ' (by email)' : '') : ': ' + x.message}` : `${x.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${x.to}${x.ok ? '' : ': ' + x.message}`).join(' · ');
+        lost_reason: $('#eLr').value, reject_note: $('#eRn').value,
+        regret_mail: $('#eRgM') && $('#eRgM').checked && $('#eS').value === 'rejected' ? { to: $('#eRgTo').value, cc: $('#eRgCc').value, subject: $('#eRgS').value, text: $('#eRgT').value } : null, po_ref: $('#ePo').value, card_code: linkCode, follow_up_at: $('#eFd').value, follow_up_time: $('#eFt').value, follow_up_note: $('#eFn').value, lead_id: e.lead_id || pre.lead_id });
+      const n = (r.notified || []).map(x => x.why === 'regret_mail' ? `${x.ok ? '📧 Regret mail sent to' : '⚠️ Regret mail NOT sent to'} ${x.to || 'customer'}${x.ok ? '' : ': ' + x.message}` : x.why === 'regret' ? `${x.ok ? '💬 Regret sent to' : '⚠️ Could not tell'} ${x.to}${x.ok ? (/email/.test(x.message || '') ? ' (by email)' : '') : ': ' + x.message}` : `${x.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${x.to}${x.ok ? '' : ': ' + x.message}`).join(' · ');
       if (pendingFiles.length && r.id) { toast(`Uploading ${pendingFiles.length} file(s)…`); const fd = await api('/api/crm', { action: 'enq_files', id: r.id }); await uploadFiles('enq', r.id, pendingFiles, fd.storage); }
       const ln = r.lead ? (r.lead.created ? ' · new lead created' : ' · linked to the existing lead') : '';
       toast(`${r.ref} saved${ln}${n ? ' — ' + n : ''}`, n && n.includes('⚠️') ? 6000 : 3500);
