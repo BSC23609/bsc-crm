@@ -581,6 +581,19 @@ export function ensureSchema() {
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS review_at TIMESTAMPTZ`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS pending_items JSONB`;
     await sql`ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT false`;
+    // Field visits: office visit (customer came to our office) / site visit (we went to the customer's site); each one is saved into a lead too
+    await sql`CREATE TABLE IF NOT EXISTS crm_visits (
+      id SERIAL PRIMARY KEY, kind TEXT NOT NULL,          -- office | site
+      visit_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      company TEXT NOT NULL, contact TEXT, designation TEXT, phone TEXT, email TEXT, gstin TEXT,
+      address TEXT, city TEXT, state TEXT, pincode TEXT,
+      purpose TEXT, product TEXT, est_mt NUMERIC(12,2), discussion TEXT, outcome TEXT,
+      follow_up_at DATE, follow_up_ts TIMESTAMPTZ,
+      lat DOUBLE PRECISION, lng DOUBLE PRECISION, loc_acc INT,
+      lead_id INT, activity_id INT, new_lead BOOLEAN NOT NULL DEFAULT false,
+      by_email TEXT, created_by TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    await sql`CREATE INDEX IF NOT EXISTS crm_visits_at ON crm_visits(visit_at DESC)`;
     await sql`CREATE INDEX IF NOT EXISTS crm_leads_review ON crm_leads(review) WHERE review IS NOT NULL`;
     const [mh] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_hide_auto_leads', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (mh) await sql`UPDATE crm_leads SET hidden = true WHERE notes ~ 'Enquiry ENQ-[0-9]{2}-[0-9]+ [(]' AND COALESCE(created_by, '') NOT IN ('WHATSAPP', 'WEB', 'GADS') AND broker IS NULL`;

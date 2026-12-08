@@ -17,6 +17,7 @@ import { blobReady, blobMode, blobAccess } from './_blob.js';
 import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote, fitUnit } from './_quotes.js';
 
 const TYPES = ['call', 'visit', 'whatsapp', 'email', 'meeting', 'complaint', 'note'];
+const VISIT_PURPOSES = ['New enquiry', 'Follow-up on quotation', 'Order discussion', 'Payment collection', 'Complaint / quality issue', 'Relationship visit', 'New customer introduction', 'Other'];
 const STAGES = ['new', 'contacted', 'quoted', 'negotiation', 'won', 'lost'];
 // Enquiry stages. bp_created is set by the CRM, never chosen by hand: when an order_received enquiry's customer is in SAP.
 const ENQ_STATUS = ['received', 'quoted', 'rejected', 'order_received', 'bp_created'];
@@ -194,6 +195,96 @@ export default route(async (req, res) => {
     const [{ n: toSort }] = await sql`SELECT COUNT(*)::int AS n FROM crm_wa_contacts WHERE status = 'pending' AND last_at > now() - interval '30 days'`;
     return send(res, 200, { rows, stages: STAGES, sources, products: cfg.products, lostReasons: cfg.lostReasons,
       categories: cfg.wati.categories.map(c => ({ key: c.key, label: c.label })), toSort, ...vq });
+  }
+  /* ---------- Field visits (office visit / site visit) — every visit is saved into a lead ---------- */
+  if (b.action === 'visits') {
+    const from = dateOrNull(b.from) || new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), to = dateOrNull(b.to) || new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+    const rows = await sql`SELECT v.*, v.est_mt::float AS est_mt, l.stage AS lead_stage, l.company AS lead_company FROM crm_visits v LEFT JOIN crm_leads l ON l.id = v.lead_id
+      WHERE (v.visit_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${from}::date AND ${to}::date ORDER BY v.visit_at DESC LIMIT 2000`;
+    const cfg = await loadConfig();
+    return send(res, 200, { rows, from, to, purposes: VISIT_PURPOSES, products: cfg.products });
+  }
+  if (b.action === 'visit_save') {
+    if (!canEdit(me)) return send(res, 403, { error: 'You have view-only access' });
+    const kind = b.kind === 'site' ? 'site' : b.kind === 'office' ? 'office' : null;
+    if (!kind) return send(res, 400, { error: 'Pick Office visit or Site visit' });
+    const company = clean(b.company, 200);
+    if (!company) return send(res, 400, { error: 'Enter the company name' });
+    const discussion = cleanMulti(b.discussion, 4000);
+    if (!discussion) return send(res, 400, { error: 'Write what was discussed' });
+    const v = {
+      at: b.visit_at && !isNaN(new Date(b.visit_at)) ? new Date(b.visit_at).toISOString() : new Date().toISOString(),
+      contact: clean(b.contact, 120) || null, designation: clean(b.designation, 100) || null, phone: phoneDigits(b.phone) || null, email: clean(b.email, 160).toLowerCase() || null,
+      gstin: clean(b.gstin, 15).toUpperCase() || null, address: clean(b.address, 400) || null, city: clean(b.city, 80) || null, state: clean(b.state, 60) || null,
+      pincode: (String(b.pincode || '').match(/[1-9][0-9]{5}/) || [null])[0], purpose: clean(b.purpose, 60) || null, product: clean(b.product, 120) || null,
+      est: b.est_mt === '' || b.est_mt == null ? null : Math.max(0, Number(b.est_mt) || 0), outcome: cleanMulti(b.outcome, 1000) || null,
+      due: dateOrNull(b.follow_up_at), by: clean(b.by_email, 120).toLowerCase() || me.email,
+      lat: Number.isFinite(Number(b.lat)) && b.lat !== '' && b.lat != null ? Number(b.lat) : null, lng: Number.isFinite(Number(b.lng)) && b.lng !== '' && b.lng != null ? Number(b.lng) : null,
+      acc: Number.isFinite(Number(b.loc_acc)) ? Math.round(Number(b.loc_acc)) : null
+    };
+    if (v.gstin) { const e = gstinProblem(v.gstin); if (e) return send(res, 400, { error: e }); }
+    if (await isBrokerKey(sql, v.by)) return send(res, 400, { error: 'Pick a BSC salesperson as the person who made the visit' });
+    v.ts = v.due ? followTs(v.due, b.follow_up_time || '10:00') : null;
+    const KL = kind === 'site' ? 'Site visit' : 'Office visit';
+    let id = Number(b.id) || null, old = null;
+    if (id) { [old] = await sql`SELECT * FROM crm_visits WHERE id = ${id}`; if (!old) return send(res, 404, { error: 'Visit not found' });
+      if (!isAdmin(me) && old.created_by !== me.email && old.by_email !== me.email) return send(res, 403, { error: 'Only the person who logged this visit (or an admin) can change it' }); }
+    // ---- the lead: the one picked, else the same customer's open lead (GSTIN, phone, email or company name), else a new lead
+    let lead = null, made = false;
+    const pick = Number(b.lead_id) || old?.lead_id || null;
+    if (pick) [lead] = await sql`SELECT * FROM crm_leads WHERE id = ${pick} AND broker IS NULL`;
+    if (!lead) {
+      const nm = x => String(x || '').toLowerCase().replace(/\b(m\/?s|messrs|sri|shri|the|private|pvt|limited|ltd|llp|co|company|and|&)\b/g, ' ').replace(/[^a-z0-9]+/g, '');
+      const word = x => (String(x || '').toLowerCase().replace(/\b(m\/?s|messrs|sri|shri|the)\b/g, ' ').match(/[a-z0-9]{3,}/) || [''])[0];
+      const cands = await sql`SELECT * FROM crm_leads WHERE NOT hidden AND broker IS NULL AND (
+          (${v.gstin}::text IS NOT NULL AND gstin = ${v.gstin}) OR (${v.phone}::text IS NOT NULL AND phone = ${v.phone}) OR (${v.email}::text IS NOT NULL AND lower(email) = ${v.email})
+          OR lower(regexp_replace(company, '[^a-zA-Z0-9]', '', 'g')) LIKE ${'%' + word(company) + '%'})
+        ORDER BY (stage IN ('won', 'lost')), updated_at DESC LIMIT 50`;
+      // GSTIN or same company name decides; phone / email alone only when the names agree or the lead has no real name yet (e.g. a WhatsApp number)
+      const ok = l => (v.gstin && l.gstin === v.gstin) || (nm(l.company) && nm(l.company) === nm(company))
+        || (((v.phone && l.phone === v.phone) || (v.email && (l.email || '').toLowerCase() === v.email)) && (!/[a-z]{3}/i.test(l.company || '') || word(l.company) === word(company)));
+      lead = cands.find(l => v.gstin && l.gstin === v.gstin) || cands.find(ok) || null;
+    }
+    if (!lead) {
+      const chk = await sapCheck(sql, { company, gstin: v.gstin, phone: v.phone, email: v.email, city: v.city, pincode: v.pincode }).catch(() => ({}));
+      [lead] = await sql`INSERT INTO crm_leads (company, contact, phone, email, city, product, est_mt, source, stage, owner_email, next_action_at, notes, created_by)
+        VALUES (${company}, ${v.contact}, ${v.phone}, ${v.email}, ${v.city}, ${v.product}, ${v.est}, 'Field visit', 'contacted', ${v.by}, ${v.due}, ${KL + ' ' + new Date(v.at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) + ': ' + discussion}, ${me.email}) RETURNING *`;
+      await sql`UPDATE crm_leads SET gstin = ${v.gstin}, address = ${v.address}, state = ${v.state}, pincode = ${v.pincode}, designation = ${v.designation}, source_detail = ${KL},
+        sap_status = ${chk.status || null}, match_basis = ${chk.basis || null}, suggest_code = ${chk.code || chk.suggest || null} WHERE id = ${lead.id}`;
+      await sql`INSERT INTO crm_lead_log (lead_id, who, action, to_owner, to_stage, note) VALUES (${lead.id}, ${me.email}, 'create', ${v.by}, 'contacted', ${KL})`.catch(() => null);
+      made = true;
+    } else {
+      // fill what the lead does not have yet; never overwrite what is there
+      await sql`UPDATE crm_leads SET contact = COALESCE(contact, ${v.contact}), phone = COALESCE(phone, ${v.phone}), email = COALESCE(email, ${v.email}), city = COALESCE(city, ${v.city}),
+        gstin = COALESCE(gstin, ${v.gstin}), address = COALESCE(address, ${v.address}), state = COALESCE(state, ${v.state}), pincode = COALESCE(pincode, ${v.pincode}),
+        designation = COALESCE(designation, ${v.designation}), product = COALESCE(product, ${v.product}), est_mt = COALESCE(est_mt, ${v.est}),
+        next_action_at = COALESCE(${v.due}, next_action_at), stage = CASE WHEN stage = 'new' THEN 'contacted' ELSE stage END, updated_at = now() WHERE id = ${lead.id}`;
+    }
+    // ---- the visit shows in the lead's activity (and in Follow-ups when a follow-up date is set)
+    const subject = `${KL}${v.purpose ? ' — ' + v.purpose : ''}`;
+    const notes = [discussion, v.outcome ? 'Outcome / next step: ' + v.outcome : '', v.product ? 'Product: ' + v.product + (v.est ? ' · ' + v.est + ' MT/month' : '') : '',
+      v.contact ? 'Met: ' + v.contact + (v.designation ? ' (' + v.designation + ')' : '') : '', kind === 'site' && v.address ? 'Site: ' + v.address : ''].filter(Boolean).join('\n');
+    let actId = old?.activity_id || null;
+    if (actId) await sql`UPDATE crm_activities SET lead_id = ${lead.id}, subject = ${subject}, notes = ${notes}, follow_up_at = ${v.due}, follow_up_ts = ${v.ts}, owner_email = ${v.by},
+        reminded_at = CASE WHEN follow_up_ts IS DISTINCT FROM ${v.ts}::timestamptz THEN NULL ELSE reminded_at END, updated_at = now() WHERE id = ${actId}`;
+    else [{ id: actId }] = await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, follow_up_at, follow_up_ts, owner_email, done, created_by)
+        VALUES (${lead.id}, 'visit', ${subject}, ${notes}, ${v.due}, ${v.ts}, ${v.by}, ${!v.due}, ${me.email}) RETURNING id`;
+    if (id) await sql`UPDATE crm_visits SET kind = ${kind}, visit_at = ${v.at}, company = ${company}, contact = ${v.contact}, designation = ${v.designation}, phone = ${v.phone}, email = ${v.email},
+        gstin = ${v.gstin}, address = ${v.address}, city = ${v.city}, state = ${v.state}, pincode = ${v.pincode}, purpose = ${v.purpose}, product = ${v.product}, est_mt = ${v.est},
+        discussion = ${discussion}, outcome = ${v.outcome}, follow_up_at = ${v.due}, follow_up_ts = ${v.ts}, lat = COALESCE(${v.lat}, lat), lng = COALESCE(${v.lng}, lng), loc_acc = COALESCE(${v.acc}, loc_acc),
+        lead_id = ${lead.id}, activity_id = ${actId}, by_email = ${v.by}, updated_at = now() WHERE id = ${id}`;
+    else [{ id }] = await sql`INSERT INTO crm_visits (kind, visit_at, company, contact, designation, phone, email, gstin, address, city, state, pincode, purpose, product, est_mt,
+        discussion, outcome, follow_up_at, follow_up_ts, lat, lng, loc_acc, lead_id, activity_id, new_lead, by_email, created_by)
+      VALUES (${kind}, ${v.at}, ${company}, ${v.contact}, ${v.designation}, ${v.phone}, ${v.email}, ${v.gstin}, ${v.address}, ${v.city}, ${v.state}, ${v.pincode}, ${v.purpose}, ${v.product}, ${v.est},
+        ${discussion}, ${v.outcome}, ${v.due}, ${v.ts}, ${v.lat}, ${v.lng}, ${v.acc}, ${lead.id}, ${actId}, ${made}, ${v.by}, ${me.email}) RETURNING id`;
+    await audit(me.email, 'visit_save', { id, kind, lead: lead.id, new_lead: made });
+    return send(res, 200, { ok: true, id, lead_id: lead.id, new_lead: made, lead_company: lead.company });
+  }
+  if (b.action === 'visit_delete') {
+    if (!isAdmin(me)) return send(res, 403, { error: 'Only an admin can delete a visit' });
+    const [x] = await sql`DELETE FROM crm_visits WHERE id = ${Number(b.id)} RETURNING activity_id`;
+    if (x?.activity_id) await sql`DELETE FROM crm_activities WHERE id = ${x.activity_id}`;
+    return send(res, 200, { ok: true });
   }
   if (b.action === 'staff') {   // people to assign work to
     const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name, email`;
