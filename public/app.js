@@ -3683,7 +3683,7 @@ async function viewVisits() {
       <input type="date" id="vF" value="${VF.from}"> <span class="muted small">to</span> <input type="date" id="vT" value="${VF.to}">
       <select id="vO">${opts([['', 'Everyone'], ['me', 'My visits'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], VF.own, null)}</select>
       <input type="search" id="vQ" placeholder="Search company, person, notes" value="${esc(VF.q)}"><span class="sp"></span>
-      ${canEdit() ? `<button class="btn" id="vNewO">+ 🏢 Office visit</button><button class="btn" id="vNewS">+ 📍 Site visit</button>` : ''}</div>
+      ${canEdit() ? `<button class="btn" id="vNew">+ Record visit</button>` : ''}</div>
     <div id="vT2"></div>`;
   const draw = () => {
     const q = VF.q.toLowerCase().trim(), mine = S.me.key;
@@ -3704,7 +3704,7 @@ async function viewVisits() {
         <td class="small">${esc(staffName(r.by_email))}</td>
         <td class="small">${r.lead_id ? `<a href="#/leads?id=${r.lead_id}" data-stop="1">#${r.lead_id}</a>${r.new_lead ? ' <span class="chip info">new</span>' : ''}${r.lead_stage ? `<div class="muted">${STAGE_L[r.lead_stage] || r.lead_stage}</div>` : ''}` : '—'}</td>
         <td class="small nowrap">${r.follow_up_at ? fdate(r.follow_up_at) : '—'}</td></tr>`).join('')}</table></div>`
-      : '<div class="empty">No visits in this period.' + (canEdit() ? ' Log one with the buttons above.' : '') + '</div>';
+      : '<div class="empty">No visits in this period.' + (canEdit() ? ' Click + Record visit to log one.' : '') + '</div>';
     $$('#vT2 tr[data-v]').forEach(tr => tr.onclick = e => { if (e.target.closest('[data-stop]')) return; visitModal(d.rows.find(r => r.id === +tr.dataset.v), viewVisits); });
   };
   draw();
@@ -3712,8 +3712,7 @@ async function viewVisits() {
   $('#vO').onchange = e => { VF.own = e.target.value; draw(); };
   $('#vQ').oninput = e => { VF.q = e.target.value; draw(); };
   $('#vF').onchange = $('#vT').onchange = () => { VF.from = $('#vF').value; VF.to = $('#vT').value; viewVisits(); };
-  if ($('#vNewO')) $('#vNewO').onclick = () => visitModal({ kind: 'office' }, viewVisits);
-  if ($('#vNewS')) $('#vNewS').onclick = () => visitModal({ kind: 'site' }, viewVisits);
+  if ($('#vNew')) $('#vNew').onclick = () => visitModal({ kind: VF.kind || 'office' }, viewVisits);
 }
 async function visitModal(v, done) {
   const M = S.vMeta || await api('/api/crm', { action: 'visits' }); S.vMeta = M;
@@ -3721,7 +3720,7 @@ async function visitModal(v, done) {
   const pad = n => String(n).padStart(2, '0');
   const local = x => { const t = x ? new Date(x) : new Date(); return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}T${pad(t.getHours())}:${pad(t.getMinutes())}`; };
   let kind = v.kind || 'site';
-  modal(`<h2>${v.id ? 'Field visit' : 'New field visit'}${v.lead_id ? ` <span class="chip">lead #${v.lead_id}</span>` : ''}</h2>
+  modal(`<h2>${v.id ? 'Field visit' : 'Record visit'}${v.lead_id ? ` <span class="chip">lead #${v.lead_id}</span>` : ''}</h2>
     <div class="f"><div class="seg" id="vmK"><button type="button" data-k="office">🏢 Office visit</button><button type="button" data-k="site">📍 Site visit</button></div>
       <div class="small muted" id="vmKh" style="margin-top:4px"></div></div>
     <div class="f"><label>Customer</label><div class="seg" id="vmT"><button type="button" data-t="existing">Existing customer</button><button type="button" data-t="new">New customer</button></div>
