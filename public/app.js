@@ -1413,7 +1413,7 @@ async function viewEnquiries() {
     <div class="toolbar"><input type="search" id="eq" placeholder="Search ref, company, contact, phone, product" value="${esc(EF.q)}">
       <select id="es">${opts([['open', 'Open (received / quote shared)'], ['all', 'All stages'], ...d.statuses.map(x => [x, ENQ_L[x]])], EF.status, null)}</select>
       <select id="eo">${opts([[S.me.key, 'My enquiries'], ...S.meta.staff.filter(x => x.email !== S.me.key).map(x => [x.email, x.name || x.email])], EF.owner, 'All owners')}</select>
-      <select id="esr">${opts(d.sources, EF.source, 'All mediums')}</select>
+      <select id="esr">${opts([...new Set([...d.sources, ...d.rows.map(r => r.source).filter(Boolean)])], EF.source, 'All mediums')}</select>
       <span class="sp"></span>${isAdmin() ? '<button class="btn sec" id="eImp" title="Record past enquiries from mail, website, Google Ads and WhatsApp">⤓ Import past enquiries</button>' : ''}${canEdit() ? '<button class="btn sec" id="eOcr" title="Read a PDF or photo of the customer\'s requirement (RFQ, BOM, PO, handwritten note, WhatsApp screenshot)">📄 From PDF / photo</button><input type="file" id="eOcrF" accept="application/pdf,image/*" hidden><button class="btn" id="eNew">+ New enquiry</button>' : ''}<button class="btn sec" id="eX">Export Excel</button></div>
     <div class="tw" id="eT"></div>`;
   let shown = [];
@@ -2456,7 +2456,7 @@ async function enquiryModal(id, d, pre = {}) {
     <div class="fg"><div class="f"><label>Enquiry date</label><input type="date" id="eDt" value="${esc(d10(e.enq_date))}"></div>
       <div class="f"><label>Required by</label><input type="date" id="eRb" value="${esc(d10(e.required_by))}"></div>
       <div class="f"><label>Delivery location</label><input id="eDl" value="${esc(e.delivery_at || '')}"></div>
-      <div class="f"><label>Medium *</label><select id="eSo">${opts(d.sources, e.source || '', '—')}</select></div>
+      <div class="f"><label>Medium *</label><select id="eSo">${opts(e.source && !d.sources.includes(e.source) ? [...d.sources, e.source] : d.sources, e.source || '', '—')}</select></div>
       <div class="f"><label>Source detail</label><input id="eSd" value="${esc(e.source_detail || '')}" placeholder="campaign / referred by / portal"></div></div>
     <div class="f"><label>Remarks</label><textarea id="eR" rows="2">${esc(e.remarks || '')}</textarea></div>
     <div class="f"><label style="display:flex;align-items:center;gap:8px">Attachments ${ed ? '<label class="btn sm sec" style="cursor:pointer;font-weight:500">📎 Add files<input type="file" id="eFile" multiple hidden></label>' : ''}

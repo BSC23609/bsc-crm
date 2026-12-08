@@ -51,8 +51,8 @@ export async function channelOwner(sql, cfg, kind) {
 export function enqSource(src = '', channel = '') {
   const s = `${src} ${channel}`.toLowerCase();
   if (/indiamart/.test(s)) return 'IndiaMART';
-  if (/google ads|gads/.test(s)) return /whatsapp/.test(s) ? 'WhatsApp' : 'Google Ads';
-  if (/whatsapp|wati/.test(s)) return 'WhatsApp';
+  if (/google ads|gads/.test(s)) return /whatsapp|wati/.test(s) ? 'WATI' : 'Google Ads';
+  if (/whatsapp|wati/.test(s)) return /campaign|broadcast/.test(s) ? 'WATI Campaign' : 'WATI';   // chats on the WATI number (Dec 2026)
   if (/paid|campaign|cpc|ads/.test(s)) return 'Website – paid campaign';
   if (/web|site|organic|form/.test(s)) return 'Website – organic';
   if (/mail/.test(s)) return 'Email';

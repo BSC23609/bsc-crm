@@ -24,7 +24,7 @@ const STAGES = ['new', 'contacted', 'quoted', 'negotiation', 'won', 'lost'];
 const ENQ_STATUS = ['received', 'quoted', 'rejected', 'order_received', 'bp_created'];
 const ENQ_PICK = ['received', 'quoted', 'rejected', 'order_received'];
 const ENQ_OPEN = ['received', 'quoted'];
-const ENQ_SOURCES = ['Phone call', 'Walk-in', 'Email', 'WhatsApp', 'Website – organic', 'Website – paid campaign', 'Google Ads', 'IndiaMART', 'Reference', 'Vijayalakshmi', 'Existing customer', 'Sales visit', 'Other'];
+const ENQ_SOURCES = ['Phone call', 'Walk-in', 'Email', 'WhatsApp', 'Website – organic', 'Website – paid campaign', 'Google Ads', 'IndiaMART', 'Reference', 'WATI', 'WATI Campaign', 'Email Campaign', 'Existing customer', 'Sales visit', 'Other'];
 // follow-up date (YYYY-MM-DD) + optional time (HH:MM, IST) -> timestamptz
 const followTs = (date, time) => (/^\d{4}-\d{2}-\d{2}$/.test(date || '') && /^\d{2}:\d{2}$/.test(time || '')) ? `${date}T${time}:00+05:30` : null;
 const dateOrNull = v => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null);
@@ -1242,9 +1242,11 @@ export default route(async (req, res) => {
     if (!staffKeys.includes(owner)) return send(res, 400, { error: 'Pick the enquiry owner from the staff list' });
     const transferTo = clean(b.transfer_to, 120).toLowerCase();
     if (transferTo && !staffKeys.includes(transferTo)) return send(res, 400, { error: 'Pick who to transfer to from the staff list' });
+    // a medium no longer offered (e.g. the old "Vijayalakshmi") stays as it is when the enquiry is saved again
+    const [{ source: oldSrc = null } = {}] = Number(b.id) && !ENQ_SOURCES.includes(b.source) ? await sql`SELECT source FROM crm_enquiries WHERE id = ${Number(b.id)}` : [];
     const v = { designation: clean(b.designation, 100) || null, email: clean(b.email, 160).toLowerCase() || null, address: clean(b.address, 400) || null,
       city: clean(b.city, 80) || null, state: clean(b.state, 60) || null, pincode: (String(b.pincode || '').match(/[1-9][0-9]{5}/) || [null])[0],
-      source: ENQ_SOURCES.includes(b.source) ? b.source : 'Other', source_detail: clean(b.source_detail, 160) || null,
+      source: ENQ_SOURCES.includes(b.source) || b.source === oldSrc ? b.source : 'Other', source_detail: clean(b.source_detail, 160) || null,
       required_by: dateOrNull(b.required_by), delivery_at: clean(b.delivery_at, 200) || null, remarks: cleanMulti(b.remarks, 4000) || null,
       quote: b.quote_value === '' || b.quote_value == null ? null : Math.max(0, Number(b.quote_value) || 0),
       lost: status === 'rejected' ? clean(b.lost_reason, 120) : null, reject_note: status === 'rejected' ? clean(b.reject_note, 300) || null : null,
