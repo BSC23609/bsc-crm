@@ -2316,7 +2316,7 @@ function quoteEditor(q0) {
     const put = (sel, v, force) => { const el = $(sel); if (!el || !v) return; if (force || !el.value.trim()) { el.value = v; el.dispatchEvent(new Event('input')); } };
     const pick = r => {
       dd.style.display = 'none'; ci.value = r.company; q.card_code = r.card_code;
-      put('#qG', r.gstin, true); put('#qA', r.address, true); put('#qCi', r.city, true); put('#qSt', r.state, true); put('#qPi', r.pincode, true);
+      put('#qG', r.gstin, true); put('#qA', String(r.address || '').replace(/"/g, '').replace(/\s*,\s*(,\s*)+/g, ', ').replace(/^[\s,]+|[\s,]+$/g, ''), true); put('#qCi', r.city, true); put('#qSt', r.state, true); put('#qPi', r.pincode, true);
       put('#qP', r.contact); put('#qM', String(r.phone || '').replace(/\D/g, '').slice(-10)); put('#qE', r.email);
       note.innerHTML = `✓ Filled from SAP customer <b>${esc(r.card_code)}</b>${r.frozen ? ' <span class="chip bad">frozen in SAP</span>' : ''} — check and change anything as needed`;
     };
