@@ -275,8 +275,8 @@ async function upsertParty(sql, M, sh, mail, x) {
   // fill only the blanks, never overwrite what staff edited; newest summary wins
   const v = {}; for (const f of FIELDS) v[f] = p[f] || (p.edited_fields.includes(f) ? p[f] : sh[f]) || null;
   const emails = [...new Set([...(p.emails || []), ...sh.emails])].slice(0, 20);
-  const seen = new Set((p.products || []).map(q => (q.item + '|' + q.size).toLowerCase()));
-  const products = [...sh.products.filter(q => !seen.has((q.item + '|' + q.size).toLowerCase())), ...(p.products || [])].slice(0, 40);
+  const seen = new Set(asList(p.products).map(q => (q.item + '|' + q.size).toLowerCase()));
+  const products = [...asList(sh.products).filter(q => !seen.has((q.item + '|' + q.size).toLowerCase())), ...asList(p.products)].slice(0, 40);
   let { sap_status: st, card_code: card, match_basis: basis, suggest_code: sug } = p;
   if (st !== 'ignored' && basis !== 'set by staff') {
     const m = matchSap(M, { gstin: v.gstin, emails, phones: [v.mobile, v.phone, ...sh.phones].map(p10).filter(Boolean), company: v.company, domain: p.domain || sh.domain });
@@ -448,6 +448,7 @@ export async function spamSweep(sql, { batches = 2 } = {}) {
   const [{ left }] = await sql`SELECT COUNT(*)::int AS left FROM crm_mail WHERE spam_checked IS NULL AND status = 'done' AND category IN ('customer_enquiry', 'customer_other', 'other', 'vendor_or_supplier') AND received_at > now() - interval '365 days'`;
   return { ok: true, checked, found, closed, left };
 }
+const asList = v => Array.isArray(v) ? v : v && typeof v === 'object' ? [v] : typeof v === 'string' && v.trim() ? [{ item: v }] : [];
 export async function runMailSync({ budgetMs = 240000, who = 'cron' } = {}) {
   const t0 = Date.now(), sql = getSql(), r = mailReady();
   if (!r.graph) return { ok: false, error: 'Mailbox not connected — add MS_TENANT_ID, MS_CLIENT_ID and MS_CLIENT_SECRET in Vercel' };

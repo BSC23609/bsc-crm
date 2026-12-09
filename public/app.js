@@ -897,7 +897,9 @@ const CAT_L = { customer_enquiry: 'Enquiry', customer_order: 'Order / PO', custo
 const catChip = c => `<span class="chip ${/complaint/.test(c || '') ? 'bad' : /order/.test(c || '') ? 'ok' : /enquiry/.test(c || '') ? 'info' : ''}">${esc(CAT_L[c] || c || '—')}</span>`;
 const sapChip = p => p.sap_status === 'existing' ? `<span class="chip ok">In SAP</span>` : p.sap_status === 'possible' ? '<span class="chip warn">Check match</span>'
   : p.sap_status === 'ignored' ? '<span class="chip">Not a customer</span>' : '<span class="chip info">New customer</span>';
-const prodText = list => (list || []).slice(0, 4).map(x => [x.item, x.grade, x.size, x.qty && (x.qty + ' ' + (x.unit || ''))].filter(Boolean).join(' ')).join(' · ');
+// products from a mail: normally a list, but one product can come as a single object or text
+const asList = v => Array.isArray(v) ? v : v && typeof v === 'object' ? [v] : typeof v === 'string' && v.trim() ? [{ item: v }] : [];
+const prodText = list => asList(list).slice(0, 4).map(x => [x.item, x.grade, x.size, x.qty && (x.qty + ' ' + (x.unit || ''))].filter(Boolean).join(' ')).join(' · ');
 function mailList(mails) {
   if (!mails.length) return '<div class="empty">No mails from this customer to info@bharatsteels.in yet.</div>';
   return `<table><tr><th>Received</th><th>From</th><th>Type</th><th>What it says</th><th>Attachments</th></tr>${mails.map(m => `<tr>
@@ -1174,7 +1176,7 @@ async function partyModal(id, done) {
         ${p.sap_status === 'ignored' ? '<button class="btn sm sec" data-sap="unignore">Undo</button>' : '<button class="btn sm sec" data-sap="ignore">Not a customer</button>'}</div>` : ''}</div>
     <div class="fg">${F.map(([f, l]) => `<div class="f" ${f === 'address' ? 'style="grid-column:1/-1"' : ''}><label>${l}${p.edited_fields.includes(f) ? ' ✎' : ''}</label>${f === 'address' ? `<textarea data-pf="${f}" rows="2" ${ed ? '' : 'disabled'}>${esc(p[f] || '')}</textarea>` : `<input data-pf="${f}" value="${esc(p[f] || '')}" ${ed ? '' : 'disabled'}>`}</div>`).join('')}</div>
     ${p.emails.length > 1 ? `<p class="small muted">All emails seen: ${esc(p.emails.join(', '))}</p>` : ''}
-    ${(p.products || []).length ? `<h3>Requirement</h3><table class="small"><tr><th>Item</th><th>Grade</th><th>Size</th><th class="n">Qty</th></tr>${p.products.map(x => `<tr><td>${esc(x.item)}</td><td>${esc(x.grade || '')}</td><td>${esc(x.size || '')}</td><td class="n">${esc([x.qty, x.unit].filter(Boolean).join(' '))}</td></tr>`).join('')}</table>` : ''}
+    ${asList(p.products).length ? `<h3>Requirement</h3><table class="small"><tr><th>Item</th><th>Grade</th><th>Size</th><th class="n">Qty</th></tr>${asList(p.products).map(x => `<tr><td>${esc(x.item)}</td><td>${esc(x.grade || '')}</td><td>${esc(x.size || '')}</td><td class="n">${esc([x.qty, x.unit].filter(Boolean).join(' '))}</td></tr>`).join('')}</table>` : ''}
     <h3>Mails</h3><div class="tw" style="max-height:300px">${mailList(mails)}</div>
     <div class="err" id="pErr"></div>
     ${p.quote_id || p.regret ? `<div class="banner" style="margin:10px 0 0">${p.quote_id ? `📄 Quotation <a href="#" id="pOq">${esc(p.quote_ref || '')}</a> ${esc(QT_L[p.quote_status] || '')} ` : ''}${p.regret ? `🙏 Regret sent ${fdt(p.regret.at)} — ${esc(p.regret.reason)}` : ''}</div>` : ''}

@@ -75,6 +75,8 @@ async function quoteLead(sql, me, quoteId) {
   return leadId;
 }
 
+// products from a mail: normally a list, but one product can come as a single object or text
+const asList = v => Array.isArray(v) ? v : v && typeof v === 'object' ? [v] : typeof v === 'string' && v.trim() ? [{ item: v }] : [];
 export default route(async (req, res) => {
   if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
   const me = await needUser(req, { broker: true });
@@ -1003,8 +1005,8 @@ export default route(async (req, res) => {
     const [p] = await sql`SELECT * FROM crm_mail_party WHERE id = ${Number(b.id)}`;
     if (!p) throw fail(404, 'Not found');
     if (p.lead_id) return send(res, 200, { ok: true, id: p.lead_id });
-    const prod = (p.products || []).slice(0, 3).map(x => [x.item, x.grade, x.size].filter(Boolean).join(' ')).join('; ');
-    const est = (p.products || []).reduce((a, x) => a + (/^(mt|ton|tons|tonne|tonnes|t)$/i.test(x.unit || '') ? Number(String(x.qty).replace(/[^\d.]/g, '')) || 0 : 0), 0);
+    const prod = asList(p.products).slice(0, 3).map(x => [x.item, x.grade, x.size].filter(Boolean).join(' ')).join('; ');
+    const est = asList(p.products).reduce((a, x) => a + (/^(mt|ton|tons|tonne|tonnes|t)$/i.test(x.unit || '') ? Number(String(x.qty).replace(/[^\d.]/g, '')) || 0 : 0), 0);
     const notes = [p.last_summary, p.gstin && 'GSTIN ' + p.gstin, p.address, p.via_portal && 'Via ' + p.via_portal, `From ${p.mails} mail(s) to info@bharatsteels.in`].filter(Boolean).join('\n');
     const [{ id }] = await sql`INSERT INTO crm_leads (company, contact, phone, email, city, segment, product, est_mt, source, stage, owner_email, next_action_at, notes, created_by)
       VALUES (${p.company || p.contact || p.email || 'Unknown'}, ${p.contact}, ${phoneDigits(p.mobile || p.phone) || null}, ${p.email}, ${p.city}, ${null}, ${clean(prod, 120) || null},
@@ -1025,7 +1027,7 @@ export default route(async (req, res) => {
       const [q] = await sql`SELECT id, ref, status, mail_id FROM crm_quotes WHERE id = ${p.quote_id}`;
       if (q && (!cur || !q.mail_id || q.mail_id === cur.id)) return send(res, 200, { existing: q });   // a newer mail since → new quotation
     }
-    const products = cur ? (cur.extracted?.products || []).map(x => ({ item: clean(x.item, 80), grade: clean(x.grade, 40), size: clean(x.size, 80), qty: clean(x.qty, 20), unit: clean(x.unit, 12) })).filter(x => x.item) : (p.products || []);
+    const products = cur ? asList(cur.extracted?.products).map(x => ({ item: clean(x.item, 80), grade: clean(x.grade, 40), size: clean(x.size, 80), qty: clean(x.qty, 20), unit: clean(x.unit, 12) })).filter(x => x.item) : asList(p.products);
     let d = p.enquiry_id ? await draftFromEnquiry(sql, cfg, p.enquiry_id) : null;   // customer details from the enquiry; its items may hold older mails too
     {
       let sapC = null;
@@ -1095,7 +1097,7 @@ export default route(async (req, res) => {
     } else {
       enq = await enquiryFromQuote(sql, me, { company: p.company || p.contact || p.email, contact: p.contact, phone: p.mobile || p.phone, email: p.email, gstin: p.gstin,
         address: p.address, city: p.city, state: p.state, pincode: p.pincode, card_code: p.card_code, mail_party_id: p.id, _status: 'rejected',
-        lines: (p.products || []).map(x => ({ description: [x.item, x.grade, x.size].filter(Boolean).join(' '), qty: Number(String(x.qty ?? '').replace(/[^\d.]/g, '')) || 0, uom: x.unit || 'MT' })) });
+        lines: asList(p.products).map(x => ({ description: [x.item, x.grade, x.size].filter(Boolean).join(' '), qty: Number(String(x.qty ?? '').replace(/[^\d.]/g, '')) || 0, uom: x.unit || 'MT' })) });
       await sql`UPDATE crm_enquiries SET lost_reason = ${reason}, reject_note = ${note} WHERE id = ${enq}`;
     }
     const regret = { reason, note, at: new Date().toISOString(), by: me.email || me.key, by_name: me.name || null, email: mail ? mail.message : 'not mailed', to: mail ? clean(b.to, 400) : null };

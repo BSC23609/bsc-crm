@@ -421,6 +421,10 @@ export function ensureSchema() {
     // lead source "Vijayalakshmi" added once to a saved source list (Dec 2026); an admin can still remove it afterwards
     await sql`UPDATE crm_config SET data = jsonb_set(jsonb_set(data, '{leadSources}', (data->'leadSources') || '["Vijayalakshmi"]'::jsonb), '{srcVijayalakshmi}', 'true'::jsonb)
       WHERE id = 1 AND jsonb_typeof(data->'leadSources') = 'array' AND NOT (data->'leadSources') ? 'Vijayalakshmi' AND NOT data ? 'srcVijayalakshmi'`;
+    // a mail read with one product as an object / text (not a list) broke the Mail tab: turn those into one-item lists
+    if ((await sql`SELECT to_regclass('crm_mail_party') AS t`)[0]?.t) await sql`UPDATE crm_mail_party SET products = CASE jsonb_typeof(products)
+        WHEN 'object' THEN jsonb_build_array(products) WHEN 'string' THEN jsonb_build_array(jsonb_build_object('item', products)) ELSE '[]'::jsonb END
+      WHERE jsonb_typeof(products) <> 'array'`.catch(() => null);
     // lead source "Email" added once to a saved source list, before "Other" (Dec 2026); an admin can still remove it afterwards
     await sql`UPDATE crm_config SET data = jsonb_set(jsonb_set(data, '{leadSources}',
         COALESCE((SELECT jsonb_agg(x ORDER BY o) FROM (SELECT x, CASE WHEN x = '"Other"'::jsonb THEN 2 ELSE 0 END * 1000 + o AS o FROM jsonb_array_elements(data->'leadSources') WITH ORDINALITY t(x, o)
