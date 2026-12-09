@@ -351,7 +351,14 @@ export default route(async (req, res) => {
     // default: from 1 Dec 2026, when the team started using the CRM (OUTSIDE_FROM to change)
     const START = process.env.OUTSIDE_FROM || '2026-12-01';
     const from = dateOrNull(b.from) || START, to = dateOrNull(b.to) || new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10);
-    const rows = await sql`SELECT o.*, o.amount::float AS amount, q.ref AS crm_quote_ref FROM crm_outside_quotes o LEFT JOIN crm_quotes q ON q.id = o.crm_quote_id
+    // a mail found in info@ (no single owner) is put against the salesperson behind it: the CRM quotation's owner, else the owner of
+    // that customer's latest enquiry / lead (by the address it was sent to); attributed = true marks those
+    const rows = await sql`SELECT o.*, o.amount::float AS amount, q.ref AS crm_quote_ref,
+        COALESCE(o.staff, q.owner_email,
+          (SELECT e.owner_email FROM crm_enquiries e WHERE e.owner_email IS NOT NULL AND lower(e.email) = ANY(string_to_array(lower(replace(o.to_addrs, ' ', '')), ',')) ORDER BY e.created_at DESC LIMIT 1),
+          (SELECT l.owner_email FROM crm_leads l WHERE l.owner_email IS NOT NULL AND lower(l.email) = ANY(string_to_array(lower(replace(o.to_addrs, ' ', '')), ',')) ORDER BY l.updated_at DESC LIMIT 1)) AS who,
+        o.staff IS NULL AS via_info
+      FROM crm_outside_quotes o LEFT JOIN crm_quotes q ON q.id = o.crm_quote_id
       WHERE (o.sent_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${from}::date AND ${to}::date ORDER BY o.sent_at DESC LIMIT 1000`;
     // quotations the CRM itself sent by email in the same period, per salesperson (for the comparison)
     const via = await sql`SELECT lower(q.owner_email) AS staff, count(DISTINCT q.id)::int AS n FROM crm_quotes q, jsonb_array_elements(q.sent_log) e
@@ -359,7 +366,12 @@ export default route(async (req, res) => {
     const boxes = await sql`SELECT * FROM crm_outside_scan ORDER BY ok, mailbox`;
     // per salesperson in the same period: enquiries they own, quotations they made
     const enq = await sql`SELECT lower(owner_email) AS staff, count(*)::int AS n FROM crm_enquiries WHERE enq_date BETWEEN ${from}::date AND ${to}::date AND owner_email IS NOT NULL GROUP BY 1`;
-    const made = await sql`SELECT lower(owner_email) AS staff, count(*)::int AS n FROM crm_quotes WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${from}::date AND ${to}::date AND owner_email IS NOT NULL GROUP BY 1`;
+    // quotations: each quotation once (its revisions R1, R2… counted separately), proforma invoices separately
+    const made = await sql`SELECT lower(owner_email) AS staff,
+        count(DISTINCT regexp_replace(upper(ref), '-R[0-9]+$', '')) FILTER (WHERE COALESCE(doc_type, 'quote') <> 'proforma')::int AS n,
+        (count(*) FILTER (WHERE COALESCE(doc_type, 'quote') <> 'proforma') - count(DISTINCT regexp_replace(upper(ref), '-R[0-9]+$', '')) FILTER (WHERE COALESCE(doc_type, 'quote') <> 'proforma'))::int AS revs,
+        count(*) FILTER (WHERE doc_type = 'proforma')::int AS pi
+      FROM crm_quotes WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${from}::date AND ${to}::date AND owner_email IS NOT NULL GROUP BY 1`;
     const staff = await sql`SELECT id, COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, role, email, mailbox FROM crm_users WHERE active AND role NOT IN ('viewer') ORDER BY name`;
     return send(res, 200, { rows, via, boxes, enq, made, staff, from, to });
   }
