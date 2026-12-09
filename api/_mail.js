@@ -399,8 +399,10 @@ export async function rereadMail(id, opt = {}) {
   let fixed = null;
   if (d?.party_id) {
     const [e] = await sql`SELECT e.id, e.ref, e.items FROM crm_enquiries e JOIN crm_mail_party p ON p.enquiry_id = e.id WHERE p.id = ${d.party_id} AND e.status = 'received'`;
-    const items = e && toItems(prodList(d.products));
-    if (e && items.length && (e.items || []).some(i => /^\s*[[{]\s*"/.test(String(i.product || '')))) {
+    const bad = i => /^\s*[[{]\s*"/.test(String(i.product || ''));
+    const kept = (e?.items || []).filter(i => !bad(i));
+    const items = e && (kept.length ? kept : toItems(prodList(d.products)));
+    if (e && items.length && (e.items || []).some(bad)) {
       const mt = items.reduce((t, i) => t + (/^mt$/i.test(i.unit || '') ? Number(i.qty) || 0 : 0), 0);
       await sql`UPDATE crm_enquiries SET items = ${JSON.stringify(items)}::jsonb, total_qty = ${mt || null}, updated_at = now() WHERE id = ${e.id}`; fixed = e.ref;
     }
