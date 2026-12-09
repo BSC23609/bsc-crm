@@ -227,6 +227,16 @@ export default route(async (req, res) => {
     const cfg = await loadConfig();
     return send(res, 200, { rows, from, to, purposes: VISIT_PURPOSES, products: cfg.products });
   }
+  if (b.action === 'sap_customer_find') {   // quotation screen: customer name / code / GSTIN / phone → SAP customers with their details (top buyers first)
+    const q = clean(b.q, 80); if (q.replace(/\W/g, '').length < 2) return send(res, 200, { rows: [] });
+    const like = '%' + q.toLowerCase().replace(/[%_]/g, '') + '%', dig = q.replace(/\D/g, '');
+    const rows = await sql`SELECT card_code, name AS company, NULLIF(data->>'CntctPrsn', '') AS contact, COALESCE(NULLIF(data->>'Cellular', ''), phone) AS phone, email, gstin, city, state,
+        NULLIF(data->>'ZipCode', '') AS pincode, NULLIF(concat_ws(', ', NULLIF(data->>'Address', ''), NULLIF(data->>'Block', ''), NULLIF(data->>'Street', '')), '') AS address, frozen
+      FROM crm_customers WHERE in_sap AND (lower(name) LIKE ${like} OR card_code ILIKE ${like} OR gstin ILIKE ${like}
+        OR (${dig.length >= 5} AND (phone LIKE ${'%' + dig + '%'} OR data->>'Cellular' LIKE ${'%' + dig + '%'})))
+      ORDER BY (lower(name) LIKE ${q.toLowerCase().replace(/[%_]/g, '') + '%'}) DESC, sales365 DESC NULLS LAST, name LIMIT 12`;
+    return send(res, 200, { rows });
+  }
   if (b.action === 'visit_lookup') {   // existing customer for a field visit: earlier visits, leads and SAP customers, merged per company
     const q = clean(b.q, 80); if (q.replace(/\W/g, '').length < 2) return send(res, 200, { rows: [] });
     const like = '%' + q.toLowerCase().replace(/[%_]/g, '') + '%', dig = q.replace(/\D/g, '');

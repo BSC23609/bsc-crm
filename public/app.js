@@ -2304,6 +2304,40 @@ function quoteEditor(q0) {
   const bindCh = () => $$('#qCh input, #qCh select').forEach(x => { x.oninput = recalc; x.onchange = recalc; }); bindCh();
   if ($('#qChAdd')) $('#qChAdd').onclick = () => { $('#qCh').insertAdjacentHTML('beforeend', chRow({ label: '', basis: 'mt', rate: '' }, $$('#qCh tr').length)); bindCh(); };
   if (ed) gstAuto({ g: '#qG', company: '#qC', address: '#qA', city: '#qCi', state: '#qSt', pincode: '#qPi', contact: '#qP', phone: '#qM', email: '#qE' });
+  // customer name → SAP customers as you type; picking one fills GSTIN, address, city, state, pincode, contact, mobile and email from SAP
+  if (ed) {
+    const ci = $('#qC'), wrap = ci.parentElement; wrap.style.position = 'relative';
+    const dd = document.createElement('div'); dd.className = 'sapdd';
+    dd.style.cssText = 'position:absolute;left:0;right:0;top:100%;z-index:50;background:#fff;border:1px solid #d0d5dd;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.12);max-height:280px;overflow:auto;display:none';
+    wrap.appendChild(dd);
+    const note = document.createElement('div'); note.className = 'small muted'; note.style.marginTop = '3px'; wrap.appendChild(note);
+    if (q.card_code) note.innerHTML = `SAP customer <b>${esc(q.card_code)}</b>`;
+    let tm = null, seq = 0, rows = [];
+    const put = (sel, v, force) => { const el = $(sel); if (!el || !v) return; if (force || !el.value.trim()) { el.value = v; el.dispatchEvent(new Event('input')); } };
+    const pick = r => {
+      dd.style.display = 'none'; ci.value = r.company; q.card_code = r.card_code;
+      put('#qG', r.gstin, true); put('#qA', r.address, true); put('#qCi', r.city, true); put('#qSt', r.state, true); put('#qPi', r.pincode, true);
+      put('#qP', r.contact); put('#qM', String(r.phone || '').replace(/\D/g, '').slice(-10)); put('#qE', r.email);
+      note.innerHTML = `✓ Filled from SAP customer <b>${esc(r.card_code)}</b>${r.frozen ? ' <span class="chip bad">frozen in SAP</span>' : ''} — check and change anything as needed`;
+    };
+    const look = async () => {
+      const t = ci.value.trim(), my = ++seq;
+      if (t.replace(/\W/g, '').length < 3) { dd.style.display = 'none'; return; }
+      let r; try { r = await api('/api/crm', { action: 'sap_customer_find', q: t }); } catch { return; }
+      if (my !== seq) return;
+      rows = r.rows || [];
+      if (!rows.length) { dd.style.display = 'none'; return; }
+      dd.innerHTML = `<div class="small muted" style="padding:6px 10px;border-bottom:1px solid #eee">SAP customers — pick one to fill the details</div>` + rows.map((x, i) => `<div data-si="${i}" style="padding:7px 10px;cursor:pointer;border-bottom:1px solid #f2f4f7">
+        <b>${esc(x.company)}</b> <span class="small muted">${esc(x.card_code)}${x.frozen ? ' · frozen' : ''}</span>
+        <div class="small muted">${esc([x.gstin, x.city, x.state].filter(Boolean).join(' · '))}</div></div>`).join('');
+      dd.style.display = '';
+      dd.querySelectorAll('[data-si]').forEach(el => { el.onmouseenter = () => el.style.background = '#f5f8ff'; el.onmouseleave = () => el.style.background = '';
+        el.onmousedown = e => { e.preventDefault(); pick(rows[+el.dataset.si]); }; });
+    };
+    ci.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(look, 300); });   // the SAP link only changes when another customer is picked
+    ci.addEventListener('blur', () => setTimeout(() => { dd.style.display = 'none'; }, 150));
+    ci.addEventListener('keydown', e => { if (e.key === 'Escape') dd.style.display = 'none'; });
+  }
   $('#qShS').onchange = () => { $('#qShB').style.display = $('#qShS').checked ? 'none' : ''; };
   // item list alone as plain text, to send for rates before the quotation is made
   if ($('#qTxt')) $('#qTxt').onclick = () => { readLines(); itemListTxt({ ref: q.ref, cust: (($('#qC') || {}).value || q.company || '').trim(),
