@@ -355,11 +355,22 @@ export default route(async (req, res) => {
     const via = await sql`SELECT lower(q.owner_email) AS staff, count(DISTINCT q.id)::int AS n FROM crm_quotes q, jsonb_array_elements(q.sent_log) e
       WHERE e->>'ok' = 'true' AND (e->>'at')::timestamptz AT TIME ZONE 'Asia/Kolkata' BETWEEN ${from}::date AND ${to}::date + 1 GROUP BY 1`;
     const boxes = await sql`SELECT * FROM crm_outside_scan ORDER BY ok, mailbox`;
-    return send(res, 200, { rows, via, boxes, from, to });
+    // per salesperson in the same period: enquiries they own, quotations they made
+    const enq = await sql`SELECT lower(owner_email) AS staff, count(*)::int AS n FROM crm_enquiries WHERE enq_date BETWEEN ${from}::date AND ${to}::date AND owner_email IS NOT NULL GROUP BY 1`;
+    const made = await sql`SELECT lower(owner_email) AS staff, count(*)::int AS n FROM crm_quotes WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${from}::date AND ${to}::date AND owner_email IS NOT NULL GROUP BY 1`;
+    const staff = await sql`SELECT id, COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, role, email, mailbox FROM crm_users WHERE active AND role NOT IN ('viewer') ORDER BY name`;
+    return send(res, 200, { rows, via, boxes, enq, made, staff, from, to });
   }
   if (b.action === 'outside_scan') {
     if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
     return send(res, 200, { ok: true, ...(await runOutsideScan({ budgetMs: 90000 })) });
+  }
+  if (b.action === 'outside_mailbox') {   // a salesperson's own Outlook address (for people who sign in with their employee code)
+    if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
+    const mb = clean(b.mailbox, 160).toLowerCase();
+    if (mb && !/^[^@\s]+@(bharatsteels\.in|metfraa\.com|crayonroofings\.com|thebharatsteelgroup\.com)$/.test(mb)) return send(res, 400, { error: 'Enter the person\'s company mailbox (…@bharatsteels.in)' });
+    await sql`UPDATE crm_users SET mailbox = ${mb || null} WHERE id = ${Number(b.id)}`;
+    return send(res, 200, { ok: true });
   }
   if (b.action === 'outside_mark') {
     if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });

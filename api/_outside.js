@@ -18,9 +18,11 @@ const HINT_BODY = /(quotation|our offer|revised offer|proforma|per\s*(mt|ton|ton
 const REF = /\b(QT|PI)-\d{2}-\d{3,5}(-R\d+)?\b/i;
 
 async function mailboxes(sql) {
-  const users = await sql`SELECT lower(email) AS email, name FROM crm_users WHERE active AND email ~* '@bharatsteels[.]in$' ORDER BY name`;
+  // each active staff member's own Outlook box: the "Mailbox" set on Admin → Quotes outside CRM, else their sign-in email
+  const users = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, lower(COALESCE(NULLIF(mailbox, ''), email)) AS box
+    FROM crm_users WHERE active AND role NOT IN ('viewer') ORDER BY name`;
   const info = (env('MAIL_MAILBOX') || 'info@bharatsteels.in').toLowerCase();
-  const list = users.map(u => ({ box: u.email, staff: u.email, name: u.name }));
+  const list = users.filter(u => /@(bharatsteels\.in|metfraa\.com|crayonroofings\.com|thebharatsteelgroup\.com)$/.test(u.box || '')).map(u => ({ box: u.box, staff: u.k, name: u.name }));
   if (!list.some(x => x.box === info)) list.unshift({ box: info, staff: null, name: 'info@ (shared)' });
   return list;
 }

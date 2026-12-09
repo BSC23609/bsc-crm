@@ -3327,11 +3327,23 @@ async function viewAdmin() {
     const load = async () => {
       $('#adb').innerHTML = '<div class="empty">Loading…</div>';
       const d = await api('/api/crm', { action: 'outside_list', from: F.from, to: F.to }); F.from = d.from; F.to = d.to;
-      const nm = e => e ? staffName(e) : 'info@ (shared box)';
+      const SN = Object.fromEntries((d.staff || []).map(u => [String(u.k).toLowerCase(), u.name])), nm = e => e ? (SN[String(e).toLowerCase()] || staffName(e)) : 'info@ (shared box)';
       const rows = d.rows.filter(r => (!F.staff || (r.staff || '') === F.staff) && (F.show === 'all' || (F.show === 'open' ? r.status !== 'not_quote' : r.status === F.show)));
       const real = d.rows.filter(r => r.status !== 'not_quote');
       const per = {}; real.forEach(r => { const k = r.staff || ''; (per[k] = per[k] || { out: 0, made: 0 }).out++; if (r.crm_quote_id) per[k].made++; });
-      d.via.forEach(v => { (per[v.staff] = per[v.staff] || { out: 0, made: 0 }).via = v.n; });
+      const P = k => (per[k = String(k || '').toLowerCase()] = per[k] || { out: 0, made: 0 });
+      Object.keys(per).forEach(k => { const v = per[k]; delete per[k]; Object.assign(P(k), v); });
+      d.via.forEach(v => { P(v.staff).via = v.n; }); (d.enq || []).forEach(v => { P(v.staff).enq = v.n; }); (d.made || []).forEach(v => { P(v.staff).qm = v.n; });
+      const perRows = Object.entries(per).filter(([k, v]) => k && (v.enq || v.qm || v.via || v.out)).sort((a, b) => ((b[1].enq || 0) + (b[1].qm || 0)) - ((a[1].enq || 0) + (a[1].qm || 0)) || (b[1].out - a[1].out));
+      const SER = [['enq', 'Enquiries', '#0A2B66'], ['qm', 'Quotations made', '#2E7DD1'], ['via', 'Sent through CRM', '#1E9E6A'], ['out', 'Sent outside CRM', '#D9822B']];
+      const mx = Math.max(1, ...perRows.flatMap(([, v]) => SER.map(([f]) => v[f] || 0)));
+      const H = 180, chart = perRows.length ? `<div class="card" style="margin-top:10px;padding:14px 16px">
+          <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px">${SER.map(([, l, c]) => `<span class="small"><span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${c};vertical-align:-2px;margin-right:5px"></span>${l}</span>`).join('')}</div>
+          <div style="overflow-x:auto"><div style="display:flex;align-items:flex-end;gap:18px;min-width:${perRows.length * 92}px;border-bottom:1px solid #cfd7e3;padding:16px 4px 0">
+            ${perRows.map(([k, v]) => `<div style="flex:1;min-width:74px;display:flex;align-items:flex-end;justify-content:center;gap:3px;height:${H + 16}px">
+              ${SER.map(([f, l, c]) => `<div title="${esc(nm(k))} — ${l}: ${v[f] || 0}" style="width:14px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%">
+                <span style="font-size:10px;color:#334;line-height:14px">${v[f] || ''}</span><div style="width:100%;background:${c};border-radius:4px 4px 0 0;height:${Math.round((v[f] || 0) / mx * H)}px;min-height:${v[f] ? 2 : 0}px"></div></div>`).join('')}</div>`).join('')}</div>
+            <div style="display:flex;gap:18px;min-width:${perRows.length * 92}px;padding:6px 4px 0">${perRows.map(([k]) => `<div class="small" style="flex:1;min-width:74px;text-align:center;line-height:1.2;word-break:break-word">${esc(nm(k))}</div>`).join('')}</div></div></div>` : '';
       const bad = d.boxes.filter(b => b.ok === false);
       $('#adb').innerHTML = `<p class="small muted">The CRM sends every quotation from info@ and logs it. A price offer found in a salesperson's own <b>Sent Items</b> — or sent by hand from info@ — went out straight from Outlook, outside the CRM. The mailboxes are checked every 15 minutes; Claude confirms each one is really a quotation. WhatsApp sent from personal phones cannot be seen.</p>
         <div class="kpis"><div class="kpi"><div class="l">Sent outside the CRM</div><div class="v">${real.length}</div><div class="s">${fdate(d.from)} – ${fdate(d.to)}</div></div>
@@ -3340,8 +3352,9 @@ async function viewAdmin() {
           <div class="kpi"><div class="l">Sent through the CRM</div><div class="v">${d.via.reduce((a, v) => a + v.n, 0)}</div><div class="s">same period</div></div></div>
         ${bad.length ? `<div class="banner bad small">The CRM cannot read ${bad.length} mailbox${bad.length > 1 ? 'es' : ''}: ${bad.map(b => esc(b.mailbox)).join(', ')} — ${esc(bad[0].error || '')}. The Microsoft 365 app needs <b>Mail.Read</b> (application) for these mailboxes.</div>` : ''}
         <h3 style="margin:14px 0 6px">By salesperson</h3>
-        <div class="tw"><table><tr><th>Salesperson</th><th class="n">Through CRM</th><th class="n">Outside CRM</th><th class="n">of which not in CRM</th><th class="n">% outside</th></tr>
-          ${Object.entries(per).sort((a, b) => (b[1].out || 0) - (a[1].out || 0)).map(([k, v]) => { const t = (v.via || 0) + v.out; return `<tr class="click" data-st="${esc(k)}"><td>${esc(nm(k))}</td><td class="n">${v.via || 0}</td><td class="n"><b>${v.out}</b></td><td class="n">${v.out - v.made}</td><td class="n">${t ? Math.round(v.out * 100 / t) + '%' : '—'}</td></tr>`; }).join('') || '<tr><td colspan="5" class="muted">Nothing found yet</td></tr>'}</table></div>
+        <div class="tw"><table><tr><th>Salesperson</th><th class="n">Enquiries</th><th class="n">Quotations made</th><th class="n">Sent through CRM</th><th class="n">Sent outside CRM</th><th class="n">of which not in CRM</th><th class="n">% outside</th></tr>
+          ${perRows.map(([k, v]) => { const t = (v.via || 0) + v.out; return `<tr class="click" data-st="${esc(k)}"><td>${esc(nm(k))}</td><td class="n">${v.enq || 0}</td><td class="n">${v.qm || 0}</td><td class="n">${v.via || 0}</td><td class="n"><b>${v.out}</b></td><td class="n">${v.out - v.made}</td><td class="n">${t ? Math.round(v.out * 100 / t) + '%' : '—'}</td></tr>`; }).join('') || '<tr><td colspan="7" class="muted">Nothing in this period</td></tr>'}</table></div>
+        ${chart}
         <div class="toolbar" style="margin-top:14px"><input type="date" id="oqF" value="${F.from}"> <span class="muted small">to</span> <input type="date" id="oqT" value="${F.to}">
           <select id="oqS">${opts([['', 'Everyone'], ...[...new Set(d.rows.map(r => r.staff || ''))].map(k => [k, nm(k)])], F.staff, null)}</select>
           <select id="oqV">${opts([['open', 'To review + reviewed'], ['new', 'To review'], ['reviewed', 'Reviewed'], ['not_quote', 'Marked not a quotation'], ['all', 'All']], F.show, null)}</select><span class="sp"></span>
@@ -3356,7 +3369,14 @@ async function viewAdmin() {
             <td class="nowrap">${r.web_link ? `<a class="btn sm sec" href="${esc(r.web_link)}" target="_blank" rel="noopener" title="Opens the mail in Outlook (needs access to that mailbox)">Open</a> ` : ''}
               ${r.status !== 'reviewed' ? `<button class="btn sm" data-om="reviewed" data-id="${r.id}">Reviewed</button> ` : ''}${r.status !== 'not_quote' ? `<button class="btn sm sec" data-om="not_quote" data-id="${r.id}" title="Hide it: this mail is not a quotation">Not a quotation</button>` : `<button class="btn sm sec" data-om="new" data-id="${r.id}">Undo</button>`}</td></tr>`).join('')}</table></div>`
           : '<div class="empty">No quotations sent outside the CRM in this period.</div>'}
-        <details style="margin-top:12px"><summary class="small">Mailboxes checked (${d.boxes.length})</summary><div class="tw"><table><tr><th>Mailbox</th><th>Status</th><th>Last checked</th><th>Mails looked at</th></tr>
+        <h3 style="margin:18px 0 4px">Mailboxes to check</h3><p class="small muted" style="margin:0 0 6px">Enter each person's own Outlook address (for people who sign in with their employee code). Only mailboxes shown <b>readable</b> are really checked — a zero for anyone else means nothing yet.</p>
+        <div class="tw"><table><tr><th>Person</th><th>Outlook mailbox</th><th>Status</th><th>Last checked</th></tr>
+          ${(d.staff || []).filter(u => u.role !== 'broker' || u.email).map(u => { const box = (u.mailbox || u.email || '').toLowerCase(), b = d.boxes.find(x => x.mailbox === box);
+            return `<tr><td class="small">${esc(u.name || u.k)}</td><td><input class="mbx" data-uid="${u.id}" value="${esc(u.mailbox || u.email || '')}" placeholder="name@bharatsteels.in" style="min-width:230px"> <button class="btn sm sec" data-mbs="${u.id}">Save</button></td>
+              <td class="small">${!box ? '<span class="chip warn">no mailbox — not checked</span>' : !b ? '<span class="chip">not scanned yet</span>' : b.ok ? '<span class="chip ok">readable</span>' : `<span class="chip bad">cannot read</span> <span class="muted">${esc(b.error || '')}</span>`}</td>
+              <td class="small">${b?.scanned_at ? fdt(b.scanned_at) : '—'}</td></tr>`; }).join('')}
+          ${(() => { const b = d.boxes.find(x => /^info@/.test(x.mailbox)); return b ? `<tr><td class="small">info@ (shared)</td><td class="small">${esc(b.mailbox)}</td><td class="small">${b.ok ? '<span class="chip ok">readable</span>' : `<span class="chip bad">cannot read</span> <span class="muted">${esc(b.error || '')}</span>`}</td><td class="small">${b.scanned_at ? fdt(b.scanned_at) : '—'}</td></tr>` : ''; })()}</table></div>
+        <details style="margin-top:12px;display:none"><summary class="small">Mailboxes checked (${d.boxes.length})</summary><div class="tw"><table><tr><th>Mailbox</th><th>Status</th><th>Last checked</th><th>Mails looked at</th></tr>
           ${d.boxes.map(b => `<tr><td class="small">${esc(b.mailbox)}</td><td class="small">${b.ok ? '<span class="chip ok">readable</span>' : `<span class="chip bad">cannot read</span> <span class="muted">${esc(b.error || '')}</span>`}</td><td class="small">${b.scanned_at ? fdt(b.scanned_at) : '—'}</td><td class="small n">${b.seen || 0}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Not scanned yet — click Scan mailboxes now</td></tr>'}</table></div></details>`;
       $$('[data-st]').forEach(tr => tr.onclick = () => { F.staff = tr.dataset.st; load(); });
       $('#oqF').onchange = $('#oqT').onchange = () => { F.from = $('#oqF').value; F.to = $('#oqT').value; load(); };
@@ -3366,6 +3386,8 @@ async function viewAdmin() {
         try { const r = await api('/api/crm', { action: 'outside_scan' }); toast(`Checked ${r.boxes} mailbox(es), ${r.seen} sent mails — ${r.found} new quotation(s) found${r.errors.length ? ' · ' + r.errors.length + ' mailbox(es) could not be read' : ''}`, 7000); }
         catch (e) { toast(e.message, 6000); } load(); };
       $$('[data-om]').forEach(b => b.onclick = async () => { await api('/api/crm', { action: 'outside_mark', id: +b.dataset.id, status: b.dataset.om }); load(); });
+      $$('[data-mbs]').forEach(b => b.onclick = async () => { const inp = $(`.mbx[data-uid="${b.dataset.mbs}"]`);
+        try { await api('/api/crm', { action: 'outside_mailbox', id: +b.dataset.mbs, mailbox: inp.value.trim() }); toast('Saved — click Scan mailboxes now to check it'); load(); } catch (e) { toast(e.message, 5000); } });
     };
     return load();
   }

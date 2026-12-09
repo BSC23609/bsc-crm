@@ -580,6 +580,7 @@ export function ensureSchema() {
       is_quote BOOLEAN, confidence INT, customer TEXT, items TEXT, amount NUMERIC(14,2), reason TEXT, card_code TEXT, lead_id INT, crm_quote_id INT, crm_ref TEXT,
       status TEXT NOT NULL DEFAULT 'new', note TEXT, reviewed_by TEXT, reviewed_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`CREATE INDEX IF NOT EXISTS crm_outside_quotes_at ON crm_outside_quotes(sent_at DESC)`;
+    await sql`ALTER TABLE crm_users ADD COLUMN IF NOT EXISTS mailbox TEXT`;   // the person's own Outlook address, for the Quotes-outside-CRM scan (when they sign in by code)
     await sql`CREATE TABLE IF NOT EXISTS crm_outside_scan (mailbox TEXT PRIMARY KEY, staff TEXT, last_sent TIMESTAMPTZ, ok BOOLEAN, error TEXT, scanned_at TIMESTAMPTZ, seen INT NOT NULL DEFAULT 0)`;
     await sql`CREATE TABLE IF NOT EXISTS crm_msg_log (id BIGSERIAL PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now(), via TEXT NOT NULL, kind TEXT, to_addr TEXT, subject TEXT,
       ok BOOLEAN, status TEXT, status_at TIMESTAMPTZ, detail TEXT, ext_id TEXT)`;
