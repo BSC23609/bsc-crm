@@ -568,6 +568,15 @@ export function ensureSchema() {
     await sql`CREATE TABLE IF NOT EXISTS crm_gst_cache (gstin TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
     await sql`CREATE TABLE IF NOT EXISTS crm_msg_log (id BIGSERIAL PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now(), via TEXT NOT NULL, kind TEXT, to_addr TEXT, subject TEXT,
       ok BOOLEAN, status TEXT, status_at TIMESTAMPTZ, detail TEXT, ext_id TEXT)`;
+    // Delivery log (Dec 2026): quotation mails sent in the customer's own thread were logged as "Other" (their subject is the customer's "Re: …") —
+    // relabel the ones that match a quotation's email send (same recipient, within 3 minutes), once
+    if ((await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_dlog_kind', 'done') ON CONFLICT DO NOTHING RETURNING key`).length && (await sql`SELECT to_regclass('crm_msg_log') AS t`)[0]?.t) {
+      await sql`UPDATE crm_msg_log l SET kind = 'Quotation / Proforma', subject = l.subject || ' · ' || m.ref FROM (
+          SELECT DISTINCT ON (l2.id) l2.id, q.ref FROM crm_msg_log l2 JOIN crm_quotes q ON (q.email IS NOT NULL AND position(lower(split_part(q.email, ',', 1)) IN lower(l2.to_addr)) > 0)
+            JOIN LATERAL jsonb_array_elements(COALESCE(q.sent_log, '[]'::jsonb)) x ON x->>'via' = 'email' AND abs(extract(epoch FROM ((x->>'at')::timestamptz - l2.at))) < 180
+          WHERE l2.via = 'email' AND l2.kind = 'Other' ORDER BY l2.id) m WHERE l.id = m.id`.catch(() => null);
+      await sql`UPDATE crm_msg_log SET kind = 'Enquiry regret' WHERE via = 'email' AND kind = 'Other' AND subject ~* 'regret'`.catch(() => null);
+    }
     await sql`CREATE INDEX IF NOT EXISTS crm_msg_log_at ON crm_msg_log (at DESC)`;
     await sql`CREATE INDEX IF NOT EXISTS crm_msg_log_ext ON crm_msg_log (ext_id)`;
     await sql`CREATE TABLE IF NOT EXISTS crm_gst_sess (sid TEXT PRIMARY KEY, cookie TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now())`;

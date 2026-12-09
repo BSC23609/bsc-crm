@@ -388,19 +388,20 @@ async function mailer0(m) {
 }
 // Regret / any plain staff-written mail to a customer, from the info@ mailbox
 // thread: { id (internetMessageId), graph_id } of the customer's mail — the regret then goes as a reply in that same mail thread
-export async function sendPlainEmail({ to, cc, subject, text, replyTo, thread }) {
+export async function sendPlainEmail({ to, cc, subject, text, replyTo, thread, kind = 'Enquiry regret' }) {
   if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   if (!list.length) return { ok: false, message: 'No valid email address' };
   const ccl = String(cc || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#1E1D1D">${esc(text).replace(/\n/g, '<br>')}</div>`;
-  return sendThreaded({ list, ccl, subject, text, html, replyTo, thread });
+  return sendThreaded({ list, ccl, subject, text, html, replyTo, thread, kind });
 }
 // Send as a reply in the customer's own mail thread when we know their mail (Outlook reply via Microsoft 365,
 // else SMTP with In-Reply-To / References); a normal new mail otherwise.
 async function sendThreaded(o) {
   const r = await sendThreaded0(o);
-  await logMsg({ via: 'email', kind: subjKind(o.subject || ''), to: [...(o.list || []), ...(o.ccl || [])].join(', '), subject: o.subject, ok: r.ok, detail: r.ok ? (r.threaded ? 'in the customer\'s mail thread' : '') : r.message });
+  // kind from the caller (a quote or regret sent in the customer's thread has their subject, e.g. "Re: RFQ …", so the subject alone can't tell)
+  await logMsg({ via: 'email', kind: o.kind || subjKind(o.subject || ''), to: [...(o.list || []), ...(o.ccl || [])].join(', '), subject: o.subject + (o.logRef && !String(o.subject).includes(o.logRef) ? ` · ${o.logRef}` : ''), ok: r.ok, detail: r.ok ? (r.threaded ? 'in the customer\'s mail thread' : '') : r.message });
   return r;
 }
 async function sendThreaded0({ list, ccl = [], subject, text, html, replyTo, thread, attachments = [], fromBox = null }) {
@@ -632,6 +633,6 @@ export async function sendQuoteEmail({ to, q, pdf, link, ownerName, sig = {}, th
 </table></td></tr></table></body></html>`;
   const text = `Dear ${q.contact || 'Sir / Madam'},\n\nPlease find attached our ${q.doc_type === 'proforma' ? 'Proforma Invoice' : 'quotation'} ${q.ref} for ${q.company}, total ${inr(q.total)} incl. GST, valid till ${dmy(q.valid_until)}.${link ? '\nView: ' + link : ''}\n\nTo confirm the order or for any clarification, reply to this email${phones.length ? ' or call ' + phones.join(' / ') : ''}.\n\nRegards,\n${name}${sig.designation ? '\n' + sig.designation : ''}\nBharat Steel (Chennai) Pvt. Ltd.${sig.mobile ? '\nMobile: ' + fmtMob(sig.mobile) : ''}${sig.landline ? '\nLandline: ' + sig.landline : ''}`;
   const subject = thread?.subject ? (/^re:/i.test(thread.subject) ? thread.subject : 'Re: ' + thread.subject) : `${q.doc_type === 'proforma' ? 'Proforma Invoice' : 'Quotation'} ${q.ref} – Bharat Steel (Chennai) Pvt. Ltd.`;
-  return sendThreaded({ list, subject, text, html, thread, fromBox,
+  return sendThreaded({ list, subject, text, html, thread, fromBox, kind: 'Quotation / Proforma', logRef: q.ref,
     attachments: pdf ? [{ filename: `${q.ref} - ${String(q.company).replace(/[^\w .-]+/g, '').slice(0, 60)}.pdf`, content: pdf, contentType: 'application/pdf' }] : [] });
 }
