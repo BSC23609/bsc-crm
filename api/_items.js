@@ -178,11 +178,15 @@ const pub = (it, sc) => ({ item_code: it.item_code, name: it.name, uom: it.uom, 
 
 // Best SAP items for the customer's words. score >= 8 means product type and main size agree (safe to fill in);
 // a learned pairing (a salesperson chose this item for these exact words before) comes first with score 99.
+// TMT (Dec 2026): BSC does not deal in SAIL TMT — TMT lines go to VIZAG (RINL / VSP) TMT, never SAIL TMT
+const isTmt = it => it._p?.f === 'tmt';
+const sailTmt = it => isTmt(it) && /\bsail\b/i.test(it.name || '');
+const vizagTmt = it => isTmt(it) && /\b(vizag|rinl|vsp)\b/i.test(it.name || '');
 export async function matchItems(text, n = 3) {
   const items = await loadItems(), q = tokens(text), qa = readAttrs(text);
   if ((!q.size && !qa.f) || !items.length) return [];
   const learned = (await aliases()).get(phraseKey(text));
-  const scored = items.map(it => { const a = attrScore(qa, it._p); return [it, a.s + score(q, it) * 0.35 + (a.primary ? 0 : -2) + (it.item_code === learned ? 100 : 0)]; })
+  const scored = items.filter(it => !sailTmt(it)).map(it => { const a = attrScore(qa, it._p); return [it, a.s + score(q, it) * 0.35 + (a.primary ? 0 : -2) + (vizagTmt(it) ? 1.5 : 0) + (it.item_code === learned ? 100 : 0)]; })
     .filter(x => x[1] > 1.5).sort((a, b) => b[1] - a[1]).slice(0, n);
   return scored.map(([it, sc]) => ({ ...pub(it, Math.min(sc, 99)), ...(it.item_code === learned ? { learned: true } : {}) }));
 }
@@ -194,11 +198,12 @@ export async function searchItems(qs, n = 20) {
   const items = await loadItems();
   const words = String(qs || '').toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  const hit = items.filter(it => { const h = `${it.item_code} ${it.name} ${it.frgn_name || ''}`.toLowerCase(); return words.every(w => h.includes(w)); })
-    .sort((a, b) => (b.qty365 || 0) - (a.qty365 || 0)).slice(0, n);
+  const pool = items.filter(it => !sailTmt(it));   // no SAIL TMT at all (BSC does not deal in it)
+  const hit = pool.filter(it => { const h = `${it.item_code} ${it.name} ${it.frgn_name || ''}`.toLowerCase(); return words.every(w => h.includes(w)); })
+    .sort((a, b) => (vizagTmt(b) - vizagTmt(a)) || (b.qty365 || 0) - (a.qty365 || 0)).slice(0, n);
   if (hit.length < n) {
     const q = tokens(qs), qa = readAttrs(qs), have = new Set(hit.map(it => it.item_code));
-    if (q.size) items.filter(it => !have.has(it.item_code)).map(it => [it, attrScore(qa, it._p).s + score(q, it) * 0.35]).filter(x => x[1] > 2)
+    if (q.size) pool.filter(it => !have.has(it.item_code)).map(it => [it, attrScore(qa, it._p).s + score(q, it) * 0.35]).filter(x => x[1] > 2)
       .sort((a, b) => b[1] - a[1]).slice(0, n - hit.length).forEach(([it]) => hit.push(it));
   }
   return hit.map(it => pub(it));
