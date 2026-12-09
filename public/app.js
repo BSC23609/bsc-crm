@@ -2070,7 +2070,7 @@ function quoteEditor(q0) {
       <td><input data-f="rate" type="text" inputmode="decimal" value="${esc(l.rate || '')}" style="width:84px;text-align:right"></td>
       <td><input data-f="disc" type="number" step="0.01" min="0" max="100" value="${esc(l.disc || '')}" style="width:44px;text-align:right"></td>
       <td class="r b nowrap" data-amt style="min-width:110px">${inr2(0)}</td>
-      <td>${ed ? `<button class="btn sm sec" data-del="${i}" title="Remove line">✕</button>` : ''}</td></tr>`;
+      <td class="nowrap">${ed ? `<button class="btn sm sec" data-dup="${i}" title="Copy this item into a new line below" style="padding:3px 7px">⧉</button> <button class="btn sm danger" data-del="${i}" title="Remove this item" style="padding:3px 7px">🗑</button>` : ''}</td></tr>`;
   const st = q.status || 'draft';
   q.doc_type = q.doc_type === 'proforma' ? 'proforma' : 'quote';
   const DOCN = { quote: 'Quotation', proforma: 'Proforma Invoice' };
@@ -2097,7 +2097,7 @@ function quoteEditor(q0) {
     </div>
     <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th>Free text</th><th>Form</th><th class="r">Nos</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
       <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div>
-    ${ed ? '<button class="btn sm sec" id="qAdd">+ Add line</button>' : ''}
+    ${ed ? `<div class="row" style="gap:8px;align-items:center;margin-top:6px"><button class="btn sm" id="qAdd">+ Add item</button><span class="small muted">🗑 removes an item · ⧉ copies it into a new line below${q.rev ? ` · this is revision R${q.rev} — change, add or remove items, then save or send` : ''}</span></div>` : ''}
     <div style="display:grid;grid-template-columns:1fr 330px;gap:16px;margin-top:10px">
       <div class="fg" style="grid-template-columns:1fr 1fr;align-content:start">
         <div class="f" style="grid-column:1/-1"><label>Other charges — per MT (× total tonnage) or lump sum; GST applies</label>
@@ -2232,7 +2232,8 @@ function quoteEditor(q0) {
       const ck = tr.querySelector('[data-cut]'); if (ck) ck.onchange = () => recalc();
       const qi = tr.querySelector('[data-f="qty"]'); qi.onblur = () => { if (qi.value !== '') { qi.value = q3(qi.value); recalc(); } };
       tr.querySelectorAll('[data-pick]').forEach(a => a.onclick = e => { e.preventDefault(); readLines(); setItem(i, q.lines[i].matches[+a.dataset.pick]); redraw(false); });
-      const del = tr.querySelector('[data-del]'); if (del) del.onclick = () => { readLines(); q.lines.splice(i, 1); if (!q.lines.length) q.lines.push({ uom: 'MT', cut: false }); redraw(false); };
+      const dup = tr.querySelector('[data-dup]'); if (dup) dup.onclick = () => { readLines(); const c = JSON.parse(JSON.stringify(q.lines[i])); q.lines.splice(i + 1, 0, c); redraw(false); };
+      const del = tr.querySelector('[data-del]'); if (del) del.onclick = () => { if ((q.lines[i].description || '').trim() && !confirm(`Remove "${q.lines[i].description}" from the quotation?`)) return; readLines(); q.lines.splice(i, 1); if (!q.lines.length) q.lines.push({ uom: 'MT', cut: false }); redraw(false); };
       if (!ed) return;
       inp.oninput = () => { q.lines[i].item_code = null; clearTimeout(tmr); const v = inp.value.trim(); if (v.length < 2) { dd.classList.add('hidden'); return; }
         tmr = setTimeout(async () => {
