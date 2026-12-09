@@ -83,7 +83,23 @@ export default route(async (req, res) => {
   const me = await needUser(req, { broker: true });
   const b = await readBody(req);
   const sql = getSql();
-  if (isBroker(me)) return brokerApi(sql, me, b, res);   // brokers get their own small screen: only their own leads, nothing else
+  // "Own leads only" accounts (VB): the same Leads / Enquiries / Quotations screens as everyone, read-only, showing only what came through him (Dec 2026).
+  // bk = his key; every list / detail below filters on it. Anything else is refused.
+  let bk = null;
+  if (isBroker(me)) {
+    if (['broker_leads', 'broker_lead_save'].includes(b.action)) return brokerApi(sql, me, b, res);
+    if (!['meta', 'leads', 'lead_files', 'activities', 'enq_list', 'enq_get', 'enq_files', 'quote_list', 'quote_get'].includes(b.action)) return send(res, 403, { error: 'Not available for this account' });
+    bk = me.email || (me.emp_code ? 'emp:' + String(me.emp_code).toLowerCase() : 'uid:' + me.id);
+    if (b.action === 'activities') {   // only the history of one of his own leads / enquiries
+      const okL = b.lead_id && (await sql`SELECT 1 FROM crm_leads WHERE id = ${Number(b.lead_id)} AND broker = ${bk}`).length;
+      const okE = b.enquiry_id && (await sql`SELECT 1 FROM crm_enquiries WHERE id = ${Number(b.enquiry_id)} AND broker = ${bk}`).length;
+      if (b.due || !(okL || okE)) return send(res, 200, { rows: [] });
+    }
+    if (b.action === 'lead_files' && !(await sql`SELECT 1 FROM crm_leads WHERE id = ${Number(b.id)} AND broker = ${bk}`).length) return send(res, 404, { error: 'Lead not found' });
+    if (['enq_get', 'enq_files'].includes(b.action) && !(await sql`SELECT 1 FROM crm_enquiries WHERE id = ${Number(b.id)} AND broker = ${bk}`).length) return send(res, 404, { error: 'Enquiry not found' });
+    if (b.action === 'quote_get' && !(await sql`SELECT 1 FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id LEFT JOIN crm_leads l ON l.id = q.lead_id
+        WHERE q.id = ${Number(b.id)} AND (e.broker = ${bk} OR l.broker = ${bk})`).length) return send(res, 404, { error: 'Quotation not found' });
+  }
 
   if (b.action === 'meta') {   // lists the screens need
     const cfg = await loadConfig();
@@ -193,10 +209,11 @@ export default route(async (req, res) => {
         (SELECT MAX(created_at) FROM crm_activities a WHERE a.lead_id = l.id) AS last_activity,
         (SELECT row_to_json(f) FROM (SELECT a.id, a.follow_up_at, a.follow_up_ts, a.notes, a.reminded_at, a.remind_result FROM crm_activities a
           WHERE a.lead_id = l.id AND a.quote_id IS NULL AND a.enquiry_id IS NULL AND a.follow_up_ts IS NOT NULL AND NOT a.done ORDER BY a.id DESC LIMIT 1) f) AS fu
-      FROM crm_leads l LEFT JOIN crm_kyc k ON k.id = l.kyc_id WHERE NOT l.hidden AND (l.review IS NULL OR l.review = 'regret') ORDER BY l.updated_at DESC`;
-    const vq = await validationQueue(sql, cfg, me);
+      FROM crm_leads l LEFT JOIN crm_kyc k ON k.id = l.kyc_id
+      WHERE ${bk}::text IS NULL AND NOT l.hidden AND (l.review IS NULL OR l.review = 'regret') OR l.broker = ${bk} ORDER BY l.updated_at DESC`;
+    const vq = bk ? {} : await validationQueue(sql, cfg, me);
     const sources = [...new Set([...cfg.leadSources, 'WhatsApp', 'WhatsApp ad', ...rows.map(r => r.source).filter(Boolean)])];
-    const [{ n: toSort }] = await sql`SELECT COUNT(*)::int AS n FROM crm_wa_contacts WHERE status = 'pending' AND last_at > now() - interval '30 days'`;
+    const [{ n: toSort }] = bk ? [{ n: 0 }] : await sql`SELECT COUNT(*)::int AS n FROM crm_wa_contacts WHERE status = 'pending' AND last_at > now() - interval '30 days'`;
     return send(res, 200, { rows, stages: STAGES, sources, products: cfg.products, lostReasons: cfg.lostReasons,
       categories: cfg.wati.categories.map(c => ({ key: c.key, label: c.label })), toSort, ...vq });
   }
@@ -577,6 +594,7 @@ export default route(async (req, res) => {
         (SELECT COALESCE(m.mailbox, 'main') FROM crm_mail m JOIN crm_mail_party mp ON mp.id = m.party_id WHERE mp.enquiry_id = e.id ORDER BY m.received_at LIMIT 1) AS mailbox,
         (SELECT MAX((x->>'at')::timestamptz) FROM jsonb_array_elements(COALESCE(e.stage_log, '[]'::jsonb)) x WHERE x->>'status' = 'quoted') AS quoted_at
       FROM crm_enquiries e LEFT JOIN crm_customers c ON c.card_code = e.card_code LEFT JOIN crm_customers s2 ON s2.card_code = e.suggest_code
+      WHERE ${bk}::text IS NULL OR e.broker = ${bk}
       ORDER BY e.enq_date DESC, e.id DESC LIMIT 3000`;
     const mainBox = mailReady().mailbox; rows.forEach(r => { if (r.mailbox === 'main') r.mailbox = mainBox; });
     return send(res, 200, { rows, statuses: ENQ_STATUS, pick: ENQ_PICK, sources: ENQ_SOURCES, rejectReasons: (await loadConfig()).rejectReasons });
@@ -629,12 +647,14 @@ export default route(async (req, res) => {
         q.status, q.total::float AS total, q.subtotal::float AS subtotal, q.total_qty::float AS total_qty, q.owner_email, q.sent_at, q.decided_at, q.reject_reason,
         q.viewed_at, COALESCE(q.data_viewed, 0) AS views, q.sent_log, q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at,
         (SELECT COALESCE(a.follow_up_ts, a.follow_up_at::timestamptz) FROM crm_activities a WHERE a.quote_id = q.id AND NOT a.done ORDER BY a.id DESC LIMIT 1) AS fu_at
-      FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id ORDER BY q.created_at DESC LIMIT 3000`;
+      FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id
+      WHERE ${bk}::text IS NULL OR e.broker = ${bk} OR EXISTS (SELECT 1 FROM crm_leads l WHERE l.id = q.lead_id AND l.broker = ${bk})
+      ORDER BY q.created_at DESC LIMIT 3000`;
     // quotes entered on an enquiry by hand (no CRM quotation made for it)
     const manual = await sql`SELECT e.id AS enquiry_id, e.ref AS enquiry_ref, e.company, e.contact, e.city, e.status, e.quote_value::float AS total, e.owner_email, e.items,
         e.total_qty::float AS total_qty, e.lost_reason, e.updated_at,
         (SELECT MAX((x->>'at')::timestamptz) FROM jsonb_array_elements(COALESCE(e.stage_log, '[]'::jsonb)) x WHERE x->>'status' = 'quoted') AS quoted_at
-      FROM crm_enquiries e WHERE e.quote_value > 0 AND NOT EXISTS (SELECT 1 FROM crm_quotes q WHERE q.enquiry_id = e.id)`;
+      FROM crm_enquiries e WHERE e.quote_value > 0 AND NOT EXISTS (SELECT 1 FROM crm_quotes q WHERE q.enquiry_id = e.id) AND (${bk}::text IS NULL OR e.broker = ${bk})`;
     const [it] = await sql`SELECT COUNT(*) FILTER (WHERE in_sap AND active)::int AS n, MAX(updated_at) AS at FROM crm_items`;
     const cfg = await loadConfig();
     return send(res, 200, { rows, manual, statuses: QUOTE_STATUS, items: it, rejectReasons: cfg.rejectReasons,
@@ -769,7 +789,8 @@ export default route(async (req, res) => {
     return send(res, 200, computeQuote(await loadConfig(), b));
   }
 
-  if (!canEdit(me)) throw fail(403, 'You have view-only access');
+  // everything below changes data — except listing a lead's / enquiry's attachments, which view-only accounts may see
+  if (!canEdit(me) && !['lead_files', 'enq_files'].includes(b.action)) throw fail(403, 'You have view-only access');
 
   if (b.action === 'activity_save') {
     const type = TYPES.includes(b.type) ? b.type : 'note';
@@ -1587,11 +1608,11 @@ async function brokerApi(sql, me, b, res) {
     if (owner) {
       const [u] = await sql`SELECT name, mobile FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`;
       const r = u?.mobile ? await sendLeadAssigned(u.mobile, { name: (u.name || '').split(' ')[0], lead: [company, v.contact, v.city].filter(Boolean).join(', '), phone: v.phone || '-',
-        message: [`From broker ${label}`, v.product, v.est ? v.est + ' MT' : ''].filter(Boolean).join(' · ') }).catch(e => ({ ok: false, message: e.message }))
+        message: [`Via ${label}`, v.product, v.est ? v.est + ' MT' : ''].filter(Boolean).join(' · ') }).catch(e => ({ ok: false, message: e.message }))
         : { ok: false, message: 'no mobile number' };
       notified = { ok: !!r.ok };
       await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, done, owner_email, created_by)
-        VALUES (${id}, 'note', ${'Lead from broker ' + label}, ${r.ok ? 'WhatsApp sent to ' + (u?.name || owner) : 'WhatsApp not sent: ' + r.message}, true, ${owner}, ${key})`;
+        VALUES (${id}, 'note', ${'Lead via ' + label}, ${r.ok ? 'WhatsApp sent to ' + (u?.name || owner) : 'WhatsApp not sent: ' + r.message}, true, ${owner}, ${key})`;
     }
     return send(res, 200, { ok: true, id, created: true, notified });
   }

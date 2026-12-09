@@ -279,12 +279,14 @@ function showChange(current) {
 }
 async function start() {
   $('#login').classList.add('hidden'); $('#shell').classList.remove('hidden');
-  $('#who').innerHTML = `${esc(S.me.name || S.me.email || S.me.emp_code)} · ${esc(S.me.role)} · <a href="#" id="chpw" style="color:inherit">Change password</a>`;
+  $('#who').innerHTML = `${esc(S.me.name || S.me.email || S.me.emp_code)} · ${esc(S.me.role === 'broker' ? 'own leads' : S.me.role)} · <a href="#" id="chpw" style="color:inherit">Change password</a>`;
   $('#chpw').onclick = e => { e.preventDefault(); changePwModal(); };
   $('#navAdmin').classList.toggle('hidden', !isAdmin());
-  $('#nav').classList.toggle('hidden', S.me.role === 'broker');
-  $('.gsearch').classList.toggle('hidden', S.me.role === 'broker');
-  if (S.me.role === 'broker') return brokerHome();   // broker (e.g. VB): his own screen with only his leads
+  // "Own leads only" (VB): the normal Leads / Enquiries / Quotation screens, read-only, with only his own records (the server filters them)
+  const bk = S.me.role === 'broker';
+  $$('#nav a').forEach(a => a.classList.toggle('hidden', bk ? !BROKER_ROUTES.includes(a.dataset.r) : a.id === 'navAdmin' && !isAdmin()));
+  $('.gsearch').classList.toggle('hidden', bk);
+  if (bk && !BROKER_ROUTES.includes(location.hash.replace(/^#\/?/, '').split(/[/?]/)[0])) location.hash = '#/leads';
   S.meta = await api('/api/crm', { action: 'meta' });
   route();
   refreshBadges();
@@ -328,9 +330,10 @@ function sapWarn(s) {
 
 /* ---------------- router ---------------- */
 const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, conversion: viewConversion, master: viewMaster, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin, visits: viewVisits };
+const BROKER_ROUTES = ['leads', 'enq', 'quotes'];
 function route() {
-  if (S.me?.role === 'broker') return brokerHome();
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
+  if (S.me?.role === 'broker' && !BROKER_ROUTES.includes(path.split('/')[0])) { location.hash = '#/leads'; return; }
   S.hq = new URLSearchParams(qs || '');
   const parts = path.split('/');
   const fn = ROUTES[parts[0]] || viewDash;
@@ -1781,7 +1784,7 @@ async function viewQuotes() {
       <select id="qs">${opts([['all', 'All quotations'], ['open', 'Open (draft + sent)'], ['draft', 'Draft'], ['sent', 'Sent'], ['accepted', 'Converted'], ['rejected', 'Not converted'], ['expired', 'Expired'], ['manual', 'Entered on enquiry only (no PDF)']], QF.stage, null)}</select>
       <select id="qo">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], QF.owner, null)}</select>
       <span class="small muted" id="qcnt"></span><span class="sp"></span>
-      <button class="btn sec" id="qx">Export Excel</button><a class="btn sec" href="#/conversion">📈 Conversion</a>
+      <button class="btn sec" id="qx">Export Excel</button>${S.me.role === 'broker' ? '' : '<a class="btn sec" href="#/conversion">📈 Conversion</a>'}
       ${canEdit() ? `<button class="btn sec" id="qOcr">📄 Read PDF / photo</button><button class="btn sec" id="qEnq">From enquiry</button><button class="btn" id="qNew">+ New quotation</button><button class="btn" id="qNewPI">+ New Proforma Invoice</button>` : ''}</div>
     <input type="file" id="qFile" accept="application/pdf,image/jpeg,image/png,image/webp" class="hidden">
     <div id="qt"></div>`;
@@ -2637,7 +2640,7 @@ async function viewLeads() {
     <div class="toolbar"><input type="search" id="lq" placeholder="Search leads"><select id="lfs">${opts([['', 'All sources'], ...d.sources.map(x => [x, x])], LF.src, null)}</select>
       <select id="lfo">${opts([['', 'All owners'], ['-', 'Unassigned'], ['me', 'My leads'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], LF.own, null)}</select>
       <select id="lfc">${opts([['', 'All categories'], ...d.categories.map(c => [c.key, c.label]), ['-', 'No category']], LF.cat, null)}</select>
-      <span class="small muted" id="lcnt"></span><span class="sp"></span><a class="btn sec" href="#/leadteam">📊 Team dashboard</a><button class="btn ${d.toSort ? 'warn' : 'sec'}" id="lSort">To sort${d.toSort ? ` (${d.toSort})` : ''}</button><button class="btn ${d.validation?.queue.length ? 'warn' : 'sec'}" id="lVal" title="New WhatsApp / website / Google Ads leads waiting to be checked and forwarded">✅ To validate${d.validation?.queue.length ? ` (${d.validation.queue.length})` : ''}</button>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
+      <span class="small muted" id="lcnt"></span><span class="sp"></span>${S.me.role === 'broker' ? '<button class="btn" id="lNewBk">+ New lead</button>' : `<a class="btn sec" href="#/leadteam">📊 Team dashboard</a>`}<button class="btn ${d.toSort ? 'warn' : 'sec'}" id="lSort">To sort${d.toSort ? ` (${d.toSort})` : ''}</button><button class="btn ${d.validation?.queue.length ? 'warn' : 'sec'}" id="lVal" title="New WhatsApp / website / Google Ads leads waiting to be checked and forwarded">✅ To validate${d.validation?.queue.length ? ` (${d.validation.queue.length})` : ''}</button>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
     ${d.validation?.queue.length && d.validation.canValidate ? `<div class="banner warn small" style="margin-bottom:10px"><b>${d.validation.queue.length}</b> new online lead${d.validation.queue.length === 1 ? '' : 's'} waiting for you to validate — forward to a salesperson or mark as spam. <a href="#" id="lVal2">Validate now</a></div>` : ''}
     ${d.toSort ? `<div class="banner warn small" style="margin-bottom:10px">${d.toSort} WhatsApp chat${d.toSort === 1 ? '' : 's'} could not be sorted automatically (Bharat Steel, Metfraa or Crayon?). <a href="#" id="lSort2">Sort now</a></div>` : ''}
     <div class="kanban" id="kb"></div>`;
@@ -2662,6 +2665,7 @@ async function viewLeads() {
   $('#lVal').onclick = () => validateModal(d.validation, d.categories); if ($('#lVal2')) $('#lVal2').onclick = e => { e.preventDefault(); validateModal(d.validation, d.categories); };
   $('#lSort').onclick = () => sortModal(); if ($('#lSort2')) $('#lSort2').onclick = e => { e.preventDefault(); sortModal(); };
   if ($('#lNew')) $('#lNew').onclick = () => leadModal({ stage: 'new' }, d);
+  if (S.me.role === 'broker') { ['#lSort', '#lVal', '#lSort2', '#lVal2'].forEach(x => { const el = $(x); if (el) (el.closest('.banner') || el).remove(); }); $('#lNewBk').onclick = () => brokerLead({}); }
   if (focus) { const l = d.rows.find(x => x.id === +focus); if (l) leadModal(l, d); }
 }
 // WhatsApp chats the CRM could not sort (one number for BSC, Metfraa and Crayon)
@@ -3815,7 +3819,7 @@ function brokerLead(l) {
     try {
       const r = await api('/api/crm', { action: 'broker_lead_save', id: l.id || null, company: v('company'), contact: v('contact'), designation: v('designation'), phone: v('phone'), email: v('email'),
         city: v('city'), state: v('state'), gstin: v('gstin'), product: v('product'), est_mt: v('est_mt'), notes: v('notes') });
-      S.mBase = null; closeModal(); toast(r.created ? 'Lead saved and sent to the BSC sales team' : 'Lead saved'); brokerHome();
+      S.mBase = null; closeModal(); toast(r.created ? 'Lead saved and sent to the BSC sales team' : 'Lead saved'); route();
     } catch (e) { $('#bkErr').textContent = e.message; $('#bkGo').disabled = false; }
   };
 }
