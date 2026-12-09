@@ -2097,7 +2097,7 @@ function quoteEditor(q0) {
     </div>
     <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th>Free text</th><th>Form</th><th class="r">Nos</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
       <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div>
-    ${ed ? `<div class="row" style="gap:8px;align-items:center;margin-top:6px"><button class="btn sm" id="qAdd">+ Add item</button><span class="small muted">🗑 removes an item · ⧉ copies it into a new line below${q.rev ? ` · this is revision R${q.rev} — change, add or remove items, then save or send` : ''}</span></div>` : ''}
+    ${ed ? `<div class="row" style="gap:8px;align-items:center;margin-top:6px"><button class="btn sm" id="qAdd">+ Add item</button><button class="btn sm sec" id="qTxt" title="Download the item list (no rates) as a .txt file — to get rates before making the quotation">⤓ Item list (.txt)</button><span class="small muted">🗑 removes an item · ⧉ copies it into a new line below${q.rev ? ` · this is revision R${q.rev} — change, add or remove items, then save or send` : ''}</span></div>` : ''}
     <div style="display:grid;grid-template-columns:1fr 330px;gap:16px;margin-top:10px">
       <div class="fg" style="grid-template-columns:1fr 1fr;align-content:start">
         <div class="f" style="grid-column:1/-1"><label>Other charges — per MT (× total tonnage) or lump sum; GST applies</label>
@@ -2256,6 +2256,23 @@ function quoteEditor(q0) {
   if ($('#qChAdd')) $('#qChAdd').onclick = () => { $('#qCh').insertAdjacentHTML('beforeend', chRow({ label: '', basis: 'mt', rate: '' }, $$('#qCh tr').length)); bindCh(); };
   if (ed) gstAuto({ g: '#qG', company: '#qC', address: '#qA', city: '#qCi', state: '#qSt', pincode: '#qPi', contact: '#qP', phone: '#qM', email: '#qE' });
   $('#qShS').onchange = () => { $('#qShB').style.display = $('#qShS').checked ? 'none' : ''; };
+  // item list alone as plain text, to send for rates before the quotation is made
+  if ($('#qTxt')) $('#qTxt').onclick = () => {
+    readLines();
+    const ls = q.lines.filter(l => (l.description || '').trim());
+    if (!ls.length) return toast('Add the items first');
+    const cust = (($('#qC') || {}).value || q.company || '').trim();
+    const head = [`Item list${q.ref ? ' – ' + q.ref : ''}`, cust && `Customer: ${cust}`, `Date: ${new Date().toLocaleDateString('en-GB')}`, ''].filter(x => x !== false && x !== null);
+    const body = ls.map((l, i) => {
+      const qty = Number(l.qty) ? `${+Number(l.qty).toFixed(3)} ${showUnit(l.uom) || ''}`.trim() : '';
+      return [`${i + 1}. ${l.description.trim()}`, l.item_code && `   SAP code: ${l.item_code}`, l.ftext && `   Free text: ${l.ftext}`, l.form && `   Form: ${l.form}`,
+        Number(l.nos) && `   Nos: ${l.nos}`, qty && `   Qty: ${qty}`, '   Rate: ________'].filter(Boolean).join('\n');
+    }).join('\n\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([[...head, body, ''].join('\r\n').replace(/\n/g, '\r\n').replace(/\r\r/g, '\r')], { type: 'text/plain;charset=utf-8' }));
+    a.download = `${(q.ref || cust || 'items').replace(/[^\w\- ]+/g, '').trim().slice(0, 60) || 'items'} - item list.txt`;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  };
   if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'MT', cut: false }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
   $$('[data-rev]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.rev); });
 
