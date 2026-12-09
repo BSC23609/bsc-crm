@@ -40,7 +40,7 @@ async function token() {
   tok = { value: d.access_token, exp: Date.now() + (d.expires_in || 3000) * 1000 };
   return tok.value;
 }
-async function graph(path, extraHeaders = {}) {
+export async function graph(path, extraHeaders = {}) {
   for (let attempt = 0; ; attempt++) {
     const r = await fetch('https://graph.microsoft.com/v1.0' + path, { headers: { Authorization: 'Bearer ' + await token(), ...extraHeaders }, signal: AbortSignal.timeout(30000) });
     if ((r.status === 429 || r.status >= 500) && attempt < 2) { await sleep(Math.min(20, Number(r.headers.get('retry-after')) || 5) * 1000); continue; }

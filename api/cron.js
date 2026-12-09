@@ -5,6 +5,7 @@ import { del } from '@vercel/blob';
 import { route, send, getSql, query, readBody, loadConfig, clientIp } from './_lib.js';
 import { handleWati, handleWeb, handleGads } from './_leads.js';
 import { runMailSync } from './_mail.js';
+import { runOutsideScan } from './_outside.js';
 import { runReminders } from './_reminders.js';
 import { quotePdfFor } from './_quotes.js';
 import { quotePdf } from './_quote_pdf.js';
@@ -110,7 +111,8 @@ export default route(async (req, res) => {
   if (query(req).get('job') === 'mail') {
     // the same 15-minute call also sends follow-up reminders (quick) before reading mail
     let rem = null; try { rem = await runReminders(); } catch (e) { rem = { error: e.message }; }
-    const run = runMailSync({ budgetMs: 230000, who: 'schedule' });
+    // then staff Sent Items for quotations sent straight from Outlook (Admin → Outside quotes)
+    const run = runMailSync({ budgetMs: 200000, who: 'schedule' }).then(async r => { try { r.outside = await runOutsideScan({ budgetMs: 60000 }); } catch (e) { r.outside = { error: e.message }; } return r; });
     if (query(req).get('wait')) return send(res, 200, { ...(await run), reminders: rem });
     waitUntil(run.catch(() => {}));
     return send(res, 202, { ok: true, started: true, reminders: rem, note: 'Reading mail in the background; see the Mail tab for the result' });

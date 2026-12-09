@@ -3320,8 +3320,55 @@ async function viewAdmin() {
   loading();
   const [u, c] = await Promise.all([api('/api/users', { action: 'list' }), api('/api/users', { action: 'config' })]);
   const cfg = c.config, slpOpts = u.slps.map(s => [s.slp_code, `${s.slp_name || 'Code ' + s.slp_code} (${s.customers})`]);
-  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['web', 'Website & Google Ads'], ['quote', 'Quotation'], ['weights', 'SAP item weights'], ['dlog', 'Delivery log'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
+  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['web', 'Website & Google Ads'], ['quote', 'Quotation'], ['weights', 'SAP item weights'], ['dlog', 'Delivery log'], ['outside', 'Quotes outside CRM'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
   $$('[data-ad]').forEach(b => b.onclick = () => { ADtab = b.dataset.ad; viewAdmin(); });
+  if (ADtab === 'outside') {   // quotations staff sent straight from Outlook instead of through the CRM (found in their Sent Items)
+    const F = S.oqF || (S.oqF = { from: '', to: '', staff: '', show: 'open' });
+    const load = async () => {
+      $('#adb').innerHTML = '<div class="empty">Loading…</div>';
+      const d = await api('/api/crm', { action: 'outside_list', from: F.from, to: F.to }); F.from = d.from; F.to = d.to;
+      const nm = e => e ? staffName(e) : 'info@ (shared box)';
+      const rows = d.rows.filter(r => (!F.staff || (r.staff || '') === F.staff) && (F.show === 'all' || (F.show === 'open' ? r.status !== 'not_quote' : r.status === F.show)));
+      const real = d.rows.filter(r => r.status !== 'not_quote');
+      const per = {}; real.forEach(r => { const k = r.staff || ''; (per[k] = per[k] || { out: 0, made: 0 }).out++; if (r.crm_quote_id) per[k].made++; });
+      d.via.forEach(v => { (per[v.staff] = per[v.staff] || { out: 0, made: 0 }).via = v.n; });
+      const bad = d.boxes.filter(b => b.ok === false);
+      $('#adb').innerHTML = `<p class="small muted">The CRM sends every quotation from info@ and logs it. A price offer found in a salesperson's own <b>Sent Items</b> — or sent by hand from info@ — went out straight from Outlook, outside the CRM. The mailboxes are checked every 15 minutes; Claude confirms each one is really a quotation. WhatsApp sent from personal phones cannot be seen.</p>
+        <div class="kpis"><div class="kpi"><div class="l">Sent outside the CRM</div><div class="v">${real.length}</div><div class="s">${fdate(d.from)} – ${fdate(d.to)}</div></div>
+          <div class="kpi"><div class="l">Not in the CRM at all</div><div class="v">${real.filter(r => !r.crm_quote_id).length}</div><div class="s">no CRM quotation for it</div></div>
+          <div class="kpi"><div class="l">Made in CRM, mailed by hand</div><div class="v">${real.filter(r => r.crm_quote_id).length}</div><div class="s">PDF downloaded and sent from Outlook</div></div>
+          <div class="kpi"><div class="l">Sent through the CRM</div><div class="v">${d.via.reduce((a, v) => a + v.n, 0)}</div><div class="s">same period</div></div></div>
+        ${bad.length ? `<div class="banner bad small">The CRM cannot read ${bad.length} mailbox${bad.length > 1 ? 'es' : ''}: ${bad.map(b => esc(b.mailbox)).join(', ')} — ${esc(bad[0].error || '')}. The Microsoft 365 app needs <b>Mail.Read</b> (application) for these mailboxes.</div>` : ''}
+        <h3 style="margin:14px 0 6px">By salesperson</h3>
+        <div class="tw"><table><tr><th>Salesperson</th><th class="n">Through CRM</th><th class="n">Outside CRM</th><th class="n">of which not in CRM</th><th class="n">% outside</th></tr>
+          ${Object.entries(per).sort((a, b) => (b[1].out || 0) - (a[1].out || 0)).map(([k, v]) => { const t = (v.via || 0) + v.out; return `<tr class="click" data-st="${esc(k)}"><td>${esc(nm(k))}</td><td class="n">${v.via || 0}</td><td class="n"><b>${v.out}</b></td><td class="n">${v.out - v.made}</td><td class="n">${t ? Math.round(v.out * 100 / t) + '%' : '—'}</td></tr>`; }).join('') || '<tr><td colspan="5" class="muted">Nothing found yet</td></tr>'}</table></div>
+        <div class="toolbar" style="margin-top:14px"><input type="date" id="oqF" value="${F.from}"> <span class="muted small">to</span> <input type="date" id="oqT" value="${F.to}">
+          <select id="oqS">${opts([['', 'Everyone'], ...[...new Set(d.rows.map(r => r.staff || ''))].map(k => [k, nm(k)])], F.staff, null)}</select>
+          <select id="oqV">${opts([['open', 'To review + reviewed'], ['new', 'To review'], ['reviewed', 'Reviewed'], ['not_quote', 'Marked not a quotation'], ['all', 'All']], F.show, null)}</select><span class="sp"></span>
+          <button class="btn sec" id="oqScan">↻ Scan mailboxes now</button></div>
+        ${rows.length ? `<div class="tw"><table><tr><th>Sent</th><th>By</th><th>To / customer</th><th>Subject</th><th>What was quoted</th><th>CRM</th><th>Status</th><th></th></tr>
+          ${rows.map(r => `<tr><td class="nowrap small">${fdt(r.sent_at)}</td><td class="small">${esc(nm(r.staff))}</td>
+            <td class="small"><b>${esc(r.customer || '')}</b><div class="muted">${esc(r.to_addrs || '')}</div>${r.card_code ? `<div><a href="#/c/${encodeURIComponent(r.card_code)}">${esc(r.card_code)}</a></div>` : r.lead_id ? `<div><a href="#/leads?id=${r.lead_id}">Lead #${r.lead_id}</a></div>` : ''}</td>
+            <td class="small">${esc(r.subject || '')}${(r.attachments || []).length ? `<div class="muted">📎 ${esc(r.attachments.join(', '))}</div>` : ''}</td>
+            <td class="small" style="max-width:300px">${esc(r.items || r.preview?.slice(0, 160) || '')}${r.amount ? `<div><b>${inr2(r.amount)}</b></div>` : ''}${r.reason ? `<div class="muted">${esc(r.reason)}</div>` : ''}</td>
+            <td class="small">${r.crm_quote_id ? `<span class="chip warn">made in CRM</span><div><a href="#/quotes?id=${r.crm_quote_id}">${esc(r.crm_quote_ref || r.crm_ref || '')}</a></div><div class="muted">mailed by hand</div>` : '<span class="chip bad">not in CRM</span>'}</td>
+            <td class="small">${r.status === 'new' ? '<span class="chip info">to review</span>' : r.status === 'reviewed' ? '<span class="chip ok">reviewed</span>' : '<span class="chip">not a quotation</span>'}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ''}</td>
+            <td class="nowrap">${r.web_link ? `<a class="btn sm sec" href="${esc(r.web_link)}" target="_blank" rel="noopener" title="Opens the mail in Outlook (needs access to that mailbox)">Open</a> ` : ''}
+              ${r.status !== 'reviewed' ? `<button class="btn sm" data-om="reviewed" data-id="${r.id}">Reviewed</button> ` : ''}${r.status !== 'not_quote' ? `<button class="btn sm sec" data-om="not_quote" data-id="${r.id}" title="Hide it: this mail is not a quotation">Not a quotation</button>` : `<button class="btn sm sec" data-om="new" data-id="${r.id}">Undo</button>`}</td></tr>`).join('')}</table></div>`
+          : '<div class="empty">No quotations sent outside the CRM in this period.</div>'}
+        <details style="margin-top:12px"><summary class="small">Mailboxes checked (${d.boxes.length})</summary><div class="tw"><table><tr><th>Mailbox</th><th>Status</th><th>Last checked</th><th>Mails looked at</th></tr>
+          ${d.boxes.map(b => `<tr><td class="small">${esc(b.mailbox)}</td><td class="small">${b.ok ? '<span class="chip ok">readable</span>' : `<span class="chip bad">cannot read</span> <span class="muted">${esc(b.error || '')}</span>`}</td><td class="small">${b.scanned_at ? fdt(b.scanned_at) : '—'}</td><td class="small n">${b.seen || 0}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Not scanned yet — click Scan mailboxes now</td></tr>'}</table></div></details>`;
+      $$('[data-st]').forEach(tr => tr.onclick = () => { F.staff = tr.dataset.st; load(); });
+      $('#oqF').onchange = $('#oqT').onchange = () => { F.from = $('#oqF').value; F.to = $('#oqT').value; load(); };
+      $('#oqS').onchange = e => { F.staff = e.target.value; load(); };
+      $('#oqV').onchange = e => { F.show = e.target.value; load(); };
+      $('#oqScan').onclick = async () => { $('#oqScan').disabled = true; $('#oqScan').textContent = 'Scanning… (up to 90 s)';
+        try { const r = await api('/api/crm', { action: 'outside_scan' }); toast(`Checked ${r.boxes} mailbox(es), ${r.seen} sent mails — ${r.found} new quotation(s) found${r.errors.length ? ' · ' + r.errors.length + ' mailbox(es) could not be read' : ''}`, 7000); }
+        catch (e) { toast(e.message, 6000); } load(); };
+      $$('[data-om]').forEach(b => b.onclick = async () => { await api('/api/crm', { action: 'outside_mark', id: +b.dataset.id, status: b.dataset.om }); load(); });
+    };
+    return load();
+  }
   if (ADtab === 'dlog') {   // every WhatsApp / email the CRM sent, with delivery status from WATI and bounce reports
     let f = { q: '', via: '', status: '', group: S.dlGroup || 'lead' };
     const DG = [['lead', 'Lead → Enquiry'], ['fu', 'Follow-ups'], ['quote', 'Quotations / Proforma'], ['kyc', 'Ledger forms'], ['ar', 'Receivables'], ['fb', 'Feedback'], ['other', 'Other'], ['', 'All']];

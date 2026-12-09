@@ -574,6 +574,13 @@ export function ensureSchema() {
     await sql`CREATE TABLE IF NOT EXISTS crm_item_alias (phrase TEXT NOT NULL, item_code TEXT NOT NULL, n INT NOT NULL DEFAULT 1, last_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (phrase, item_code))`;
     // GSTIN lookups (GST portal via Apify), cached so the same GSTIN is never paid for twice within 90 days
     await sql`CREATE TABLE IF NOT EXISTS crm_gst_cache (gstin TEXT PRIMARY KEY, data JSONB NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    // Quotations sent outside the CRM (straight from Outlook): found in staff Sent Items by the mail scanner (admin only)
+    await sql`CREATE TABLE IF NOT EXISTS crm_outside_quotes (id BIGSERIAL PRIMARY KEY, mailbox TEXT NOT NULL, staff TEXT, graph_id TEXT, msg_id TEXT UNIQUE,
+      sent_at TIMESTAMPTZ, to_addrs TEXT, cc_addrs TEXT, subject TEXT, preview TEXT, attachments JSONB NOT NULL DEFAULT '[]', web_link TEXT,
+      is_quote BOOLEAN, confidence INT, customer TEXT, items TEXT, amount NUMERIC(14,2), reason TEXT, card_code TEXT, lead_id INT, crm_quote_id INT, crm_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'new', note TEXT, reviewed_by TEXT, reviewed_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+    await sql`CREATE INDEX IF NOT EXISTS crm_outside_quotes_at ON crm_outside_quotes(sent_at DESC)`;
+    await sql`CREATE TABLE IF NOT EXISTS crm_outside_scan (mailbox TEXT PRIMARY KEY, staff TEXT, last_sent TIMESTAMPTZ, ok BOOLEAN, error TEXT, scanned_at TIMESTAMPTZ, seen INT NOT NULL DEFAULT 0)`;
     await sql`CREATE TABLE IF NOT EXISTS crm_msg_log (id BIGSERIAL PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now(), via TEXT NOT NULL, kind TEXT, to_addr TEXT, subject TEXT,
       ok BOOLEAN, status TEXT, status_at TIMESTAMPTZ, detail TEXT, ext_id TEXT)`;
     // Delivery log (Dec 2026): quotation mails sent in the customer's own thread were logged as "Other" (their subject is the customer's "Re: …") —

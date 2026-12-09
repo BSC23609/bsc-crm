@@ -2,6 +2,7 @@ import { arStatementPdf } from './_ar_pdf.js';
 import crypto from 'node:crypto';
 // Activities & follow-ups, leads pipeline, dashboard.
 import { claudeMessages } from './_ai.js';
+import { runOutsideScan } from './_outside.js';
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES, isBroker, isBrokerKey, brokerOwner } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
@@ -342,6 +343,28 @@ export default route(async (req, res) => {
     if (!isAdmin(me)) return send(res, 403, { error: 'Only an admin can delete a visit' });
     const [x] = await sql`DELETE FROM crm_visits WHERE id = ${Number(b.id)} RETURNING activity_id`;
     if (x?.activity_id) await sql`DELETE FROM crm_activities WHERE id = ${x.activity_id}`;
+    return send(res, 200, { ok: true });
+  }
+  /* ---------- Quotations sent outside the CRM (admin only) ---------- */
+  if (b.action === 'outside_list') {
+    if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
+    const from = dateOrNull(b.from) || new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), to = dateOrNull(b.to) || new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+    const rows = await sql`SELECT o.*, o.amount::float AS amount, q.ref AS crm_quote_ref FROM crm_outside_quotes o LEFT JOIN crm_quotes q ON q.id = o.crm_quote_id
+      WHERE (o.sent_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${from}::date AND ${to}::date ORDER BY o.sent_at DESC LIMIT 1000`;
+    // quotations the CRM itself sent by email in the same period, per salesperson (for the comparison)
+    const via = await sql`SELECT lower(q.owner_email) AS staff, count(DISTINCT q.id)::int AS n FROM crm_quotes q, jsonb_array_elements(q.sent_log) e
+      WHERE e->>'ok' = 'true' AND (e->>'at')::timestamptz AT TIME ZONE 'Asia/Kolkata' BETWEEN ${from}::date AND ${to}::date + 1 GROUP BY 1`;
+    const boxes = await sql`SELECT * FROM crm_outside_scan ORDER BY ok, mailbox`;
+    return send(res, 200, { rows, via, boxes, from, to });
+  }
+  if (b.action === 'outside_scan') {
+    if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
+    return send(res, 200, { ok: true, ...(await runOutsideScan({ budgetMs: 90000 })) });
+  }
+  if (b.action === 'outside_mark') {
+    if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
+    const status = ['new', 'reviewed', 'not_quote'].includes(b.status) ? b.status : 'reviewed';
+    await sql`UPDATE crm_outside_quotes SET status = ${status}, note = COALESCE(${cleanMulti(b.note, 500) || null}, note), reviewed_by = ${me.email}, reviewed_at = now() WHERE id = ${Number(b.id)}`;
     return send(res, 200, { ok: true });
   }
   if (b.action === 'staff') {   // people to assign work to
