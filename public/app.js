@@ -995,9 +995,28 @@ Bharat Steel (Chennai) Pvt. Ltd.${S.me.mobile ? '\nMobile: ' + S.me.mobile.repla
     } catch (e) { $('#gErr').textContent = e.message; $('#gGo').disabled = false; $('#gGo').textContent = $('#gM').checked ? 'Send regret' : 'Record regret'; }
   };
 }
+// Item list alone as a .txt file (no rates) — to get rates before the quotation is made. items: [{ name, grade, size, ftext, form, code, nos, qty, unit }]
+function itemListTxt({ ref, cust, items }) {
+  const ls = (items || []).filter(x => String(x.name || '').trim());
+  if (!ls.length) return toast('No items to put in the list yet');
+  const head = [`Item list${ref ? ' – ' + ref : ''}`, cust && `Customer: ${cust}`, `Date: ${new Date().toLocaleDateString('en-GB')}`, ''].filter(x => x !== '' || true).filter(x => x !== false && x != null);
+  const body = ls.map((x, i) => [`${i + 1}. ${[x.name, x.grade, x.size].map(v => String(v || '').trim()).filter(Boolean).join(' · ')}`, x.code && `   SAP code: ${x.code}`,
+    x.ftext && `   Free text: ${x.ftext}`, x.form && `   Form: ${x.form}`, Number(x.nos) && `   Nos: ${x.nos}`,
+    Number(x.qty) ? `   Qty: ${+Number(x.qty).toFixed(3)} ${x.unit || ''}`.trimEnd() : (x.qty && isNaN(Number(x.qty)) ? `   Qty: ${x.qty} ${x.unit || ''}`.trimEnd() : ''), '   Rate: ________'].filter(Boolean).join('\n')).join('\n\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([[...head, body, ''].join('\n').replace(/\n/g, '\r\n')], { type: 'text/plain;charset=utf-8' }));
+  a.download = `${String(ref || cust || 'items').replace(/[^\w\- ]+/g, '').trim().slice(0, 60) || 'items'} - item list.txt`;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
 const mailActs = p => `${p.quote_id ? `<div class="small"><a href="#" data-oq="${p.quote_id}">📄 ${esc(p.quote_ref || 'Quotation')}</a> <span class="muted">${esc(QT_L[p.quote_status] || '')}</span></div>` : ''}
   ${p.regret ? `<div class="small" style="color:var(--bad)" title="${esc(`${p.regret.reason}${p.regret.note ? ' – ' + p.regret.note : ''} · ${p.regret.by_name || p.regret.by || ''}`)}">🙏 Regret sent ${fdate(p.regret.at)}</div>` : ''}
-  ${canEdit() && p.sap_status !== 'ignored' ? `<div style="margin-top:4px"><button class="btn sm" data-mq="${p.id}">📄 Quotation</button><button class="btn sm sec" data-mr="${p.id}">🙏 Regret</button></div>` : ''}`;
+  ${canEdit() && p.sap_status !== 'ignored' ? `<div style="margin-top:4px"><button class="btn sm" data-mq="${p.id}">📄 Quotation</button><button class="btn sm sec" data-mtx="${p.id}" title="Download the item list (no rates) as .txt — to get rates before the quotation">⤓ Items</button><button class="btn sm sec" data-mr="${p.id}">🙏 Regret</button></div>` : ''}`;
+// item list (.txt) from the customer's mail: the products of this mail row if it has them, else everything asked by that customer
+const bindMailTxt = () => $$('#mBody [data-mtx]').forEach(b => b.onclick = async e => { e.stopPropagation(); const pid = +b.dataset.mtx;
+      const m = (MF.rows || []).find(x => x.party_id === pid && asList(x.products).length);
+      const p = m ? null : (await api('/api/crm', { action: 'mail_party', id: pid })).party || {};
+      const src = m || p;
+      itemListTxt({ ref: src.enquiry_ref, cust: src.sap_name || src.company || src.from_name, items: asList(src.products).map(x => ({ name: x.item, grade: x.grade, size: x.size, qty: x.qty, unit: x.unit })) }); });
 const MF = { tab: 'enq', q: '', logF: 'customer' };
 // Which mailbox a mail came into: info@ (blank on older mails) or VB's vb@
 const boxKey = b => { const x = String(b || '').toLowerCase(); return !x || x.startsWith('info@') ? 'info' : x.split('@')[0]; };
@@ -1069,6 +1088,7 @@ async function viewMail() {
       : `<div class="card empty">${P.length ? 'Nothing here.' : 'No customer mails yet. They appear here after the first mail check.'}</div>`;
     $$('[data-party]').forEach(r => r.onclick = e => { if (!e.target.closest('a,button')) partyModal(+r.dataset.party, viewMail); });
     $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq));
+    bindMailTxt();
     $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail));
     $$('#mBody [data-oq]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.oq); });
   };
@@ -1092,6 +1112,7 @@ async function viewMail() {
       : `<div class="card empty">${MF.q ? 'No enquiry mail matches your search.' : 'No enquiry mails yet.'}</div>`;
     $$('#mBody [data-party]').forEach(t => t.onclick = e => { if (!e.target.closest('a,button')) partyModal(+t.dataset.party, viewMail); });
     $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq));
+    bindMailTxt();
     $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail));
     $$('#mBody [data-ms]').forEach(b => b.onclick = e => { e.stopPropagation(); spamModal(b.dataset.ms, r.rows.find(x => String(x.id) === b.dataset.ms), viewMail); });
     $$('#mBody [data-oq]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.oq); });
@@ -1786,7 +1807,7 @@ async function viewQuotes() {
       ${shown.map(r => { const a = age(r); const exp = r.status === 'sent' && r.valid_until && d10(r.valid_until) < today(); return `<tr class="click" data-qid="${r.id}">
         <td class="nowrap">${fdate(r.quote_date)}${r.status === 'sent' && a !== null ? `<div class="small ${a > 7 ? 'err' : 'muted'}">sent ${a}d ago</div>` : ''}${(r.sent_log || []).length ? `<div><a href="#" class="small" data-qlog="${r.id}" title="Send log — WhatsApp and email">📨 ${r.sent_log.length} send${r.sent_log.length > 1 ? 's' : ''}${r.sent_log.some(x => !x.ok) ? ' ⚠️' : ''}</a></div>` : ''}</td>
         <td class="nowrap"><b>${esc(r.ref)}</b>${r.doc_type === 'proforma' ? ' <span class="chip info" title="Proforma Invoice">PI</span>' : ''}${r.enquiry_ref ? `<div class="small muted">${esc(r.enquiry_ref)}</div>` : ''}
-          ${r.token && r.status !== 'superseded' ? `<div style="margin-top:3px;display:flex;gap:4px"><button class="btn sm sec" data-qview="${r.id}" title="View the ${r.doc_type === 'proforma' ? 'proforma invoice' : 'quotation'} PDF" style="padding:2px 7px">👁 View</button><a class="btn sm sec" href="/q/${esc(r.token)}?dl=1" download="${esc(r.ref)}.pdf" data-qdl title="Download the PDF" style="padding:2px 7px">⤓ PDF</a></div>` : ''}</td>
+          ${r.token && r.status !== 'superseded' ? `<div style="margin-top:3px;display:flex;gap:4px"><button class="btn sm sec" data-qview="${r.id}" title="View the ${r.doc_type === 'proforma' ? 'proforma invoice' : 'quotation'} PDF" style="padding:2px 7px">👁 View</button><a class="btn sm sec" href="/q/${esc(r.token)}?dl=1" download="${esc(r.ref)}.pdf" data-qdl title="Download the PDF" style="padding:2px 7px">⤓ PDF</a><button class="btn sm sec" data-qtx="${r.id}" title="Item list without rates (.txt) — to get rates" style="padding:2px 7px">⤓ Items</button></div>` : ''}</td>
         <td><b>${esc(r.company)}</b><div class="small muted">${esc([r.contact, r.city].filter(Boolean).join(' · '))}</div></td>
         <td class="small">${esc((r.lines || []).slice(0, 2).map(l => l.description).join('; '))}${r.n_lines > 2 ? ` +${r.n_lines - 2} more` : ''}</td>
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
@@ -1804,6 +1825,8 @@ async function viewQuotes() {
     $$('[data-qfu]').forEach(b => b.onclick = () => quoteFuModal(+b.dataset.qfu));
     $$('[data-qview]').forEach(b => b.onclick = e => { e.stopPropagation(); quoteViewModal(+b.dataset.qview); });
     $$('[data-qdl]').forEach(b => b.onclick = e => e.stopPropagation());
+    $$('[data-qtx]').forEach(b => b.onclick = async e => { e.stopPropagation(); const g = await api('/api/crm', { action: 'quote_get', id: +b.dataset.qtx }); const q = g.quote || g;
+      itemListTxt({ ref: q.ref, cust: q.company, items: (q.lines || []).map(l => ({ name: l.description, code: l.item_code, ftext: l.ftext, form: l.form, nos: l.nos, qty: l.qty, unit: showUnit(l.uom) })) }); });
     $$('[data-qconv]').forEach(b => b.onclick = e => { e.stopPropagation(); convModal(d.rows.find(r => r.id === +b.dataset.qconv)); });
     $$('[data-qrev]').forEach(b => b.onclick = async () => {
       if (!confirm('Make a new revision of this quotation? The current one stays on record as "Revised".')) return;
@@ -2257,22 +2280,8 @@ function quoteEditor(q0) {
   if (ed) gstAuto({ g: '#qG', company: '#qC', address: '#qA', city: '#qCi', state: '#qSt', pincode: '#qPi', contact: '#qP', phone: '#qM', email: '#qE' });
   $('#qShS').onchange = () => { $('#qShB').style.display = $('#qShS').checked ? 'none' : ''; };
   // item list alone as plain text, to send for rates before the quotation is made
-  if ($('#qTxt')) $('#qTxt').onclick = () => {
-    readLines();
-    const ls = q.lines.filter(l => (l.description || '').trim());
-    if (!ls.length) return toast('Add the items first');
-    const cust = (($('#qC') || {}).value || q.company || '').trim();
-    const head = [`Item list${q.ref ? ' – ' + q.ref : ''}`, cust && `Customer: ${cust}`, `Date: ${new Date().toLocaleDateString('en-GB')}`, ''].filter(x => x !== false && x !== null);
-    const body = ls.map((l, i) => {
-      const qty = Number(l.qty) ? `${+Number(l.qty).toFixed(3)} ${showUnit(l.uom) || ''}`.trim() : '';
-      return [`${i + 1}. ${l.description.trim()}`, l.item_code && `   SAP code: ${l.item_code}`, l.ftext && `   Free text: ${l.ftext}`, l.form && `   Form: ${l.form}`,
-        Number(l.nos) && `   Nos: ${l.nos}`, qty && `   Qty: ${qty}`, '   Rate: ________'].filter(Boolean).join('\n');
-    }).join('\n\n');
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([[...head, body, ''].join('\r\n').replace(/\n/g, '\r\n').replace(/\r\r/g, '\r')], { type: 'text/plain;charset=utf-8' }));
-    a.download = `${(q.ref || cust || 'items').replace(/[^\w\- ]+/g, '').trim().slice(0, 60) || 'items'} - item list.txt`;
-    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
-  };
+  if ($('#qTxt')) $('#qTxt').onclick = () => { readLines(); itemListTxt({ ref: q.ref, cust: (($('#qC') || {}).value || q.company || '').trim(),
+    items: q.lines.map(l => ({ name: l.description, code: l.item_code, ftext: l.ftext, form: l.form, nos: l.nos, qty: l.qty, unit: showUnit(l.uom) })) }); };
   if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'MT', cut: false }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
   $$('[data-rev]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.rev); });
 
@@ -2515,7 +2524,7 @@ async function enquiryModal(id, d, pre = {}) {
     <p class="small muted" style="margin-top:-6px">The owner gets a WhatsApp reminder at that time.</p>
     ${id ? `<h3 style="display:flex;align-items:center;gap:8px">Activity ${ed ? '<button class="btn sm sec" id="eLog">+ Log call / follow-up</button>' : ''}</h3><div id="eActs">${timeline(g.activities, true)}</div>` : ''}
     <div class="err" id="eErr"></div>
-    <div class="acts">${id && isAdmin() ? '<button class="btn danger" id="eDel">Delete</button>' : ''}${id && ed && e.sap_status !== 'existing' ? '<button class="btn sec" id="eKyc">Send ledger form</button>' : ''}${id && ed ? '<button class="btn sec" id="eQt">📄 Create quotation</button>' : ''}${id && ed && ['received', 'quoted'].includes(e.status) ? '<button class="btn sec" id="eRg" title="Mark this enquiry as regret; the person who gave it (Source) gets a message">✕ Regret</button>' : ''}<span class="sp"></span>
+    <div class="acts">${id && isAdmin() ? '<button class="btn danger" id="eDel">Delete</button>' : ''}${id && ed && e.sap_status !== 'existing' ? '<button class="btn sec" id="eKyc">Send ledger form</button>' : ''}${id || ed ? '<button class="btn sec" id="eTxt" title="Download the item list (no rates) as .txt — to get rates before making the quotation">⤓ Item list (.txt)</button>' : ''}${id && ed ? '<button class="btn sec" id="eQt">📄 Create quotation</button>' : ''}${id && ed && ['received', 'quoted'].includes(e.status) ? '<button class="btn sec" id="eRg" title="Mark this enquiry as regret; the person who gave it (Source) gets a message">✕ Regret</button>' : ''}<span class="sp"></span>
       <button class="btn sec" onclick="closeModal()">Close</button>${ed ? `<button class="btn" id="eGo">${id ? 'Save' : 'Create enquiry'}</button>` : ''}</div>`, 'wide');
   let linkCode = '';
   const stageUi = () => { const st = $('#eS').value, bp = e.status === 'bp_created';
@@ -2559,6 +2568,8 @@ async function enquiryModal(id, d, pre = {}) {
   if ($('#eLog')) $('#eLog').onclick = () => activityModal({ enquiry_id: id, card_code: e.card_code, type: 'call', owner_email: e.owner_email }, () => enquiryModal(id, d));
   bindTimeline($('#eActs') || document.createElement('div'), () => enquiryModal(id, d), g.activities);
   if ($('#eQt')) $('#eQt').onclick = () => quoteFromEnquiry(id);
+  if ($('#eTxt')) $('#eTxt').onclick = () => itemListTxt({ ref: e.ref, cust: (($('#eC') || {}).value || e.company || '').trim(),
+    items: $$('.irow').map(r => ({ name: r.querySelector('.iP').value, grade: r.querySelector('.iG').value, size: r.querySelector('.iS').value, qty: r.querySelector('.iQ').value, unit: r.querySelector('.iU').value })) });
   if ($('#eDel')) $('#eDel').onclick = async () => { if (!confirm(`Delete enquiry ${e.ref}? This cannot be undone.`)) return; await api('/api/crm', { action: 'enq_delete', id }); closeModal(); route(); };
   if ($('#eKyc')) $('#eKyc').onclick = () => inviteKyc({ company: $('#eC').value, contact_person: $('#eP').value, phone: $('#eM').value, email: $('#eE').value });
   // attachments: an existing enquiry uploads straight away; a new one keeps the files and uploads them right after it is created
