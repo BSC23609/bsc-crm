@@ -435,22 +435,32 @@ export default route(async (req, res) => {
   }
 
 
+  // Delivery log tabs: which kind of message each log row is (kind is the label written by logMsg; emails fall back on their subject)
+  const MSG_GRP = `CASE WHEN kind IN ('Lead transfer / alert', 'Enquiry transfer / assigned', 'Enquiry regret', 'Lead / enquiry') THEN 'lead'
+      WHEN kind = 'Follow-up reminder' THEN 'fu'
+      WHEN kind IN ('Quotation / Proforma', 'Quotation') OR (via = 'email' AND subject ~* '(quotation|proforma|QT-[0-9]{2}-|PI-[0-9]{2}-)') THEN 'quote'
+      WHEN kind = 'Ledger form' OR (via = 'email' AND subject ~* 'ledger') THEN 'kyc'
+      WHEN kind = 'Payment reminder' THEN 'ar'
+      WHEN kind = 'Feedback' THEN 'fb'
+      WHEN via = 'email' AND subject ~* '(regret|enquiry|ENQ-[0-9]{2}-)' THEN 'lead'
+      ELSE 'other' END`;
   /* ---------- WhatsApp / email: setup status, test send, log (Ledger forms, Receivables, Feedback) ---------- */
-  if (b.action === 'delivery_log') {   // every WhatsApp / email the CRM sent, with its delivery status
+  if (b.action === 'delivery_log') {   // every WhatsApp / email the CRM sent, with its delivery status; b.group = one tab (see MSG_GRP)
     const q = clean(b.q, 80), via = ['whatsapp', 'email'].includes(b.via) ? b.via : null, st = clean(b.status, 20) || null;
-    const rows = await sql`SELECT id, at, via, kind, to_addr, subject, ok, status, status_at, detail,
-        (SELECT u.name FROM crm_users u WHERE l.via = 'whatsapp' AND length(regexp_replace(COALESCE(u.mobile, ''), '\D', '', 'g')) >= 10
-          AND right(regexp_replace(u.mobile, '\D', '', 'g'), 10) = right(regexp_replace(l.to_addr, '\D', '', 'g'), 10) LIMIT 1) AS staff
+    const grp = ['lead', 'fu', 'quote', 'kyc', 'ar', 'fb', 'other'].includes(b.group) ? b.group : null;
+    const MOB = `right(regexp_replace(u.mobile, '\\D', '', 'g'), 10) = right(regexp_replace(l.to_addr, '\\D', '', 'g'), 10) AND length(regexp_replace(COALESCE(u.mobile, ''), '\\D', '', 'g')) >= 10`;
+    const rows = await sql.query(`SELECT id, at, via, kind, to_addr, subject, ok, status, status_at, detail, ${MSG_GRP} AS grp,
+        (SELECT u.name FROM crm_users u WHERE l.via = 'whatsapp' AND ${MOB} LIMIT 1) AS staff
       FROM crm_msg_log l
-      WHERE (${via}::text IS NULL OR via = ${via}) AND (${st}::text IS NULL OR status = ${st})
-        AND (${q} = '' OR to_addr ILIKE ${'%' + q + '%'} OR subject ILIKE ${'%' + q + '%'} OR kind ILIKE ${'%' + q + '%'}
-          OR EXISTS (SELECT 1 FROM crm_users u WHERE u.name ILIKE ${'%' + q + '%'} AND length(regexp_replace(COALESCE(u.mobile, ''), '\D', '', 'g')) >= 10
-            AND right(regexp_replace(u.mobile, '\D', '', 'g'), 10) = right(regexp_replace(l.to_addr, '\D', '', 'g'), 10)))
-      ORDER BY id DESC LIMIT 500`;
-    const [c] = await sql`SELECT count(*) FILTER (WHERE at > now() - interval '7 days')::int AS week,
+      WHERE ($1::text IS NULL OR via = $1) AND ($2::text IS NULL OR status = $2) AND ($3::text IS NULL OR ${MSG_GRP} = $3)
+        AND ($4 = '' OR to_addr ILIKE $5 OR subject ILIKE $5 OR kind ILIKE $5 OR EXISTS (SELECT 1 FROM crm_users u WHERE u.name ILIKE $5 AND ${MOB}))
+      ORDER BY id DESC LIMIT 500`, [via, st, grp, q, '%' + q + '%']);
+    const [c] = await sql.query(`SELECT count(*) FILTER (WHERE at > now() - interval '7 days')::int AS week,
       count(*) FILTER (WHERE at > now() - interval '7 days' AND status IN ('failed', 'bounced'))::int AS bad,
-      count(*) FILTER (WHERE at > now() - interval '7 days' AND status IN ('delivered', 'read', 'replied'))::int AS delivered FROM crm_msg_log`;
-    return send(res, 200, { rows, counts: c });
+      count(*) FILTER (WHERE at > now() - interval '7 days' AND status IN ('delivered', 'read', 'replied'))::int AS delivered FROM crm_msg_log l WHERE ($1::text IS NULL OR ${MSG_GRP} = $1)`, [grp]);
+    const tabs = Object.fromEntries((await sql.query(`SELECT ${MSG_GRP} AS g, count(*)::int AS n,
+        count(*) FILTER (WHERE status IN ('failed', 'bounced') AND at > now() - interval '7 days')::int AS bad FROM crm_msg_log l GROUP BY 1`)).map(r => [r.g, { n: r.n, bad: r.bad }]));
+    return send(res, 200, { rows, counts: c, tabs });
   }
   if (b.action === 'msg_log') {
     const kind = ['kyc', 'ar', 'feedback'].includes(b.kind) ? b.kind : 'kyc';

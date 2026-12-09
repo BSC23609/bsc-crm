@@ -3320,10 +3320,15 @@ async function viewAdmin() {
   $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['web', 'Website & Google Ads'], ['quote', 'Quotation'], ['weights', 'SAP item weights'], ['dlog', 'Delivery log'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
   $$('[data-ad]').forEach(b => b.onclick = () => { ADtab = b.dataset.ad; viewAdmin(); });
   if (ADtab === 'dlog') {   // every WhatsApp / email the CRM sent, with delivery status from WATI and bounce reports
-    let f = { q: '', via: '', status: '' };
+    let f = { q: '', via: '', status: '', group: S.dlGroup || 'lead' };
+    const DG = [['lead', 'Lead → Enquiry'], ['fu', 'Follow-ups'], ['quote', 'Quotations / Proforma'], ['kyc', 'Ledger forms'], ['ar', 'Receivables'], ['fb', 'Feedback'], ['other', 'Other'], ['', 'All']];
     const ST = { sent: ['Sent', ''], delivered: ['✓✓ Delivered', 'ok'], read: ['✓✓ Read', 'ok'], replied: ['↩ Replied', 'ok'], failed: ['✕ Failed', 'bad'], bounced: ['✕ Bounced', 'bad'] };
     const load = async () => {
       const d = await api('/api/crm', { action: 'delivery_log', ...f });
+      const tot = Object.values(d.tabs || {}).reduce((a, x) => a + x.n, 0);
+      $('#dlTabs').innerHTML = DG.filter(([k]) => k !== 'other' || (d.tabs || {}).other).map(([k, l]) => { const t = k ? (d.tabs || {})[k] || { n: 0, bad: 0 } : { n: tot, bad: 0 };
+        return `<button class="${f.group === k ? 'on' : ''}" data-dg="${k}">${l} <span class="small muted">${t.n}</span>${t.bad ? ` <span class="chip bad" title="failed / bounced in the last 7 days">${t.bad}</span>` : ''}</button>`; }).join('');
+      $$('[data-dg]').forEach(b => b.onclick = () => { f.group = S.dlGroup = b.dataset.dg; load(); });
       $('#dlS').innerHTML = `Last 7 days: <b>${d.counts.week}</b> sent · <b style="color:var(--ok)">${d.counts.delivered}</b> delivered / read · <b style="color:var(--bad)">${d.counts.bad}</b> failed / bounced`;
       $('#dlT').innerHTML = `<tr><th>When</th><th>Via</th><th>What</th><th>To</th><th>Template / subject</th><th>Status</th><th>Detail</th></tr>` + (d.rows.map(r => `<tr>
         <td class="nowrap small">${fdt(r.at)}</td><td>${r.via === 'whatsapp' ? '💬 WhatsApp' : '✉️ Email'}</td><td class="small">${esc(r.kind || '')}</td>
@@ -3332,6 +3337,7 @@ async function viewAdmin() {
         <td class="small err" style="max-width:280px">${esc(r.detail || '')}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Nothing sent yet.</td></tr>');
     };
     $('#adb').innerHTML = `<div class="card"><h2>Delivery log <span class="small muted">— every WhatsApp and email sent by the CRM</span></h2>
+      <div class="tabs" id="dlTabs" style="margin:8px 0"></div>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin:8px 0"><input id="dlQ" placeholder="Search name, number, email, company, template…" style="width:300px">
         <select id="dlV"><option value="">WhatsApp + Email</option><option value="whatsapp">WhatsApp</option><option value="email">Email</option></select>
         <select id="dlSt"><option value="">Any status</option>${Object.entries(ST).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select>
