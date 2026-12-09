@@ -5,7 +5,7 @@ import { claudeMessages } from './_ai.js';
 import { runOutsideScan } from './_outside.js';
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES, isBroker, isBrokerKey, brokerOwner } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
-import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
+import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendCustomerRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
 import { gstLookup, gstPoll, gstFromPaste } from './_gst.js';
 import { readGstCert } from './_gstcert.js';
 import { runMailSync, mailStatus, mailReady, sapCheck, mailFiles, rereadMail, freshGraphId, markSpam, spamSweep } from './_mail.js';
@@ -1420,6 +1420,16 @@ export default route(async (req, res) => {
       await sql`INSERT INTO crm_activities (enquiry_id, card_code, type, subject, notes, done, owner_email, created_by)
         VALUES (${id}, ${card}, 'email', ${r.ok ? 'Regret mail sent to customer' : 'Regret mail NOT sent'}, ${(r.ok ? 'To ' + to + (clean(rm.cc, 400) ? ', cc ' + clean(rm.cc, 400) : '') : r.message) || null}, true, ${owner}, ${me.email})`;
       await audit(me.email, 'enq_regret_mail', { id, ref, to, ok: r.ok });
+    }
+    // Regret to the customer on WhatsApp (WATI template bsc_customer_regret)
+    if (status === 'rejected' && (!prev || prev.status !== 'rejected') && b.regret_wa && typeof b.regret_wa === 'object') {
+      const rw = b.regret_wa, ph = phoneDigits(rw.phone);
+      const r = !/^(91)?[6-9][0-9]{9}$/.test(ph || '') ? { ok: false, message: 'no valid customer mobile' }
+        : await sendCustomerRegret(ph, { name: clean(rw.name, 60) || 'Sir / Madam', ref, reason: clean(rw.reason, 300) }).catch(err => ({ ok: false, message: err.message }));
+      notes.push({ why: 'regret_wa', to: ph, ok: r.ok, message: r.message });
+      await sql`INSERT INTO crm_activities (enquiry_id, card_code, type, subject, notes, done, owner_email, created_by)
+        VALUES (${id}, ${card}, 'whatsapp', ${r.ok ? 'Regret WhatsApp sent to customer' : 'Regret WhatsApp NOT sent'}, ${(r.ok ? 'To +' + ph : r.message) || null}, true, ${owner}, ${me.email})`;
+      await audit(me.email, 'enq_regret_wa', { id, ref, to: ph, ok: r.ok });
     }
     // Regret: tell the person the enquiry came from (Source — e.g. Vijayalakshmi, who passed it to Varsha) on WhatsApp, else by mail
     if (status === 'rejected' && (!prev || prev.status !== 'rejected')) {

@@ -22,6 +22,7 @@ export const TEMPLATES = {
   quotepdf: ['WATI_QUOTE_PDF_TEMPLATE', 'bsc_quotation_pdf', 'Quotation to customer with the PDF attached (Document header) — sent first', 'header {{quotation}} (document) · body {{name}} {{ref}} {{total}} {{valid}} · sample document: /q/sample.pdf'],
   pipdf: ['WATI_PROFORMA_PDF_TEMPLATE', 'bsc_proforma_pdf', 'Proforma invoice to customer with the PDF attached (Document header)', 'header {{proforma}} (document) · body {{name}} {{ref}} {{total}} {{valid}} · sample document: /q/sample-pi.pdf'],
   quote: ['WATI_QUOTE_TEMPLATE', 'bsc_quotation', 'Quotation to customer with a link (used only if the PDF template is not approved)', '{{name}} {{ref}} {{total}} {{valid}} {{link}}'],
+  custregret: ['WATI_CUSTOMER_REGRET_TEMPLATE', 'bsc_customer_regret', 'Regret to the customer (when an enquiry is regretted)', '{{name}} {{ref}} {{reason}}  — e.g. Dear {{name}}, thank you for your enquiry {{ref}}. We regret that we are unable to offer for it at present, as {{reason}}. We look forward to serving you in the future. – Bharat Steel (Chennai) Pvt. Ltd.'],
   regret: ['WATI_REGRET_TEMPLATE', 'bsc_enquiry_regret', 'Enquiry regretted (to the person who gave it)', '{{name}} {{ref}} {{company}} {{reason}} {{by}}'],
   kyc: ['WATI_KYC_TEMPLATE', 'bsc_ledger_form_8', 'Ledger form link', '(existing template)']
 };
@@ -561,6 +562,10 @@ export async function sendEnquiryAssigned(phone, f) {
     { name: f.name || 'Team', ref: f.ref, company: f.company, details: f.details || '-', by: f.by || 'CRM' }, 'crm_enq');
 }
 //   bsc_enquiry_regret   : Hi {{name}}, enquiry {{ref}} from {{company}} that you passed on has been regretted. Reason: {{reason}}. By {{by}}.
+// Regret to the CUSTOMER on WhatsApp (template bsc_customer_regret: {{name}} {{ref}} {{reason}})
+export async function sendCustomerRegret(phone, f) {
+  return watiTemplate(phone, await tplName('custregret'), { name: f.name || 'Sir / Madam', ref: f.ref || 'your enquiry', reason: f.reason || 'the material is not available with us at present' }, 'crm_regret');
+}
 export async function sendEnquiryRegret(phone, f) {
   return watiTemplate(phone, await tplName('regret'),
     { name: f.name || 'Team', ref: f.ref, company: f.company, reason: f.reason || '-', by: f.by || 'CRM' }, 'crm_regret');

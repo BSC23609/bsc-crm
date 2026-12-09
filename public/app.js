@@ -1456,10 +1456,15 @@ async function viewEnquiries() {
         <td class="small">${esc(e.source || '')}</td><td class="small">${esc(staffName(e.first_owner || e.owner_email))}</td>
         <td class="small nowrap">${e.mailbox ? `<span class="chip ${/^info@/i.test(e.mailbox) ? 'info' : 'warn'}" title="${esc(e.mailbox)}">${esc(e.mailbox.split('@')[0])}@</span>` : '<span class="muted">—</span>'}</td><td class="small">${e.transfers ? `<b>${esc(staffName(e.owner_email))}</b>${e.transfers > 1 ? ` <span class="muted" title="transferred ${e.transfers} times">↪${e.transfers}</span>` : ''}` : '<span class="muted">—</span>'}</td>
         <td><span class="chip ${ENQ_C[e.status]}">${ENQ_L[e.status] || e.status}</span>${e.status === 'bp_created' ? `<div class="small"><a href="#/c/${encodeURIComponent(e.card_code)}">${esc(e.card_code)}</a></div>` : ''}
+          ${canEdit() && ENQ_OPEN.includes(e.status) ? `<div style="margin-top:3px"><button class="btn sm sec" data-rg="${e.id}" title="Regret this enquiry and tell the customer by mail / WhatsApp">🙏 Regret</button></div>` : ''}
           ${e.status === 'order_received' ? '<div class="small muted">awaiting BP</div>' : ''}${e.status === 'rejected' ? `<div class="small muted">${esc(e.lost_reason || '')}</div>` : ''}${e.quote_value && e.status === 'quoted' ? `<div class="small muted">${inrShort(e.quote_value)}</div>` : ''}</td>
         <td class="nowrap small">${e.next_follow ? `<span class="chip ${od ? 'bad' : 'info'}">${fdt(e.next_follow)}</span>` : (ENQ_OPEN.includes(e.status) ? '<span class="muted">not set</span>' : '')}</td></tr>`; }).join('')}</table>`
       : '<div class="card empty">No enquiries here yet.</div>';
     $$('[data-enq]').forEach(r => r.onclick = () => enquiryModal(+r.dataset.enq, d));
+    $$('[data-rg]').forEach(b => b.onclick = async ev => { ev.stopPropagation(); await enquiryModal(+b.dataset.rg, d);
+      if ($('#eRg')) $('#eRg').click(); else if ($('#eS')) { $('#eS').value = 'rejected'; $('#eS').dispatchEvent(new Event('change')); }
+      if ($('#eRgM') && !$('#eRgM').disabled && $('#eE').value.trim()) { $('#eRgM').checked = true; $('#eRgM').onchange(); }
+      if ($('#eRgW') && !$('#eRgW').disabled && $('#eM').value.trim()) { $('#eRgW').checked = true; $('#eRgW').onchange(); } });
     $$('[data-kyc]').forEach(btn => btn.onclick = ev => { ev.stopPropagation(); const e = rows0.find(x => x.id === +btn.dataset.kyc);
       inviteKyc({ company: e.company, contact_person: e.contact, phone: e.phone, email: e.email, lead_id: e.lead_id || undefined, waOnly: !e.email }); });
   };
@@ -2513,7 +2518,12 @@ async function enquiryModal(id, d, pre = {}) {
       ${e.status !== 'rejected' ? `<div style="grid-column:1/-1"><label style="display:block;font-weight:500;color:var(--ink);margin:4px 0 6px"><input type="checkbox" id="eRgM" ${S.meta.emailReady ? '' : 'disabled'}> 📧 Send a regret mail to the customer${S.meta.emailReady ? '' : ' <span class="muted small">(mail sending is not set up)</span>'}</label>
         <div id="eRgBox" style="display:none"><div class="fg"><div class="f"><label>To *</label><input id="eRgTo" placeholder="customer email"></div><div class="f"><label>Cc</label><input id="eRgCc" value="${e.validated_by ? 'sales@bharatsteels.in' : ''}" placeholder="optional"></div>
           <div class="f"><label>Subject</label><input id="eRgS"></div></div>
-          <div class="f"><label>Message <span class="muted small">(fills in from the reason — edit as needed)</span></label><textarea id="eRgT" rows="11"></textarea></div></div></div>` : ''}</div>
+          <div class="f"><label>Message <span class="muted small">(fills in from the reason — edit as needed)</span></label><textarea id="eRgT" rows="11"></textarea></div></div></div>
+        <div style="grid-column:1/-1"><label style="display:block;font-weight:500;color:var(--ink);margin:4px 0 6px"><input type="checkbox" id="eRgW" ${S.meta.waReady === false ? 'disabled' : ''}> 💬 Send a regret WhatsApp to the customer</label>
+          <div id="eRgWBox" style="display:none"><div class="fg"><div class="f"><label>Customer mobile *</label><input id="eRgPh" inputmode="tel" placeholder="10-digit mobile"></div>
+            <div class="f" style="grid-column:span 2"><label>Reason in the message</label><input id="eRgWr" placeholder="e.g. the quantity is below our minimum order quantity"></div></div>
+            <div class="small muted" id="eRgWp" style="white-space:pre-line;background:#f6f8fb;border-radius:8px;padding:8px 10px"></div>
+            <div class="small" style="margin-top:4px">Goes from the company WhatsApp (WATI template <code>bsc_customer_regret</code>). Not approved yet? <a href="#" id="eRgWl" target="_blank" rel="noopener">Open in WhatsApp</a> and send it yourself.</div></div></div>` : ''}</div>
     <div class="fg" id="eStageO"><div class="f"><label>Customer PO / order ref</label><input id="ePo" value="${esc(e.po_ref || '')}"></div>
       <div class="f" style="grid-column:span 2"><div id="eBpNote" class="small" style="padding-top:22px"></div></div></div>
     ${(e.stage_log || []).length ? `<p class="small muted">Stage history: ${e.stage_log.map(x => `<b>${esc(ENQ_L[x.status] || x.status)}</b> ${fdt(x.at)} (${esc(x.by === 'SAP' ? 'SAP sync' : staffName(x.by))})`).join(' → ')}</p>` : ''}
@@ -2545,6 +2555,16 @@ async function enquiryModal(id, d, pre = {}) {
       if (on) { if (!$('#eRgTo').value) $('#eRgTo').value = $('#eE').value.trim(); if (!$('#eRgS').value) $('#eRgS').value = `Your enquiry${e.ref ? ' ' + e.ref : ''} – Bharat Steel (Chennai) Pvt. Ltd.`; fill(); } };
     $('#eRgT').oninput = () => { edited = true; };
     $('#eLr').addEventListener('change', fill); $('#eRn').addEventListener('input', fill); $('#eRo').addEventListener('input', fill);
+  }
+  // regret WhatsApp to the customer: short reason from the regret reason, same words as the WATI template
+  if ($('#eRgW')) {
+    let wEdited = false;
+    const why = () => { const r = $('#eLr').value, n = $('#eRn').value.trim(); return r === 'Other' ? $('#eRo').value.trim() : (REGRET_WHY[r] || [r, n].filter(Boolean).join(' – ')); };
+    const txt = () => `Dear ${$('#eP') && $('#eP').value.trim() || 'Sir / Madam'}, thank you for your enquiry ${e.ref || ''}. We regret that we are unable to offer for it at present, as ${$('#eRgWr').value.trim() || '[reason]'}. We look forward to serving you in the future. – Bharat Steel (Chennai) Pvt. Ltd.`;
+    const upd = () => { if (!wEdited) $('#eRgWr').value = why(); $('#eRgWp').textContent = txt(); $('#eRgWl').href = waLink($('#eRgPh').value.trim() || $('#eM').value.trim(), txt()); };
+    $('#eRgW').onchange = () => { const on = $('#eRgW').checked; $('#eRgWBox').style.display = on ? '' : 'none'; if (on && !$('#eRgPh').value) $('#eRgPh').value = $('#eM').value.trim(); upd(); };
+    $('#eRgWr').oninput = () => { wEdited = true; upd(); }; $('#eRgPh').oninput = upd;
+    ['#eLr', '#eRn', '#eRo'].forEach(x => $(x).addEventListener(x === '#eLr' ? 'change' : 'input', upd));
   }
   if ($('#eRg')) $('#eRg').onclick = () => { $('#eS').value = 'rejected'; stageUi(); $('#eLr').scrollIntoView({ block: 'center' }); $('#eLr').focus();
     const tr = e.transfers || [], src = tr.length ? tr[0].from : e.owner_email;
@@ -2595,8 +2615,8 @@ async function enquiryModal(id, d, pre = {}) {
         required_by: $('#eRb').value, delivery_at: $('#eDl').value, source: $('#eSo').value, source_detail: $('#eSd').value, remarks: $('#eR').value,
         owner_email: $('#eO').value, transfer_to: $('#eT2').value, transfer_note: $('#eTn').value, status: $('#eS').value, quote_value: $('#eQv').value,
         lost_reason: $('#eLr').value, reject_note: $('#eLr').value === 'Other' ? [$('#eRo').value.trim(), $('#eRn').value.trim()].filter((x, i, a) => x && a.indexOf(x) === i).join(' – ') : $('#eRn').value,
-        regret_mail: $('#eRgM') && $('#eRgM').checked && $('#eS').value === 'rejected' ? { to: $('#eRgTo').value, cc: $('#eRgCc').value, subject: $('#eRgS').value, text: $('#eRgT').value } : null, po_ref: $('#ePo').value, card_code: linkCode, follow_up_at: $('#eFd').value, follow_up_time: $('#eFt').value, follow_up_note: $('#eFn').value, lead_id: e.lead_id || pre.lead_id });
-      const n = (r.notified || []).map(x => x.why === 'regret_mail' ? `${x.ok ? '📧 Regret mail sent to' : '⚠️ Regret mail NOT sent to'} ${x.to || 'customer'}${x.ok ? '' : ': ' + x.message}` : x.why === 'regret' ? `${x.ok ? '💬 Regret sent to' : '⚠️ Could not tell'} ${x.to}${x.ok ? (/email/.test(x.message || '') ? ' (by email)' : '') : ': ' + x.message}` : `${x.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${x.to}${x.ok ? '' : ': ' + x.message}`).join(' · ');
+        regret_mail: $('#eRgM') && $('#eRgM').checked && $('#eS').value === 'rejected' ? { to: $('#eRgTo').value, cc: $('#eRgCc').value, subject: $('#eRgS').value, text: $('#eRgT').value } : null, regret_wa: $('#eRgW') && $('#eRgW').checked && $('#eS').value === 'rejected' ? { phone: $('#eRgPh').value, reason: $('#eRgWr').value, name: ($('#eP') && $('#eP').value.trim()) || '' } : null, po_ref: $('#ePo').value, card_code: linkCode, follow_up_at: $('#eFd').value, follow_up_time: $('#eFt').value, follow_up_note: $('#eFn').value, lead_id: e.lead_id || pre.lead_id });
+      const n = (r.notified || []).map(x => x.why === 'regret_wa' ? `${x.ok ? '💬 Regret WhatsApp sent to customer' : '⚠️ Regret WhatsApp NOT sent to customer'} ${x.to ? '+' + x.to : ''}${x.ok ? '' : ': ' + x.message}` : x.why === 'regret_mail' ? `${x.ok ? '📧 Regret mail sent to' : '⚠️ Regret mail NOT sent to'} ${x.to || 'customer'}${x.ok ? '' : ': ' + x.message}` : x.why === 'regret' ? `${x.ok ? '💬 Regret sent to' : '⚠️ Could not tell'} ${x.to}${x.ok ? (/email/.test(x.message || '') ? ' (by email)' : '') : ': ' + x.message}` : `${x.ok ? '💬 WhatsApp sent to' : '⚠️ WhatsApp not sent to'} ${x.to}${x.ok ? '' : ': ' + x.message}`).join(' · ');
       if (pendingFiles.length && r.id) { toast(`Uploading ${pendingFiles.length} file(s)…`); const fd = await api('/api/crm', { action: 'enq_files', id: r.id }); await uploadFiles('enq', r.id, pendingFiles, fd.storage); }
       const ln = r.lead ? (r.lead.created ? ' · new lead created' : ' · linked to the existing lead') : '';
       toast(`${r.ref} saved${ln}${n ? ' — ' + n : ''}`, n && n.includes('⚠️') ? 6000 : 3500);
