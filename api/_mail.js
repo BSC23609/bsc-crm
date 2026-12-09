@@ -275,8 +275,9 @@ async function upsertParty(sql, M, sh, mail, x) {
   // fill only the blanks, never overwrite what staff edited; newest summary wins
   const v = {}; for (const f of FIELDS) v[f] = p[f] || (p.edited_fields.includes(f) ? p[f] : sh[f]) || null;
   const emails = [...new Set([...(p.emails || []), ...sh.emails])].slice(0, 20);
-  const seen = new Set(asList(p.products).map(q => (q.item + '|' + q.size).toLowerCase()));
-  const products = [...asList(sh.products).filter(q => !seen.has((q.item + '|' + q.size).toLowerCase())), ...asList(p.products)].slice(0, 40);
+  const junk = q => /^\s*[[{]\s*"/.test(String(q?.item || ''));   // an earlier read that saved raw JSON text as one item
+  const seen = new Set(asList(p.products).filter(q => !junk(q)).map(q => (q.item + '|' + q.size).toLowerCase()));
+  const products = [...asList(sh.products).filter(q => !seen.has((q.item + '|' + q.size).toLowerCase())), ...asList(p.products).filter(q => !junk(q))].slice(0, 40);
   let { sap_status: st, card_code: card, match_basis: basis, suggest_code: sug } = p;
   if (st !== 'ignored' && basis !== 'set by staff') {
     const m = matchSap(M, { gstin: v.gstin, emails, phones: [v.mobile, v.phone, ...sh.phones].map(p10).filter(Boolean), company: v.company, domain: p.domain || sh.domain });
@@ -393,8 +394,19 @@ export async function rereadMail(id, opt = {}) {
   await sql`UPDATE crm_mail SET status = 'error', tries = 0 WHERE id = ${row.id}`;   // lets handle() overwrite the earlier result
   const stats = { listed: 1, skipped: 0, read: 0, customers: 0, errors: 0, tokens: 0 };
   await handle(sql, await loadMatcher(sql), m, stats, { force: true, enquiry: !!opt.enquiry, mailbox: row.mailbox || null, owner });
-  const [d] = await sql`SELECT status, reason, category, is_customer, extracted->>'summary' AS summary FROM crm_mail WHERE id = ${row.id}`;
-  return { ok: true, ...d, enquiries: stats.enquiries || 0 };
+  const [d] = await sql`SELECT status, reason, category, is_customer, extracted->>'summary' AS summary, party_id, extracted->'products' AS products FROM crm_mail WHERE id = ${row.id}`;
+  // its enquiry, still untouched, got raw JSON text as its only item from the earlier read: give it the items read now
+  let fixed = null;
+  if (d?.party_id) {
+    const [e] = await sql`SELECT e.id, e.ref, e.items FROM crm_enquiries e JOIN crm_mail_party p ON p.enquiry_id = e.id WHERE p.id = ${d.party_id} AND e.status = 'received'`;
+    const items = e && toItems(prodList(d.products));
+    if (e && items.length && (e.items || []).some(i => /^\s*[[{]\s*"/.test(String(i.product || '')))) {
+      const mt = items.reduce((t, i) => t + (/^mt$/i.test(i.unit || '') ? Number(i.qty) || 0 : 0), 0);
+      await sql`UPDATE crm_enquiries SET items = ${JSON.stringify(items)}::jsonb, total_qty = ${mt || null}, updated_at = now() WHERE id = ${e.id}`; fixed = e.ref;
+    }
+  }
+  const { party_id, products, ...out } = d || {};
+  return { ok: true, ...out, enquiries: stats.enquiries || 0, fixed };
 }
 
 /* ---------------- run ---------------- */
