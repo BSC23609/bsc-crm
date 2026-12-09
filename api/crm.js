@@ -104,7 +104,9 @@ export default route(async (req, res) => {
   if (b.action === 'meta') {   // lists the screens need
     const cfg = await loadConfig();
     const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role, designation, dept FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name, email`;
-    return send(res, 200, { segments: SEGMENTS, buyerTypes: BUYER_TYPES, usage: USAGE, regTypes: REG_TYPES, stages: STAGES, types: TYPES,
+    // own-leads accounts (VB) are not salespeople for leads / enquiries, but a quotation can be in their name
+    const quoteOnly = bk ? [] : await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role, designation, dept FROM crm_users WHERE active AND role = 'broker' ORDER BY name`;
+    return send(res, 200, { quoteStaff: [...staff, ...quoteOnly], segments: SEGMENTS, buyerTypes: BUYER_TYPES, usage: USAGE, regTypes: REG_TYPES, stages: STAGES, types: TYPES,
       sources: cfg.leadSources, products: cfg.products, lostReasons: cfg.lostReasons, rejectReasons: cfg.rejectReasons, discountPerTon: cfg.discountPerTon,
       dormantDays: cfg.dormantDays, lowScore: cfg.lowScore, staff, sapConnected: (await sapStatus()).connected, emailReady: emailReady(), whatsappReady: whatsappReady(), appUrl: appUrl() });
   }

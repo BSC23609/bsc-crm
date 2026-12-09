@@ -1327,7 +1327,7 @@ function profileModal(code, p, done) {
 }
 
 /* ---------------- activities ---------------- */
-const staffName = k => { const x = (S.meta?.staff || []).find(s => s.email === k); return x ? (x.name || k) : (k || ''); };
+const staffName = k => { const x = (S.meta?.quoteStaff || S.meta?.staff || []).find(s => s.email === k); return x ? (x.name || k) : (k || ''); };
 const hhmm = ts => { if (!ts) return ''; const d = new Date(new Date(ts).getTime() + 330 * 60000); return d.toISOString().slice(11, 16); };
 const istDate = ts => new Date(new Date(ts).getTime() + 330 * 60000).toISOString().slice(0, 10);
 const fuWhen = a => a.follow_up_ts ? `${fdate(istDate(a.follow_up_ts))}, ${new Date(a.follow_up_ts).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })}` : fdate(a.follow_up_at);
@@ -2122,7 +2122,7 @@ function quoteEditor(q0) {
       <div class="f"><label>City</label><input id="qCi" value="${esc(q.city || '')}"></div>
       <div class="f"><label>State</label><input id="qSt" value="${esc(q.state || '')}" placeholder="Tamil Nadu"></div>
       <div class="f"><label>Pincode</label><input id="qPi" value="${esc(q.pincode || '')}" maxlength="6"></div>
-      <div class="f"><label>Owner</label><select id="qO">${opts(M.staff.map(x => [x.email, x.name || x.email]), q.owner_email || S.me.key, null)}</select></div>
+      <div class="f"><label>Owner</label><select id="qO">${opts((M.quoteStaff || M.staff).map(x => [x.email, x.name || x.email]), q.owner_email || S.me.key, null)}</select></div>
       <div class="f"><label>Quotation date</label><input id="qD" type="date" value="${esc(d10(q.quote_date) || today())}"></div>
       <div class="f"><label>Valid until</label><input id="qV" type="date" value="${esc(d10(q.valid_until) || '')}"></div>
     </div>
