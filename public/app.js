@@ -1783,7 +1783,8 @@ async function viewQuotes() {
     $('#qt').innerHTML = hidNote + (shown.length ? `<div class="tw"><table><tr><th>Date</th><th>Quotation</th><th>Company</th><th>Items</th><th class="r">Qty (MT)</th><th class="r">Total (incl. GST)</th><th>Owner</th><th>Status</th><th>Valid until</th><th></th></tr>
       ${shown.map(r => { const a = age(r); const exp = r.status === 'sent' && r.valid_until && d10(r.valid_until) < today(); return `<tr class="click" data-qid="${r.id}">
         <td class="nowrap">${fdate(r.quote_date)}${r.status === 'sent' && a !== null ? `<div class="small ${a > 7 ? 'err' : 'muted'}">sent ${a}d ago</div>` : ''}${(r.sent_log || []).length ? `<div><a href="#" class="small" data-qlog="${r.id}" title="Send log — WhatsApp and email">📨 ${r.sent_log.length} send${r.sent_log.length > 1 ? 's' : ''}${r.sent_log.some(x => !x.ok) ? ' ⚠️' : ''}</a></div>` : ''}</td>
-        <td class="nowrap"><b>${esc(r.ref)}</b>${r.doc_type === 'proforma' ? ' <span class="chip info" title="Proforma Invoice">PI</span>' : ''}${r.enquiry_ref ? `<div class="small muted">${esc(r.enquiry_ref)}</div>` : ''}</td>
+        <td class="nowrap"><b>${esc(r.ref)}</b>${r.doc_type === 'proforma' ? ' <span class="chip info" title="Proforma Invoice">PI</span>' : ''}${r.enquiry_ref ? `<div class="small muted">${esc(r.enquiry_ref)}</div>` : ''}
+          ${r.token && r.status !== 'superseded' ? `<div style="margin-top:3px;display:flex;gap:4px"><button class="btn sm sec" data-qview="${r.id}" title="View the ${r.doc_type === 'proforma' ? 'proforma invoice' : 'quotation'} PDF" style="padding:2px 7px">👁 View</button><a class="btn sm sec" href="/q/${esc(r.token)}?dl=1" download="${esc(r.ref)}.pdf" data-qdl title="Download the PDF" style="padding:2px 7px">⤓ PDF</a></div>` : ''}</td>
         <td><b>${esc(r.company)}</b><div class="small muted">${esc([r.contact, r.city].filter(Boolean).join(' · '))}</div></td>
         <td class="small">${esc((r.lines || []).slice(0, 2).map(l => l.description).join('; '))}${r.n_lines > 2 ? ` +${r.n_lines - 2} more` : ''}</td>
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
@@ -1799,6 +1800,8 @@ async function viewQuotes() {
       try { await api('/api/crm', { action: 'quote_delete', id: +b.dataset.qdel }); toast(`${b.dataset.ref} deleted`); route(); } catch (err) { toast(err.message, 5000); }
     });
     $$('[data-qfu]').forEach(b => b.onclick = () => quoteFuModal(+b.dataset.qfu));
+    $$('[data-qview]').forEach(b => b.onclick = e => { e.stopPropagation(); quoteViewModal(+b.dataset.qview); });
+    $$('[data-qdl]').forEach(b => b.onclick = e => e.stopPropagation());
     $$('[data-qconv]').forEach(b => b.onclick = e => { e.stopPropagation(); convModal(d.rows.find(r => r.id === +b.dataset.qconv)); });
     $$('[data-qrev]').forEach(b => b.onclick = async () => {
       if (!confirm('Make a new revision of this quotation? The current one stays on record as "Revised".')) return;

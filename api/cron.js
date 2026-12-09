@@ -29,9 +29,11 @@ export default route(async (req, res) => {
       res.statusCode = 404; res.setHeader('Content-Type', 'text/html; charset=utf-8');
       return res.end('<!doctype html><meta name="viewport" content="width=device-width"><body style="font-family:Arial;padding:40px;color:#1E1D1D"><h2>Quotation not available</h2><p>This link has been replaced by a newer quotation or is no longer valid. Please contact Bharat Steel (Chennai) Pvt. Ltd. on 044 6791 7800.</p>');
     }
-    await getSql()`UPDATE crm_quotes SET data_viewed = COALESCE(data_viewed, 0) + 1, viewed_at = now() WHERE id = ${r.q.id}`.catch(() => null);
+    // opened from inside the CRM (view / print / download — those links carry v, print or dl): not counted as the customer viewing it
+    const qp = query(req), staff = qp.has('v') || qp.has('print') || qp.has('dl');
+    if (!staff) await getSql()`UPDATE crm_quotes SET data_viewed = COALESCE(data_viewed, 0) + 1, viewed_at = now() WHERE id = ${r.q.id}`.catch(() => null);
     res.statusCode = 200; res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Cache-Control', 'private, no-store');
-    res.setHeader('Content-Disposition', `inline; filename="${r.q.ref}.pdf"`);
+    res.setHeader('Content-Disposition', `${qp.has('dl') ? 'attachment' : 'inline'}; filename="${r.q.ref}.pdf"`);
     return res.end(r.pdf);
   }
   // Statement of overdue bills sent with a payment reminder: /s/<token>.pdf (rewritten to /api/cron?doc=ars&t=…)
