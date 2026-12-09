@@ -425,6 +425,10 @@ export function ensureSchema() {
     if ((await sql`SELECT to_regclass('crm_mail_party') AS t`)[0]?.t) await sql`UPDATE crm_mail_party SET products = CASE jsonb_typeof(products)
         WHEN 'object' THEN jsonb_build_array(products) WHEN 'string' THEN jsonb_build_array(jsonb_build_object('item', products)) ELSE '[]'::jsonb END
       WHERE jsonb_typeof(products) <> 'array'`.catch(() => null);
+    // enquiries holding a raw-JSON item (from a cut-off mail read) next to proper items: drop the raw one
+    if ((await sql`SELECT to_regclass('crm_enquiries') AS t`)[0]?.t) await sql`UPDATE crm_enquiries e SET items = (SELECT jsonb_agg(i) FROM jsonb_array_elements(e.items) i WHERE NOT (i->>'product') ~ '^\\s*\\[?\\s*\\{\\s*"')
+      WHERE jsonb_typeof(e.items) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(e.items) i WHERE (i->>'product') ~ '^\\s*\\[?\\s*\\{\\s*"')
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(e.items) i WHERE NOT (i->>'product') ~ '^\\s*\\[?\\s*\\{\\s*"')`.catch(() => null);
     // lead source "Email" added once to a saved source list, before "Other" (Dec 2026); an admin can still remove it afterwards
     await sql`UPDATE crm_config SET data = jsonb_set(jsonb_set(data, '{leadSources}',
         COALESCE((SELECT jsonb_agg(x ORDER BY o) FROM (SELECT x, CASE WHEN x = '"Other"'::jsonb THEN 2 ELSE 0 END * 1000 + o AS o FROM jsonb_array_elements(data->'leadSources') WITH ORDINALITY t(x, o)

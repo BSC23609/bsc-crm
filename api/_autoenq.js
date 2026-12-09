@@ -145,7 +145,8 @@ export async function autoEnquiry(sql, cfg, x) {
   if (open) {
     const seen = new Set((open.items || []).map(i => `${i.product}|${i.size}`.toLowerCase()));
     const add = (x.items || []).filter(i => !/to be confirmed/i.test(i.product) && !seen.has(`${i.product}|${i.size}`.toLowerCase()));
-    const merged = [...(open.items || []).filter(i => !(add.length && /to be confirmed/i.test(i.product))), ...add].slice(0, 40);
+    // drop placeholders, and raw JSON text saved as an item by an earlier cut-off mail read
+    const merged = [...(open.items || []).filter(i => !(add.length && (/to be confirmed/i.test(i.product) || /^\s*\[?\s*\{\s*"/.test(String(i.product || ''))))), ...add].slice(0, 40);
     const note = remarks ? `${open.remarks ? open.remarks + '\n\n' : ''}[${stampTxt} · ${x.source}] ${remarks}`.slice(-3800) : open.remarks;
     await sql`UPDATE crm_enquiries SET items = ${JSON.stringify(merged)}::jsonb, total_qty = ${totalMt(merged) || null}, remarks = ${note},
         phone = COALESCE(phone, ${phone}), email = COALESCE(email, ${email}), lead_id = COALESCE(lead_id, ${x.lead_id || null}), updated_at = now() WHERE id = ${open.id}`;

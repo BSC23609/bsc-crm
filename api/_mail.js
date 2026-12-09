@@ -275,7 +275,7 @@ async function upsertParty(sql, M, sh, mail, x) {
   // fill only the blanks, never overwrite what staff edited; newest summary wins
   const v = {}; for (const f of FIELDS) v[f] = p[f] || (p.edited_fields.includes(f) ? p[f] : sh[f]) || null;
   const emails = [...new Set([...(p.emails || []), ...sh.emails])].slice(0, 20);
-  const junk = q => /^\s*[[{]\s*"/.test(String(q?.item || ''));   // an earlier read that saved raw JSON text as one item
+  const junk = q => /^\s*\[?\s*\{\s*"/.test(String(q?.item || ''));   // an earlier read that saved raw JSON text as one item
   const seen = new Set(asList(p.products).filter(q => !junk(q)).map(q => (q.item + '|' + q.size).toLowerCase()));
   const products = [...asList(sh.products).filter(q => !seen.has((q.item + '|' + q.size).toLowerCase())), ...asList(p.products).filter(q => !junk(q))].slice(0, 40);
   let { sap_status: st, card_code: card, match_basis: basis, suggest_code: sug } = p;
@@ -399,7 +399,7 @@ export async function rereadMail(id, opt = {}) {
   let fixed = null;
   if (d?.party_id) {
     const [e] = await sql`SELECT e.id, e.ref, e.items FROM crm_enquiries e JOIN crm_mail_party p ON p.enquiry_id = e.id WHERE p.id = ${d.party_id} AND e.status = 'received'`;
-    const bad = i => /^\s*[[{]\s*"/.test(String(i.product || ''));
+    const bad = i => /^\s*\[?\s*\{\s*"/.test(String(i.product || ''));
     const kept = (e?.items || []).filter(i => !bad(i));
     const items = e && (kept.length ? kept : toItems(prodList(d.products)));
     if (e && items.length && (e.items || []).some(bad)) {
