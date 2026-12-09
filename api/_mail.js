@@ -571,7 +571,7 @@ export async function mailStatus(sql) {
   const k = Object.fromEntries(rows.map(r => [r.key, r]));
   let last = null; try { last = k.last_run ? JSON.parse(k.last_run.value) : null; } catch { /* */ }
   const extra = (await brokerBoxes(sql).catch(() => [])).map(b => ({ email: b.email, name: b.name, last: last?.boxes?.[b.email] || null }));
-  return { ...mailReady(), cursor: k.cursor?.value || null, last, running: !!k.lock, extra };
+  return { ...mailReady(), app: G().client || null, cursor: k.cursor?.value || null, last, running: !!k.lock, extra };   // app: the Azure app (client) ID — not a secret
 }
 
 /* ---------------- SAP check for leads / enquiries (cached matcher) ---------------- */
