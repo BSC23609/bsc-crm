@@ -166,7 +166,7 @@ Rules:
 
 async function claude(content) {
   for (let attempt = 0; ; attempt++) {
-    const { r, d } = await claudeMessages(AI_KEY(), { model: AI_MODEL(), max_tokens: 2000, system: SYSTEM, tools: [TOOL], tool_choice: { type: 'tool', name: 'save_mail' }, messages: [{ role: 'user', content }] }, 90000);
+    const { r, d } = await claudeMessages(AI_KEY(), { model: AI_MODEL(), max_tokens: 6000, system: SYSTEM, tools: [TOOL], tool_choice: { type: 'tool', name: 'save_mail' }, messages: [{ role: 'user', content }] }, 90000);
     if ((r.status === 429 || r.status === 529 || r.status >= 500) && attempt < 2) { await sleep(Math.min(30, Number(r.headers.get('retry-after')) || 8) * 1000); continue; }
     if (!r.ok) { const e = new Error(`Claude API ${r.status}: ${d.error?.message || ''}`); e.transient = r.status === 429 || r.status >= 500 || r.status === 401; throw e; }
     const use = (d.content || []).find(c => c.type === 'tool_use');
@@ -251,7 +251,7 @@ function sheetFrom(x, fromEmail, fromName) {
     address: clean(x.address, 400), city: clean(x.city, 80), state: clean(x.state, 60), pincode: (String(x.pincode || '').match(/[1-9][0-9]{5}/) || [''])[0],
     segment: clean(x.segment, 80), via_portal: clean(x.via_portal, 40),
     // Claude sometimes gives one product as a plain object or text instead of a list — take it either way
-    products: (Array.isArray(x.products) ? x.products : x.products && typeof x.products === 'object' ? [x.products] : typeof x.products === 'string' && x.products.trim() ? [{ item: x.products }] : []).slice(0, 20).filter(p => p && typeof p === 'object').map(p => ({ item: clean(p.item, 80), grade: clean(p.grade, 40), size: clean(p.size, 80), qty: clean(p.qty, 20), unit: clean(p.unit, 12) })).filter(p => p.item),
+    products: prodList(x.products).slice(0, 40).map(p => ({ item: clean(p.item, 80), grade: clean(p.grade, 40), size: clean(p.size, 80), qty: clean(p.qty, 20), unit: clean(p.unit, 12) })).filter(p => p.item),
     phones: [...mobiles, ...lands.map(l => l.slice(-10))]
   };
 }
@@ -449,6 +449,17 @@ export async function spamSweep(sql, { batches = 2 } = {}) {
   return { ok: true, checked, found, closed, left };
 }
 const asList = v => Array.isArray(v) ? v : v && typeof v === 'object' ? [v] : typeof v === 'string' && v.trim() ? [{ item: v }] : [];
+// products as Claude gave them: normally a list; sometimes one object, or the list as JSON text (even cut off on a long RFQ) — keep every whole item
+function prodList(v) {
+  if (Array.isArray(v)) return v.filter(p => p && typeof p === 'object');
+  if (v && typeof v === 'object') return [v];
+  const t = typeof v === 'string' ? v.trim() : '';
+  if (!t) return [];
+  try { const j = JSON.parse(t); return prodList(j); } catch { /* cut-off JSON: take the complete {...} items */ }
+  const out = [];
+  for (const m of t.matchAll(/\{[^{}]*\}/g)) { try { const o = JSON.parse(m[0]); if (o && o.item) out.push(o); } catch { /* skip a broken item */ } }
+  return out.length ? out : [{ item: t.slice(0, 80) }];
+}
 export async function runMailSync({ budgetMs = 240000, who = 'cron' } = {}) {
   const t0 = Date.now(), sql = getSql(), r = mailReady();
   if (!r.graph) return { ok: false, error: 'Mailbox not connected — add MS_TENANT_ID, MS_CLIENT_ID and MS_CLIENT_SECRET in Vercel' };
