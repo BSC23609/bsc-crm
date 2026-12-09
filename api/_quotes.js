@@ -156,7 +156,8 @@ export async function saveQuote(sql, cfg, me, b) {
   if (b.id) {
     const [old] = await sql`SELECT id, status, ref FROM crm_quotes WHERE id = ${Number(b.id)}`;
     if (!old) throw new Error('Quotation not found');
-    if (!['draft', 'sent'].includes(old.status)) throw new Error(`This quotation is ${old.status} — make a revision to change it`);
+    // any quotation can be corrected in place (Dec 2026: converted / not converted / expired too); only a revised one is replaced by its newer version
+    if (old.status === 'superseded') throw new Error('This quotation was revised — open the newer version to change it');
     await sql`UPDATE crm_quotes SET company = ${v.company}, contact = ${v.contact}, phone = ${v.phone}, email = ${v.email}, gstin = ${v.gstin}, address = ${v.address},
       city = ${v.city}, state = ${v.state}, pincode = ${v.pincode}, quote_date = ${v.quote_date}, valid_until = ${v.valid_until}, lines = ${JSON.stringify(c.lines)}::jsonb,
       subtotal = ${c.subtotal}, freight = ${c.freight}, freight_note = ${v.freight_note}, gst_pct = ${c.gst_pct}, gst_mode = ${c.gst_mode}, cgst = ${c.cgst}, sgst = ${c.sgst},

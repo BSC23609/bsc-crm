@@ -2033,7 +2033,7 @@ function quoteEditor(q0) {
     if (Number(q.freight) > 0) { const t = q.charges.find(c => /transport/i.test(c.label)); if (t) t.amount = q.freight; else q.charges.push({ label: 'Transport charges', amount: q.freight }); }
   }
   q.extra = q.extra || {}; q.extra.ship = q.extra.ship || { same: true };
-  const ed = canEdit() && (!q.id || ['draft', 'sent'].includes(q.status));
+  const ed = canEdit() && (!q.id || q.status !== 'superseded');   // every quotation stays editable (items added / removed) except a revised one
   const M = S.meta;
   // Kg check (Dec 2026): no order line is thousands of tonnes, so such a quantity was written in Kg; a Kg line must carry a per-Kg rate
   // a Kg line must carry a per-Kg rate (fixed silently-but-shown); a big "MT" quantity is ASKED: Kg or MT? (no order line is thousands of tonnes)
