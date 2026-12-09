@@ -22,7 +22,9 @@ async function mailboxes(sql) {
   const users = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, lower(COALESCE(NULLIF(mailbox, ''), email)) AS box
     FROM crm_users WHERE active AND role NOT IN ('viewer') ORDER BY name`;
   const info = (env('MAIL_MAILBOX') || 'info@bharatsteels.in').toLowerCase();
-  const list = users.filter(u => /@(bharatsteels\.in|metfraa\.com|crayonroofings\.com|thebharatsteelgroup\.com)$/.test(u.box || '')).map(u => ({ box: u.box, staff: u.k, name: u.name }));
+  // Microsoft 365 here only lets the CRM's app read info@ (application access policy), so staff mailboxes are checked only when
+  // OUTSIDE_STAFF_BOXES=1 is set in Vercel (after the M365 admin has opened access to them)
+  const list = env('OUTSIDE_STAFF_BOXES') !== '1' ? [] : users.filter(u => /@(bharatsteels\.in|metfraa\.com|crayonroofings\.com|thebharatsteelgroup\.com)$/.test(u.box || '')).map(u => ({ box: u.box, staff: u.k, name: u.name }));
   if (!list.some(x => x.box === info)) list.unshift({ box: info, staff: null, name: 'info@ (shared)' });
   return list;
 }
