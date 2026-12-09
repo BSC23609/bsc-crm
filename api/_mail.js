@@ -250,7 +250,8 @@ function sheetFrom(x, fromEmail, fromName) {
     gstin, pan: (String(x.pan || '').toUpperCase().match(/[A-Z]{5}[0-9]{4}[A-Z]/) || [gstin ? gstin.slice(2, 12) : ''])[0],
     address: clean(x.address, 400), city: clean(x.city, 80), state: clean(x.state, 60), pincode: (String(x.pincode || '').match(/[1-9][0-9]{5}/) || [''])[0],
     segment: clean(x.segment, 80), via_portal: clean(x.via_portal, 40),
-    products: (x.products || []).slice(0, 20).map(p => ({ item: clean(p.item, 80), grade: clean(p.grade, 40), size: clean(p.size, 80), qty: clean(p.qty, 20), unit: clean(p.unit, 12) })).filter(p => p.item),
+    // Claude sometimes gives one product as a plain object or text instead of a list — take it either way
+    products: (Array.isArray(x.products) ? x.products : x.products && typeof x.products === 'object' ? [x.products] : typeof x.products === 'string' && x.products.trim() ? [{ item: x.products }] : []).slice(0, 20).filter(p => p && typeof p === 'object').map(p => ({ item: clean(p.item, 80), grade: clean(p.grade, 40), size: clean(p.size, 80), qty: clean(p.qty, 20), unit: clean(p.unit, 12) })).filter(p => p.item),
     phones: [...mobiles, ...lands.map(l => l.slice(-10))]
   };
 }

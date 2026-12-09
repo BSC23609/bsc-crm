@@ -61,7 +61,7 @@ export function enqSource(src = '', channel = '') {
 
 // products as read from a mail / form -> enquiry item lines
 export function toItems(products = [], fallback = '') {
-  const items = (products || []).slice(0, 30).map(p => {
+  const items = (Array.isArray(products) ? products : products ? [products] : []).slice(0, 30).map(p => {
     let qty = Number(String(p.qty ?? '').replace(/[^\d.]/g, '')) || 0;
     const u = String(p.unit || '').toLowerCase();
     const unit = /^(mt|ton|tons|tonne|tonnes|t)$/.test(u) ? 'MT' : /^kgs?$/.test(u) ? 'Kg' : /^(nos?|pcs?|pieces?|numbers?|plates?)$/.test(u) ? 'Nos'
