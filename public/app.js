@@ -41,12 +41,12 @@ async function api(path, body) {
 let toastT;
 function toast(m, ms = 3200) { const t = $('#toast'); t.textContent = m; t.classList.remove('hidden'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add('hidden'), ms); }
 function modal(html, cls = '') {
-  S.mctx = null; S.mBase = null; setTimeout(() => { if ($('#modalRoot .modal')) S.mBase = JSON.stringify(snapModal()); }, 400);   // what the window held when it opened
+  S.mctx = null; S.mBase = null; S.mTyped = false; try { localStorage.removeItem('crmDraft'); } catch {} setTimeout(() => { if ($('#modalRoot .modal')) S.mBase = JSON.stringify(snapModal()); }, 400);   // what the window held when it opened
   $('#modalRoot').innerHTML = `<div class="modal-bg" id="mbg"><div class="modal ${cls}">${html}</div></div>`;
   $('#mbg').addEventListener('mousedown', e => { if (e.target.id === 'mbg') closeModal(); });
   return $('#modalRoot .modal');
 }
-const closeModal = () => { $('#modalRoot').innerHTML = ''; S.mctx = null; };
+const closeModal = () => { $('#modalRoot').innerHTML = ''; S.mctx = null; try { localStorage.removeItem('crmDraft'); } catch {} };   // saved or closed: no draft to bring back
 // every box in the open window, as [selector, nth, value, isCheck] — to keep unsaved work across an app update
 function snapModal() {
   const root = $('#modalRoot .modal'); if (!root) return null;
@@ -339,7 +339,7 @@ function route() {
   const fn = ROUTES[parts[0]] || viewDash;
   const navKey = { '': 'dash', c: 'customers', leadteam: 'leads' }[parts[0]] ?? parts[0];
   $$('#nav a').forEach(a => a.classList.toggle('on', a.dataset.r === (navKey || 'dash')));
-  closeModal(); window.scrollTo(0, 0);
+  $('#modalRoot').innerHTML = ''; S.mctx = null; window.scrollTo(0, 0);   // (not closeModal: an unsaved draft is kept for restoreDraft)
   fn(...parts.slice(1).map(decodeURIComponent)).catch(e => { $('#main').innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; });
 }
 window.addEventListener('hashchange', route);
@@ -363,16 +363,33 @@ function applyUpdate() {
   if ($('#modalRoot .modal')) {
     const c = S.mctx;
     if (c) {
-      const d = { at: Date.now(), hash: location.hash, k: c.k, id: c.id ?? null, pre: c.pre || null, l: c.l || null, snap: snapModal() };
-      if (c.k === 'quote') { try { d.q = c.get(); } catch { return false; } }
-      try { localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch { return false; }
+      if (!saveDraft(true)) return false;
     } else if (modalDirty()) return false;   // some other window with typing in it: leave it, the bar asks to refresh
   }
   location.reload(); return true;
 }
+// The open quotation / enquiry / lead window is kept in this browser while it is being typed in (every few seconds,
+// and the moment the page is hidden, refreshed or closed), so a refresh — by hand, by the phone, or by an app update —
+// never loses what was entered: the window opens again with everything in it. Saving or closing the window drops it.
+function saveDraft(force) {
+  const c = S.mctx; if (!c || !['quote', 'enq', 'lead'].includes(c.k) || !$('#modalRoot .modal')) return false;
+  if (!force && !modalDirty() && !S.mTyped) return false;
+  const d = { at: Date.now(), hash: location.hash, k: c.k, id: c.id ?? null, pre: c.pre || null, l: c.l || null, snap: snapModal() };
+  if (c.k === 'quote') { try { d.q = JSON.parse(JSON.stringify(c.get())); } catch { return false; } }
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); return true; } catch { return false; }
+}
+let _dT;
+['input', 'change'].forEach(ev => document.addEventListener(ev, e => {
+  if (!e.isTrusted || !e.target.closest?.('#modalRoot .modal')) return;
+  S.mTyped = true; clearTimeout(_dT); _dT = setTimeout(() => saveDraft(), 1500);
+}, true));
+document.addEventListener('click', e => { if (e.isTrusted && e.target.closest?.('#modalRoot .modal')) { clearTimeout(_dT); _dT = setTimeout(() => saveDraft(), 1500); } }, true);   // + line, ✕ line, item picked
+addEventListener('pagehide', () => saveDraft());
+addEventListener('beforeunload', () => saveDraft());
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveDraft(); });
 async function restoreDraft() {
-  let d; try { d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); localStorage.removeItem(DRAFT_KEY); } catch { return; }
-  if (!d || Date.now() - d.at > 6 * 3600e3) return;
+  let d; try { d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch { return; }
+  if (!d || Date.now() - d.at > 24 * 3600e3) { try { localStorage.removeItem(DRAFT_KEY); } catch {} return; }
   try {
     if (d.k === 'quote' && d.q) quoteEditor(d.q);
     else if (d.k === 'enq') {
@@ -382,7 +399,8 @@ async function restoreDraft() {
       fillModal(d.snap);
     } else if (d.k === 'lead' && d.l) { const ld = await api('/api/crm', { action: 'leads' }); await leadModal(ld.rows.find(x => x.id === d.l.id) || d.l, ld); const need = (d.snap || []).filter(x => x[0] === '[data-k="name"]').length; for (let n = $$('#lcons .lcon').length; $('#lconAdd') && n < need; n++) $('#lconAdd').click(); fillModal(d.snap); }
     else return;
-    toast(d.id || d.q?.id || d.l?.id ? 'The CRM was updated — your unsaved changes are back on screen. Save when ready.' : 'The CRM was updated — this new entry was NOT saved yet; check it and click Save (or Close to drop it).', 9000);
+    S.mTyped = true; saveDraft(true);
+    toast(d.id || d.q?.id || d.l?.id ? 'The page was refreshed — your unsaved changes are back on screen. Save when ready.' : 'The page was refreshed — what you typed is back on screen. It is NOT saved yet: check it and click Save (or Close to drop it).', 9000);
   } catch { /* the record may be gone: nothing to bring back */ }
 }
 // Is a newer version deployed? (fetches the page itself, never from a cache)
@@ -427,7 +445,7 @@ async function onResume() {
   navigator.serviceWorker?.getRegistration?.().then(r => r && r.update()).catch(() => {});
   if (await checkVersion()) {
     const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && Date.now() - lastAct < 15000;
-    if (!typing && (!$('#modalRoot .modal') || !modalDirty())) { location.reload(); return; }
+    if (!typing && (!$('#modalRoot .modal') || !modalDirty())) { saveDraft(); location.reload(); return; }
     if (!applyUpdate()) showUpdBar();
     return;
   }
