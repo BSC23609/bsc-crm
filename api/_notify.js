@@ -268,8 +268,9 @@ export async function logMsg(r) {
 const subjKind = s => /quotation|proforma/i.test(s) ? 'Quotation' : /reminder|outstanding|overdue|statement/i.test(s) ? 'Payment reminder' : /ledger/i.test(s) ? 'Ledger form'
   : /feedback/i.test(s) ? 'Feedback' : /regret/i.test(s) ? 'Enquiry regret' : /lead|enquiry/i.test(s) ? 'Lead / enquiry' : 'Other';
 
-export async function watiTemplate(phone, template, params, tag = 'crm') {
+export async function watiTemplate(phone, template, params, tag = 'crm', opt = {}) {
   const res = await watiTemplate0(phone, template, params, tag);
+  if (opt.noLogFail && !res.ok) return res;   // a first try that has a fallback: only the final outcome goes in the delivery log
   const what = Object.entries(params || {}).filter(([k, v]) => v != null && v !== '' && !/link|statement|quotation|proforma|url/i.test(k)).slice(0, 5).map(([k, v]) => `${k}: ${String(v).slice(0, 60)}`).join(' · ');
   await logMsg({ via: 'whatsapp', kind: KIND[tag] || KIND[String(tag).replace(/_.*$/, '')] || tag, to: waNumber(phone) ? '+' + waNumber(phone) : phone,
     subject: ((await watiTplVars(template).catch(() => null))?.name || template) + (what ? ' — ' + what : ''),
@@ -597,8 +598,10 @@ export async function watiPing() {
 export async function sendQuoteWhatsApp(phone, f) {
   const body = { name: f.name || 'Sir / Madam', ref: f.ref, total: inr(f.total), valid: dmy(f.valid) };
   const nP = await tplName(f.proforma ? 'pipdf' : 'quotepdf');   // Proforma Invoice: its own template (bsc_proforma_pdf), header {{proforma}}
-  const p = await watiTemplate(phone, nP, { quotation: `${f.link}.pdf`, proforma: `${f.link}.pdf`, ...body, link: f.link }, 'crm_quote');
-  if (p.ok || /flagged the number as invalid|No valid mobile|not set up/.test(p.message || '')) return { ...p, pdf: p.ok };
+  const final = /flagged the number as invalid|No valid mobile|not set up/;
+  const p = await watiTemplate(phone, nP, { quotation: `${f.link}.pdf`, proforma: `${f.link}.pdf`, ...body, link: f.link }, 'crm_quote', { noLogFail: true });
+  if (!p.ok && final.test(p.message || '')) await logMsg({ via: 'whatsapp', kind: 'Quotation / Proforma', to: waNumber(phone) ? '+' + waNumber(phone) : phone, subject: `${nP} — ref: ${f.ref}`, ok: false, detail: p.message });
+  if (p.ok || final.test(p.message || '')) return { ...p, pdf: p.ok };
   const t = await watiTemplate(phone, await tplName('quote'), { ...body, link: f.link }, 'crm_quote');
   return { ...t, pdf: false, message: t.ok ? `${t.message || 'Sent'} as a link — WATI refused the PDF template "${nP}": ${String(p.message || '').replace(/^WhatsApp failed: /, '').slice(0, 110)}` : t.message };
 }
