@@ -55,7 +55,10 @@ export async function runOutsideScan({ budgetMs = 60000 } = {}) {
   for (const mb of await mailboxes(sql)) {
     if (Date.now() - t0 > budgetMs) break;
     const [st] = await sql`SELECT * FROM crm_outside_scan WHERE mailbox = ${mb.box}`;
-    const since = st?.last_sent ? new Date(new Date(st.last_sent).getTime() - 60000) : new Date(Date.now() - BACKFILL_DAYS() * 864e5);
+    // never earlier than 1 Dec 2026 (CRM go-live; OUTSIDE_FROM to change)
+    const floor = new Date((env('OUTSIDE_FROM') || '2026-12-01') + 'T00:00:00+05:30');
+    let since = st?.last_sent ? new Date(new Date(st.last_sent).getTime() - 60000) : new Date(Date.now() - BACKFILL_DAYS() * 864e5);
+    if (since < floor) since = floor;
     let last = st?.last_sent || null, seen = 0;
     try {
       let url = `/users/${encodeURIComponent(mb.box)}/mailFolders/SentItems/messages?$filter=sentDateTime ge ${since.toISOString()}&$orderby=sentDateTime asc&$top=50`

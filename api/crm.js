@@ -348,7 +348,9 @@ export default route(async (req, res) => {
   /* ---------- Quotations sent outside the CRM (admin only) ---------- */
   if (b.action === 'outside_list') {
     if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
-    const from = dateOrNull(b.from) || new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), to = dateOrNull(b.to) || new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+    // default: from 1 Dec 2026, when the team started using the CRM (OUTSIDE_FROM to change)
+    const START = process.env.OUTSIDE_FROM || '2026-12-01';
+    const from = dateOrNull(b.from) || START, to = dateOrNull(b.to) || new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10);
     const rows = await sql`SELECT o.*, o.amount::float AS amount, q.ref AS crm_quote_ref FROM crm_outside_quotes o LEFT JOIN crm_quotes q ON q.id = o.crm_quote_id
       WHERE (o.sent_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${from}::date AND ${to}::date ORDER BY o.sent_at DESC LIMIT 1000`;
     // quotations the CRM itself sent by email in the same period, per salesperson (for the comparison)
