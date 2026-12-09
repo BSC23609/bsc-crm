@@ -230,11 +230,21 @@ export default route(async (req, res) => {
   if (b.action === 'sap_customer_find') {   // quotation screen: customer name / code / GSTIN / phone → SAP customers with their details (top buyers first)
     const q = clean(b.q, 80); if (q.replace(/\W/g, '').length < 2) return send(res, 200, { rows: [] });
     const like = '%' + q.toLowerCase().replace(/[%_]/g, '') + '%', dig = q.replace(/\D/g, '');
-    const rows = await sql`SELECT card_code, name AS company, NULLIF(data->>'CntctPrsn', '') AS contact, COALESCE(NULLIF(data->>'Cellular', ''), phone) AS phone, email, gstin, city, state,
-        NULLIF(data->>'ZipCode', '') AS pincode, NULLIF(concat_ws(', ', NULLIF(data->>'Address', ''), NULLIF(data->>'Block', ''), NULLIF(data->>'Street', '')), '') AS address, frozen
-      FROM crm_customers WHERE in_sap AND (lower(name) LIKE ${like} OR card_code ILIKE ${like} OR gstin ILIKE ${like}
-        OR (${dig.length >= 5} AND (phone LIKE ${'%' + dig + '%'} OR data->>'Cellular' LIKE ${'%' + dig + '%'})))
-      ORDER BY (lower(name) LIKE ${q.toLowerCase().replace(/[%_]/g, '') + '%'}) DESC, sales365 DESC NULLS LAST, name LIMIT 12`;
+    // address: the customer's own fields, else its bill-to address (CRD1); contact: the customer's, else its first active contact person (OCPR)
+    const rows = await sql`SELECT c.card_code, c.name AS company, frozen, c.gstin, c.state,
+        COALESCE(NULLIF(c.data->>'CntctPrsn', ''), NULLIF(cp.data->>'Name', '')) AS contact,
+        COALESCE(NULLIF(c.data->>'Cellular', ''), NULLIF(c.phone, ''), NULLIF(cp.data->>'Mobile', ''), NULLIF(cp.data->>'Tel1', '')) AS phone,
+        COALESCE(NULLIF(c.email, ''), NULLIF(cp.data->>'Email', '')) AS email,
+        COALESCE(NULLIF(concat_ws(', ', NULLIF(c.data->>'Address', ''), NULLIF(c.data->>'Block', ''), NULLIF(c.data->>'Street', '')), ''),
+          NULLIF(concat_ws(', ', NULLIF(ad.data->>'Building', ''), NULLIF(ad.data->>'Street', ''), NULLIF(ad.data->>'Block', '')), '')) AS address,
+        COALESCE(NULLIF(c.city, ''), NULLIF(ad.data->>'City', '')) AS city,
+        COALESCE(NULLIF(c.data->>'ZipCode', ''), NULLIF(ad.data->>'ZipCode', '')) AS pincode
+      FROM crm_customers c
+      LEFT JOIN LATERAL (SELECT data FROM crm_sap WHERE section = 'addresses' AND card_code = c.card_code ORDER BY (data->>'Type' = 'B') DESC, key LIMIT 1) ad ON true
+      LEFT JOIN LATERAL (SELECT data FROM crm_sap WHERE section = 'contacts' AND card_code = c.card_code AND COALESCE(data->>'Active', 'Y') <> 'N' ORDER BY key LIMIT 1) cp ON true
+      WHERE c.in_sap AND (lower(c.name) LIKE ${like} OR c.card_code ILIKE ${like} OR c.gstin ILIKE ${like}
+        OR (${dig.length >= 5} AND (c.phone LIKE ${'%' + dig + '%'} OR c.data->>'Cellular' LIKE ${'%' + dig + '%'})))
+      ORDER BY (lower(c.name) LIKE ${q.toLowerCase().replace(/[%_]/g, '') + '%'}) DESC, c.sales365 DESC NULLS LAST, c.name LIMIT 12`;
     return send(res, 200, { rows });
   }
   if (b.action === 'visit_lookup') {   // existing customer for a field visit: earlier visits, leads and SAP customers, merged per company
