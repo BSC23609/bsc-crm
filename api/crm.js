@@ -1,5 +1,7 @@
 import { arStatementPdf } from './_ar_pdf.js';
 import crypto from 'node:crypto';
+import { tripsApi, tripSchema } from './_trips.js';
+let tripReady = null;
 // Activities & follow-ups, leads pipeline, dashboard.
 import { claudeMessages } from './_ai.js';
 import { runOutsideScan } from './_outside.js';
@@ -83,6 +85,11 @@ export default route(async (req, res) => {
   const me = await needUser(req, { broker: true });
   const b = await readBody(req);
   const sql = getSql();
+  // Field-visit trips (fuel km) — not for "own leads only" accounts
+  if (String(b.action || '').startsWith('trip_') && !isBroker(me)) {
+    tripReady ||= tripSchema(sql).catch(e => { tripReady = null; throw e; }); await tripReady;
+    if (await tripsApi(sql, me, b, res)) return;
+  }
   // "Own leads only" accounts (VB): the same Leads / Enquiries / Quotations screens as everyone, read-only, showing only what came through him (Dec 2026).
   // bk = his key; every list / detail below filters on it. Anything else is refused.
   let bk = null;

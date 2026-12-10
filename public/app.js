@@ -3925,12 +3925,13 @@ function sendLogModal(q) {
 // Office visit = the customer came to our office; Site visit = we went to the customer's site / factory.
 // Each visit is saved into the customer's lead (a new lead is made if there is none) and shows in the lead's activity.
 const VK = { office: '🏢 Office visit', site: '📍 Site visit' };
-const VF = { kind: '', own: '', q: '', from: '', to: '' };
+const VF = { kind: '', own: '', q: '', from: '', to: '', tab: '' };
 async function viewVisits() {
+  if (VF.tab === 'trips') return viewTrips();
   loading();
   const d = await api('/api/crm', { action: 'visits', from: VF.from, to: VF.to });
   VF.from = d.from; VF.to = d.to; S.vMeta = d;
-  $('#main').innerHTML = `<h1 class="pg">Field visits</h1><p class="pgsub"><b>Office visit</b> — the customer came to our office. <b>Site visit</b> — we went to the customer's site or factory. Everything typed here is saved into the customer's lead (a new lead is made if there is none), and a follow-up date reminds the salesperson on WhatsApp.</p>
+  $('#main').innerHTML = `<h1 class="pg">Field visits</h1><div class="toolbar">${visitTabs()}</div><div id="tripP"></div><p class="pgsub"><b>Office visit</b> — the customer came to our office. <b>Site visit</b> — we went to the customer's site or factory. Everything typed here is saved into the customer's lead (a new lead is made if there is none), and a follow-up date reminds the salesperson on WhatsApp.</p>
     <div class="kpis" id="vK"></div>
     <div class="toolbar"><div class="seg" id="vKind">${[['', 'All'], ['office', '🏢 Office'], ['site', '📍 Site']].map(([k, l]) => `<button data-k="${k}" class="${VF.kind === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <input type="date" id="vF" value="${VF.from}"> <span class="muted small">to</span> <input type="date" id="vT" value="${VF.to}">
@@ -3960,13 +3961,180 @@ async function viewVisits() {
       : '<div class="empty">No visits in this period.' + (canEdit() ? ' Click + Record visit to log one.' : '') + '</div>';
     $$('#vT2 tr[data-v]').forEach(tr => tr.onclick = e => { if (e.target.closest('[data-stop]')) return; visitModal(d.rows.find(r => r.id === +tr.dataset.v), viewVisits); });
   };
-  draw();
+  draw(); bindVisitTabs(); tripPanel();
   $$('#vKind button').forEach(b => b.onclick = () => { VF.kind = b.dataset.k; $$('#vKind button').forEach(x => x.classList.toggle('on', x === b)); draw(); });
   $('#vO').onchange = e => { VF.own = e.target.value; draw(); };
   $('#vQ').oninput = e => { VF.q = e.target.value; draw(); };
   $('#vF').onchange = $('#vT').onchange = () => { VF.from = $('#vF').value; VF.to = $('#vT').value; viewVisits(); };
   if ($('#vNew')) $('#vNew').onclick = () => visitModal({ kind: VF.kind || 'office' }, viewVisits);
 }
+/* ---------- Field-visit trips: Home → customers → Home, road km × ₹/km (fuel reimbursement) ---------- */
+const TF = { from: '', to: '', user: '' };
+const kmTxt = m => m == null ? '' : m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m';
+// the phone's GPS point: high accuracy, a fresh reading (never a cached one), second try if the first is rough
+function gpsNow(msg) {
+  return new Promise((ok, no) => {
+    if (!navigator.geolocation) return no(new Error('This phone/browser cannot give the location.'));
+    if (msg) toast(msg, 15000);
+    let best = null, tries = 0;
+    const one = () => navigator.geolocation.getCurrentPosition(p => {
+      const c = { lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6), acc: Math.round(p.coords.accuracy) };
+      if (!best || c.acc < best.acc) best = c;
+      if (best.acc > 80 && ++tries < 3) return setTimeout(one, 1500);
+      $('#toast').classList.add('hidden'); ok(best);
+    }, e => { $('#toast').classList.add('hidden'); best ? ok(best) : no(new Error(e.code === 1 ? 'Location permission was refused. Allow location for crm.bharatsteels.in in the browser settings and try again.' : 'Location could not be found. Turn on GPS and try again.')); },
+    { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+    one();
+  });
+}
+const tripRoute = t => (t.stops || []).map(s => s.kind === 'start' || s.kind === 'end' ? '🏠' : esc(s.label)).join(' → ');
+const mapDir = t => 'https://www.google.com/maps/dir/' + (t.stops || []).map(s => `${s.lat},${s.lng}`).join('/');
+
+async function tripPanel() {
+  const box = $('#tripP'); if (!box || !canEdit()) return;
+  let st; try { st = await api('/api/crm', { action: 'trip_state' }); } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  const t = st.open, h = st.home;
+  const stops = t ? t.stops.map(s => `<li><span class="muted small">${new Date(s.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</span> ${s.kind === 'start' ? '🏠 Started from home' : s.kind === 'other' ? `➕ ${esc(s.other_type || 'Stop')}: ${esc(s.label)}` : '📍 ' + esc(s.label)}
+      ${s.kind === 'customer' && s.place_new ? '<span class="chip">location saved</span>' : ''}${s.kind === 'customer' && s.ref_dist_m > st.near_m ? `<span class="chip bad">${kmTxt(s.ref_dist_m)} from saved location</span>` : ''}${s.kind === 'start' && s.ref_dist_m > st.near_m ? `<span class="chip bad">${kmTxt(s.ref_dist_m)} from home</span>` : ''}</li>`).join('') : '';
+  box.innerHTML = `<div class="vbox" style="margin-bottom:14px"><h3 class="vsec">🚗 My trip today <span class="muted small" style="font-weight:400">· fuel paid at ${inr2(st.rate)}/km on road distance</span></h3>
+    ${!h ? `<p class="small">First set your home location — do this <b>once, while you are at home</b>. Trips start and end there.</p><button class="btn" id="tpHome">🏠 Set my home location</button>`
+    : `<div class="small muted" style="margin-bottom:8px">🏠 Home ${h.approved_at ? '✓ approved' : '<span class="chip warn">waiting for admin approval — km from/to home are paid once approved</span>'} · <a href="https://maps.google.com/?q=${h.lat},${h.lng}" target="_blank" rel="noopener">map</a>${t ? '' : ' · <a href="#" id="tpHome">change</a>'}</div>
+      ${!t ? `<button class="btn" id="tpStart">▶ Start trip (at home)</button>`
+      : `<ol style="margin:0 0 10px 18px;padding:0">${stops}</ol>
+        <div class="toolbar"><button class="btn" id="tpCust">📍 Check in at customer</button><button class="btn sec" id="tpOther">➕ Other stop</button><span class="sp"></span><button class="btn" id="tpEnd" style="background:#a4262c">⏹ End trip (at home)</button></div>
+        <div class="small muted" style="margin-top:6px">Tap check-in when you reach each place. <a href="#" id="tpUndo">Undo last check-in</a> · <a href="#" id="tpDisc">Discard this trip</a></div>`}`}
+    ${(st.pending_homes || []).length ? `<div style="margin-top:12px;border-top:1px solid #e3e8f0;padding-top:10px"><b class="small">Home locations waiting for approval</b>
+      ${st.pending_homes.map(p => `<div class="small" style="margin-top:6px">${esc(p.name || staffName(p.user_key))} · set ${fdt(p.set_at)} (±${p.acc ?? '?'} m) · <a href="https://maps.google.com/?q=${p.lat},${p.lng}" target="_blank" rel="noopener">see on map</a>
+        <button class="btn sm" data-hap="${esc(p.user_key)}">Approve</button> <button class="btn sm sec" data-hrj="${esc(p.user_key)}">Reject</button></div>`).join('')}</div>` : ''}
+  </div>`;
+  const run = async (fn, okMsg) => { try { await fn(); if (okMsg) toast(okMsg); tripPanel(); } catch (e) { alert(e.message); } };
+  if ($('#tpHome')) $('#tpHome').onclick = e => { e.preventDefault(); if (h && !confirm('Change your home location? It needs admin approval again.')) return;
+    run(async () => { const p = await gpsNow('Getting your location…'); await api('/api/crm', { action: 'trip_home_set', ...p }); }, 'Home location saved — waiting for admin approval'); };
+  const withFar = async (action, label) => { const p = await gpsNow('Getting your location…');
+    try { return await api('/api/crm', { action, ...p }); }
+    catch (e) { if (e.data?.far && confirm(e.message + `\n\n${label} anyway?`)) return api('/api/crm', { action, ...p, force: 1 }); throw e; } };
+  if ($('#tpStart')) $('#tpStart').onclick = () => run(() => withFar('trip_start', 'Start the trip'), 'Trip started');
+  if ($('#tpEnd')) $('#tpEnd').onclick = () => { if (!confirm('End the trip now? Do this when you are back home.')) return;
+    run(async () => { const r = await withFar('trip_end', 'End the trip'); if (r?.trip) tripModal(r.trip); }); };
+  if ($('#tpCust')) $('#tpCust').onclick = () => tripCheckin('customer');
+  if ($('#tpOther')) $('#tpOther').onclick = () => tripCheckin('other');
+  if ($('#tpUndo')) $('#tpUndo').onclick = e => { e.preventDefault(); if (confirm('Remove your last check-in?')) run(() => api('/api/crm', { action: 'trip_undo_stop' }), 'Last check-in removed'); };
+  if ($('#tpDisc')) $('#tpDisc').onclick = e => { e.preventDefault(); if (confirm('Throw away this whole trip? Nothing from it will be paid.')) run(() => api('/api/crm', { action: 'trip_discard' }), 'Trip discarded'); };
+  $$('[data-hap]').forEach(b => b.onclick = () => run(() => api('/api/crm', { action: 'trip_home_approve', user: b.dataset.hap }), 'Home approved'));
+  $$('[data-hrj]').forEach(b => b.onclick = () => { if (confirm('Reject this home location? The person must set it again.')) run(() => api('/api/crm', { action: 'trip_home_approve', user: b.dataset.hrj, reject: 1 }), 'Rejected'); });
+}
+
+function tripCheckin(kind) {
+  let pick = null, lt = null, LR = [];
+  modal(`<h2>${kind === 'customer' ? '📍 Check in at customer' : '➕ Other stop'}</h2>
+    ${kind === 'customer' ? `<div class="f" style="position:relative"><label>Customer *</label><input id="tcC" autocomplete="off" placeholder="🔎 Company name, phone or SAP code">
+      <div id="tcL" class="hidden" style="position:absolute;left:0;right:0;top:100%;z-index:20;background:#fff;border:1px solid #cfd7e3;border-radius:8px;box-shadow:0 8px 24px rgba(10,43,102,.15);max-height:280px;overflow:auto"></div>
+      <div class="small" id="tcI" style="margin-top:3px"></div></div>`
+    : `<div class="fg"><div class="f"><label>Type</label><select id="tcT">${opts(['Office', 'Transporter', 'Supplier', 'Bank', 'Other'], 'Office', null)}</select></div>
+      <div class="f"><label>Name / place *</label><input id="tcC" placeholder="e.g. BSC Ponneri office, ABC Transport"></div></div>`}
+    <div class="f"><label>Note</label><input id="tcN" placeholder="optional"></div>
+    <p class="small muted">Your phone's location is recorded when you tap Check in — do it at the place itself.</p>
+    <div class="err" id="tcErr"></div><div class="acts"><span class="sp"></span><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn" id="tcGo">Check in</button></div>`);
+  if (kind === 'customer') {
+    $('#tcC').addEventListener('input', () => { pick = null; $('#tcI').innerHTML = ''; clearTimeout(lt); const q = $('#tcC').value.trim();
+      if (q.length < 2) { $('#tcL').classList.add('hidden'); return; }
+      lt = setTimeout(async () => { let r; try { r = await api('/api/crm', { action: 'visit_lookup', q }); } catch { return; }
+        if ($('#tcC').value.trim() !== q) return; LR = r.rows;
+        $('#tcL').innerHTML = LR.length ? LR.map((x, i) => `<div data-i="${i}" style="padding:8px 10px;border-bottom:1px solid #eef1f5;cursor:pointer"><b>${esc(x.company)}</b><div class="small muted">${esc([x.city, x.phone].filter(Boolean).join(' · '))}${x.card_code ? ' · SAP ' + esc(x.card_code) : x.lead_id ? ' · Lead #' + x.lead_id : ''}</div></div>`).join('')
+          : `<div style="padding:10px" class="small muted">Not found — the name you typed is used as a new customer.</div>`;
+        $('#tcL').classList.remove('hidden');
+        $$('#tcL [data-i]').forEach(el => el.onmousedown = e => { e.preventDefault(); const x = LR[+el.dataset.i]; pick = x; $('#tcC').value = x.company; $('#tcL').classList.add('hidden');
+          $('#tcI').innerHTML = `✓ ${x.card_code ? 'SAP ' + esc(x.card_code) : x.lead_id ? 'Lead #' + x.lead_id : 'known customer'}`; });
+      }, 300); });
+    $('#tcC').addEventListener('blur', () => setTimeout(() => $('#tcL') && $('#tcL').classList.add('hidden'), 200));
+  }
+  $('#tcC').focus();
+  $('#tcGo').onclick = async () => {
+    const label = $('#tcC').value.trim(); if (!label) { $('#tcErr').textContent = kind === 'customer' ? 'Pick or type the customer' : 'Type the name / place'; return; }
+    $('#tcGo').disabled = true; $('#tcErr').textContent = '';
+    try {
+      const p = await gpsNow('Getting your location…');
+      const r = await api('/api/crm', { action: 'trip_stop', kind, label, card_code: pick?.card_code || '', lead_id: pick?.lead_id || '', other_type: $('#tcT')?.value || '', note: $('#tcN').value, ...p });
+      closeModal();
+      toast(r.place_new ? `Checked in — first visit, this customer's location is now saved` : r.ref_dist_m != null && r.ref_dist_m > r.near_m ? `Checked in, but you are ${kmTxt(r.ref_dist_m)} from this customer's saved location — this leg will be flagged` : 'Checked in', 6000);
+      tripPanel();
+    } catch (e) { $('#tcErr').textContent = e.message; $('#tcGo').disabled = false; }
+  };
+}
+
+function tripModal(t, after) {
+  const adm = isAdmin();
+  const legs = t.stops.slice(1).map((s, i) => { const p = t.stops[i];
+    const nm = x => x.kind === 'start' || x.kind === 'end' ? '🏠 Home' : x.kind === 'other' ? `${esc(x.other_type || 'Stop')}: ${esc(x.label)}` : esc(x.label);
+    return `<tr><td class="small nowrap">${new Date(p.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })} → ${new Date(s.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</td>
+      <td>${nm(p)} → ${nm(s)}</td><td class="num"><b>${s.leg_km ?? '—'}</b>${s.leg_src && s.leg_src !== 'google' ? `<div class="small muted">${esc(s.leg_src)}</div>` : ''}</td>
+      <td class="small">${s.flag ? `<span class="chip ${s.allowed ? 'ok' : 'bad'}">${s.allowed ? 'allowed' : 'not paid'}</span> ${esc(s.flag)}` : '<span class="chip ok">paid</span>'}
+        ${adm && s.flag ? ` <a href="#" data-allow="${s.id}" data-v="${s.allowed ? 0 : 1}">${s.allowed ? 'undo' : 'allow'}</a>` : ''}</td></tr>`; }).join('');
+  modal(`<h2>Trip · ${fdate(t.trip_day)} · ${esc(staffName(t.user_key))}</h2>
+    <div class="kpis"><div class="kpi"><div class="l">Total road km</div><div class="v">${t.total_km ?? '—'}</div></div>
+      <div class="kpi"><div class="l">Paid km</div><div class="v">${t.pay_km ?? '—'}</div></div>
+      <div class="kpi"><div class="l">Amount</div><div class="v">${t.status === 'open' ? '—' : inr2(t.amount)}</div><div class="s">@ ${inr2(t.rate)}/km</div></div></div>
+    ${t.status === 'open' ? '<p class="small muted">Trip still running — km are worked out when it ends.</p>' : ''}
+    <div class="tw"><table><tr><th>Time</th><th>Leg</th><th class="num">km</th><th>Check</th></tr>${legs || '<tr><td colspan="4" class="muted">No legs yet</td></tr>'}</table></div>
+    <div class="acts">${adm ? `<button class="btn danger" id="tmDel">Delete trip</button><button class="btn sec" id="tmRe">Recalculate</button>` : ''}<a class="btn sec" href="${mapDir(t)}" target="_blank" rel="noopener">Route on Google Maps ↗</a><span class="sp"></span><button class="btn" onclick="closeModal()">Close</button></div>`, 'wide');
+  const again = async () => { const r = await api('/api/crm', { action: 'trip_list', from: t.trip_day, to: t.trip_day, user: t.user_key }); const n = r.trips.find(x => x.id === t.id); if (n) tripModal(n, after); else closeModal(); after && after(); };
+  $$('[data-allow]').forEach(a => a.onclick = async e => { e.preventDefault(); try { await api('/api/crm', { action: 'trip_allow', stop_id: +a.dataset.allow, allowed: a.dataset.v === '1' }); again(); } catch (er) { alert(er.message); } });
+  if ($('#tmRe')) $('#tmRe').onclick = async () => { try { await api('/api/crm', { action: 'trip_recompute', id: t.id }); toast('Recalculated'); again(); } catch (er) { alert(er.message); } };
+  if ($('#tmDel')) $('#tmDel').onclick = async () => { if (!confirm('Delete this trip permanently? It will not be paid.')) return; try { await api('/api/crm', { action: 'trip_delete', id: t.id }); closeModal(); after && after(); } catch (er) { alert(er.message); } };
+}
+
+async function viewTrips() {
+  loading();
+  if (!TF.from) { const n = new Date(); TF.from = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-01`; }
+  const d = await api('/api/crm', { action: 'trip_list', from: TF.from, to: TF.to, user: TF.user });
+  TF.from = d.from; TF.to = d.to;
+  const closed = d.trips.filter(t => t.status === 'closed');
+  const sum = k => Math.round(closed.reduce((a, t) => a + (Number(t[k]) || 0), 0) * 100) / 100;
+  const people = [...new Set(d.trips.map(t => t.user_key))];
+  $('#main').innerHTML = `<h1 class="pg">Field visits</h1>
+    <div class="toolbar">${visitTabs()}</div>
+    <p class="pgsub">Each trip runs Home → customers → Home. Every leg's km is the <b>road distance</b> between the two check-ins; a leg is paid at ${inr2(d.rate)}/km unless a check fails (not starting/ending at home, checking in away from the customer, impossible speed, weak GPS).</p>
+    <div class="kpis"><div class="kpi"><div class="l">Trips</div><div class="v">${closed.length}</div><div class="s">${fdate(TF.from)} – ${fdate(TF.to)}</div></div>
+      <div class="kpi"><div class="l">Road km</div><div class="v">${sum('total_km')}</div></div>
+      <div class="kpi"><div class="l">Paid km</div><div class="v">${sum('pay_km')}</div><div class="s">${Math.round((sum('total_km') - sum('pay_km')) * 10) / 10} km flagged</div></div>
+      <div class="kpi"><div class="l">Fuel reimbursement</div><div class="v">${inr2(sum('amount'))}</div></div></div>
+    <div class="toolbar"><input type="date" id="tF" value="${TF.from}"> <span class="muted small">to</span> <input type="date" id="tT" value="${TF.to}">
+      ${d.admin ? `<select id="tU">${opts([['', 'Everyone'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], TF.user, null)}</select>` : ''}<span class="sp"></span>
+      <button class="btn sec" id="tX">⤓ Excel</button></div>
+    ${d.trips.length ? `<div class="tw"><table><tr><th>Date</th>${d.admin ? '<th>Person</th>' : ''}<th>Route</th><th class="num">Road km</th><th class="num">Paid km</th><th class="num">Amount</th><th>Checks</th></tr>
+      ${d.trips.map(t => { const fl = t.stops.filter(s => s.flag && !s.allowed).length;
+        return `<tr class="click" data-t="${t.id}"><td class="nowrap">${fdate(t.trip_day)}</td>${d.admin ? `<td class="small">${esc(staffName(t.user_key))}</td>` : ''}
+        <td class="small">${tripRoute(t)}</td><td class="num">${t.status === 'open' ? '<span class="chip info">running</span>' : t.total_km}</td><td class="num">${t.pay_km ?? ''}</td><td class="num">${t.status === 'open' ? '' : inr2(t.amount)}</td>
+        <td>${t.status === 'open' ? '' : fl ? `<span class="chip bad">${fl} leg${fl > 1 ? 's' : ''} not paid</span>` : '<span class="chip ok">all paid</span>'}</td></tr>`; }).join('')}</table></div>`
+    : '<div class="empty">No trips in this period. Start one from the Visits tab when you leave home.</div>'}`;
+  bindVisitTabs();
+  $$('tr[data-t]').forEach(tr => tr.onclick = () => tripModal(d.trips.find(t => t.id === +tr.dataset.t), viewTrips));
+  $('#tF').onchange = $('#tT').onchange = () => { TF.from = $('#tF').value; TF.to = $('#tT').value; viewTrips(); };
+  if ($('#tU')) $('#tU').onchange = e => { TF.user = e.target.value; viewTrips(); };
+  $('#tX').onclick = async () => {
+    const X = await excel(), wb = new X.Workbook();
+    const hdr = ws => { ws.getRow(1).eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0A2B66' } }; }); ws.views = [{ state: 'frozen', ySplit: 1 }]; };
+    const s1 = wb.addWorksheet('Summary by person');
+    s1.columns = [{ header: 'Person', width: 28 }, { header: 'Trips', width: 8 }, { header: 'Road km', width: 11 }, { header: 'Paid km', width: 11 }, { header: 'Rate ₹/km', width: 10 }, { header: 'Amount ₹', width: 13 }];
+    people.forEach(u => { const ts = closed.filter(t => t.user_key === u); if (!ts.length) return; const k = f => Math.round(ts.reduce((a, t) => a + (Number(t[f]) || 0), 0) * 100) / 100;
+      s1.addRow([staffName(u), ts.length, k('total_km'), k('pay_km'), d.rate, k('amount')]); });
+    const s2 = wb.addWorksheet('Trips');
+    s2.columns = [{ header: 'Date', width: 12 }, { header: 'Person', width: 24 }, { header: 'Route', width: 60 }, { header: 'Road km', width: 10 }, { header: 'Paid km', width: 10 }, { header: 'Amount ₹', width: 12 }];
+    closed.forEach(t => s2.addRow([t.trip_day, staffName(t.user_key), t.stops.map(s => s.kind === 'start' || s.kind === 'end' ? 'Home' : s.label).join(' → '), t.total_km, t.pay_km, t.amount]));
+    const s3 = wb.addWorksheet('Legs');
+    s3.columns = [{ header: 'Date', width: 12 }, { header: 'Person', width: 22 }, { header: 'From', width: 32 }, { header: 'To', width: 32 }, { header: 'Left', width: 9 }, { header: 'Reached', width: 9 }, { header: 'km', width: 8 }, { header: 'Paid', width: 7 }, { header: 'Check', width: 50 }, { header: 'Distance source', width: 12 }];
+    const tm = v => new Date(v).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    closed.forEach(t => t.stops.slice(1).forEach((s, i) => { const p = t.stops[i], nm = x => x.kind === 'start' || x.kind === 'end' ? 'Home' : x.label;
+      s3.addRow([t.trip_day, staffName(t.user_key), nm(p), nm(s), tm(p.at), tm(s.at), s.leg_km, !s.flag || s.allowed ? 'Yes' : 'No', s.flag ? (s.allowed ? 'Allowed by admin: ' : '') + s.flag : '', s.leg_src || '']); }));
+    [s1, s2, s3].forEach(hdr);
+    s1.getColumn(6).numFmt = s2.getColumn(6).numFmt = '#,##0.00';
+    s3.eachRow((r, n) => { if (n > 1 && r.getCell(8).value === 'No') r.eachCell(c => c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE2E1' } }); });
+    const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([buf])); a.download = `Fuel km ${TF.from} to ${TF.to}.xlsx`; a.click();
+  };
+}
+const visitTabs = () => `<div class="seg" id="vTab"><button data-tab="" class="${VF.tab ? '' : 'on'}">📋 Visits</button><button data-tab="trips" class="${VF.tab === 'trips' ? 'on' : ''}">🚗 Trips &amp; fuel km</button></div>`;
+function bindVisitTabs() { $$('#vTab button').forEach(b => b.onclick = () => { VF.tab = b.dataset.tab; viewVisits(); }); }
 async function visitModal(v, done) {
   const M = S.vMeta || await api('/api/crm', { action: 'visits' }); S.vMeta = M;
   const ro = !canEdit() || (v.id && !isAdmin() && v.created_by !== S.me.key && v.by_email !== S.me.key);
