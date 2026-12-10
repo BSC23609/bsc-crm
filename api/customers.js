@@ -196,7 +196,12 @@ export default route(async (req, res) => {
       WHERE card_code = ANY(${codes}::text[]) AND email_ok IS NOT NULL ORDER BY card_code, sent_at DESC` : [];
     const contacts = codes.length ? await sql`SELECT card_code, phones, emails FROM crm_ar_contacts WHERE card_code = ANY(${codes}::text[])` : [];
     const by = rows => Object.fromEntries(rows.map(r => [r.card_code, r]));
-    return send(res, 200, { rows: ar.rows, fetched: ar.fetched, made: ar.made, customers: Object.fromEntries(known.map(k => [k.card_code, k])), remWa: by(remWa), remEm: by(remEm), contacts: by(contacts) });
+    // Executive = the customer master's sales employee in SAP (falls back to the one on the invoice when the master has none);
+    // the invoice's own sales employee is kept as bill_executive
+    const master = Object.fromEntries(known.map(k => [k.card_code, String(k.slp_name || '').trim()]));
+    const rows = ar.rows.map(r => { const m = master[r.card_code]; const use = m && !/^-?\s*no sales employee/i.test(m) ? m : r.executive;
+      return { ...r, executive: use, bill_executive: r.executive }; });
+    return send(res, 200, { rows, fetched: ar.fetched, made: ar.made, customers: Object.fromEntries(known.map(k => [k.card_code, k])), remWa: by(remWa), remEm: by(remEm), contacts: by(contacts) });
   }
 
   const code = q.get('code');
