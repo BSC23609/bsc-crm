@@ -22,6 +22,24 @@ function parseCsv(text) {
   const [head, ...body] = rows.filter(r => r.some(x => x.trim()));
   return body.map(r => Object.fromEntries((head || []).map((h, i) => [h.trim(), (r[i] ?? '').trim()])));
 }
+// When the SAP server last pushed receivables.csv: the time of the last GitHub commit to that file (cached 5 min).
+let arMade = null;
+async function arMadeAt() {
+  if (arMade && Date.now() - arMade.at < 300000) return arMade.v;
+  let v = arMade?.v || null;
+  try {
+    const m = AR_URL().match(/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+?)(?:\?|$)/);
+    if (m) {
+      const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'bsc-crm' };
+      const tok = process.env.AR_CSV_TOKEN || process.env.GITHUB_TOKEN; if (tok) headers.Authorization = `token ${tok}`;
+      const r = await fetch(`https://api.github.com/repos/${m[1]}/${m[2]}/commits?path=${encodeURIComponent(m[4])}&sha=${m[3]}&per_page=1`, { headers, signal: AbortSignal.timeout(8000) });
+      const j = await r.json().catch(() => null);
+      if (r.ok && Array.isArray(j) && j[0]) v = j[0].commit?.committer?.date || j[0].commit?.author?.date || v;
+    }
+  } catch { /* keep the last known time */ }
+  arMade = { at: Date.now(), v };
+  return v;
+}
 async function receivables() {
   if (arCache && Date.now() - arCache.at < 60000) return arCache;
   const headers = { 'Cache-Control': 'no-cache' };
@@ -32,7 +50,7 @@ async function receivables() {
     branch: x.Branch, card_code: x.CardCode, name: x.CardName, bill_no: x.BillNo, bill_date: x.BillDate, due_date: x.DueDate,
     days: parseInt(x.DelayDays, 10) || 0, executive: x.Executive, amount: Number(x.Outstanding) || 0, mobile: x.Mobile, phone: x.Phone, email: x.Email
   }));
-  arCache = { at: Date.now(), fetched: new Date().toISOString(), rows };
+  arCache = { at: Date.now(), fetched: new Date().toISOString(), made: await arMadeAt(), rows };
   return arCache;
 }
 
@@ -178,7 +196,7 @@ export default route(async (req, res) => {
       WHERE card_code = ANY(${codes}::text[]) AND email_ok IS NOT NULL ORDER BY card_code, sent_at DESC` : [];
     const contacts = codes.length ? await sql`SELECT card_code, phones, emails FROM crm_ar_contacts WHERE card_code = ANY(${codes}::text[])` : [];
     const by = rows => Object.fromEntries(rows.map(r => [r.card_code, r]));
-    return send(res, 200, { rows: ar.rows, fetched: ar.fetched, customers: Object.fromEntries(known.map(k => [k.card_code, k])), remWa: by(remWa), remEm: by(remEm), contacts: by(contacts) });
+    return send(res, 200, { rows: ar.rows, fetched: ar.fetched, made: ar.made, customers: Object.fromEntries(known.map(k => [k.card_code, k])), remWa: by(remWa), remEm: by(remEm), contacts: by(contacts) });
   }
 
   const code = q.get('code');

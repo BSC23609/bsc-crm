@@ -830,7 +830,9 @@ async function viewAR() {
   if (S.me.role === 'sales' && S.me.name && !ARF._init) { const mine = exes.find(e => norm(e).includes(norm(S.me.name).split(' ')[0])); if (mine) ARF.exe = mine; }
   ARF._init = true;
   $('#main').innerHTML = `<h1 class="pg">Receivables</h1>
-    <p class="pgsub">Open invoices from SAP — the same data as the MIS portal (refreshed about every 15 minutes) · loaded ${fdt(d.fetched)}</p>
+    <p class="pgsub">Open invoices from SAP — the same data as the MIS portal (the SAP server refreshes it every hour) ·
+      ${d.made ? (() => { const h = (Date.now() - new Date(d.made)) / 36e5;
+        return `<b>Last updated from SAP: ${fdt(d.made)}</b>${h > 2 ? ` <span class="chip bad">${h >= 24 ? Math.floor(h / 24) + ' day' + (h >= 48 ? 's' : '') : Math.floor(h) + ' hours'} old — the SAP refresh may have stopped; payments since then are not shown</span>` : ''}`; })() : `loaded ${fdt(d.fetched)}`}</p>
     <div class="kpis" id="arK"></div>
     <div class="card"><h2>Ageing <span class="muted small" style="font-weight:400">(click a bucket to filter)</span></h2><div id="arAge"></div></div>
     <div class="toolbar"><input type="search" id="arq" placeholder="Search customer, code or bill no." value="${esc(ARF.q)}">
