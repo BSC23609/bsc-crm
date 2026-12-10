@@ -40,6 +40,26 @@ async function arMadeAt() {
   arMade = { at: Date.now(), v };
   return v;
 }
+// Payments received "on account" in SAP (not yet matched to a bill) leave the bills open in the A/R file, so the file shows more
+// than the customer's SAP account balance. Bring each customer's bills down to that balance, oldest bill first.
+async function receivablesNet() {
+  const ar = await receivables();
+  const codes = [...new Set(ar.rows.map(r => r.card_code))];
+  const bal = codes.length ? await getSql()`SELECT card_code, balance::float AS balance FROM crm_customers WHERE card_code = ANY(${codes}::text[])` : [];
+  const B = Object.fromEntries(bal.map(b => [b.card_code, b.balance]));
+  const out = [];
+  for (const code of codes) {
+    const bills = ar.rows.filter(r => r.card_code === code).map(r => ({ ...r, bill_amount: r.amount }));
+    const open = bills.reduce((a, r) => a + r.amount, 0);
+    let credit = B[code] == null ? 0 : Math.round((open - Math.max(0, B[code])) * 100) / 100;
+    if (credit > 1) {
+      bills.sort((x, y) => String(x.bill_date).localeCompare(String(y.bill_date)) || String(x.bill_no).localeCompare(String(y.bill_no)));
+      for (const r of bills) { if (credit <= 0) break; const cut = Math.min(r.amount, credit); r.amount = Math.round((r.amount - cut) * 100) / 100; credit -= cut; r.on_account = Math.round(cut * 100) / 100; }
+    }
+    bills.filter(r => r.amount > 0.5).forEach(r => out.push(r));
+  }
+  return { ...ar, rows: out };
+}
 async function receivables() {
   if (arCache && Date.now() - arCache.at < 60000) return arCache;
   const headers = { 'Cache-Control': 'no-cache' };
@@ -61,7 +81,7 @@ async function receivables() {
 // For the confirm prompt: overdue amount and bills per customer from the SAP receivables file (read fresh),
 // plus the open invoices from the SAP push, so a payment booked in SAP since the file was made shows up as a difference.
 async function arPreview(codes) {
-  const ar = await receivables();
+  const ar = await receivablesNet();
   const st = await sapStatus();
   const open = await getSql()`SELECT card_code, data, (CURRENT_DATE - (data->>'DocDueDate')::date) AS days FROM crm_sap
     WHERE section = 'invoices' AND card_code = ANY(${codes}::text[]) AND data->>'DocStatus' = 'O'`;
@@ -117,7 +137,7 @@ export default route(async (req, res) => {
       const codes = [...new Set((Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 40)).filter(Boolean))].slice(0, 150);
       if (!codes.length) return send(res, 400, { error: 'Select at least one customer' });
       if (b.expect) arCache = null;   // confirmed from the prompt: read SAP figures fresh again
-      const ar = await receivables();
+      const ar = await receivablesNet();
       const logo = appUrl() + '/img/bsc-logo.png';
       const cfg = await loadConfig();
       const known = new Set((await sql`SELECT card_code FROM crm_customers WHERE card_code = ANY(${codes}::text[])`).map(r => r.card_code));
@@ -183,7 +203,7 @@ export default route(async (req, res) => {
   const q = query(req);
 
   if (q.get('ar')) {
-    const ar = await receivables();
+    const ar = await receivablesNet();
     const codes = [...new Set(ar.rows.map(r => r.card_code))];
     const known = codes.length ? await sql.query(`SELECT c.card_code, c.credit_line::float AS credit_line, c.slp_name, p.owner_email,
         (SELECT MAX(created_at) FROM crm_activities a WHERE a.card_code = c.card_code) AS last_activity,
