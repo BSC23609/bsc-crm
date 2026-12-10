@@ -234,6 +234,26 @@ export default route(async (req, res) => {
     const cfg = await loadConfig();
     return send(res, 200, { rows, from, to, purposes: VISIT_PURPOSES, products: cfg.products });
   }
+  if (b.action === 'sap_gstin_bulk') {   // admin: a list of GSTINs → the SAP customer for each (exact GSTIN; else same PAN = another branch / state of that party)
+    if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
+    const g = [...new Set((Array.isArray(b.gstins) ? b.gstins : []).map(x => String(x || '').toUpperCase().replace(/[^0-9A-Z]/g, '')).filter(x => x.length === 15))].slice(0, 5000);
+    if (!g.length) return send(res, 200, { rows: [] });
+    const pans = [...new Set(g.map(x => x.slice(2, 12)))];
+    const rows = await sql`SELECT c.card_code, c.name, upper(c.gstin) AS gstin, upper(COALESCE(NULLIF(c.pan, ''), substr(c.gstin, 3, 10))) AS pan, c.slp_name, c.group_name,
+        COALESCE(NULLIF(c.city, ''), ad.data->>'City') AS city, c.state, c.frozen, c.created_sap, c.last_invoice, c.balance, c.credit_line, c.sales365, c.invoices365, c.qty365,
+        COALESCE(NULLIF(c.data->>'CntctPrsn', ''), cp.data->>'Name') AS contact,
+        COALESCE(NULLIF(c.data->>'Cellular', ''), NULLIF(c.phone, ''), cp.data->>'Mobile', cp.data->>'Tel1') AS phone,
+        COALESCE(NULLIF(c.email, ''), cp.data->>'Email') AS email,
+        COALESCE(NULLIF(concat_ws(', ', NULLIF(c.data->>'Address', ''), NULLIF(c.data->>'Block', ''), NULLIF(c.data->>'Street', '')), ''),
+          NULLIF(concat_ws(', ', NULLIF(ad.data->>'Building', ''), NULLIF(ad.data->>'Street', ''), NULLIF(ad.data->>'Block', '')), '')) AS address,
+        COALESCE(NULLIF(c.data->>'ZipCode', ''), ad.data->>'ZipCode') AS pincode, c.data->>'CardType' AS card_type
+      FROM crm_customers c
+      LEFT JOIN LATERAL (SELECT data FROM crm_sap WHERE section = 'addresses' AND card_code = c.card_code ORDER BY (data->>'Type' = 'B') DESC, key LIMIT 1) ad ON true
+      LEFT JOIN LATERAL (SELECT data FROM crm_sap WHERE section = 'contacts' AND card_code = c.card_code AND COALESCE(data->>'Active', 'Y') <> 'N' ORDER BY key LIMIT 1) cp ON true
+      WHERE c.in_sap AND (upper(c.gstin) = ANY(${g}) OR upper(COALESCE(NULLIF(c.pan, ''), substr(c.gstin, 3, 10))) = ANY(${pans}))
+      ORDER BY c.sales365 DESC NULLS LAST`;
+    return send(res, 200, { rows, asked: g.length });
+  }
   if (b.action === 'sap_customer_find') {   // quotation screen: customer name / code / GSTIN / phone → SAP customers with their details (top buyers first)
     const q = clean(b.q, 80); if (q.replace(/\W/g, '').length < 2) return send(res, 200, { rows: [] });
     const like = '%' + q.toLowerCase().replace(/[%_]/g, '') + '%', dig = q.replace(/\D/g, '');
