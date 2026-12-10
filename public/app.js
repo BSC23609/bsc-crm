@@ -46,7 +46,7 @@ function modal(html, cls = '') {
   $('#mbg').addEventListener('mousedown', e => { if (e.target.id === 'mbg') closeModal(); });
   return $('#modalRoot .modal');
 }
-const closeModal = () => { $('#modalRoot').innerHTML = ''; S.mctx = null; try { localStorage.removeItem('crmDraft'); } catch {} };   // saved or closed: no draft to bring back
+const closeModal = () => { $('#modalRoot').innerHTML = ''; S.mctx = null; try { localStorage.removeItem('crmDraft'); } catch {} if (newVersion) setTimeout(() => { if (!$('#modalRoot').children.length) location.reload(); }, 1500); };   // a waiting update is applied only once the window is closed   // saved or closed: no draft to bring back
 // every box in the open window, as [selector, nth, value, isCheck] — to keep unsaved work across an app update
 function snapModal() {
   const root = $('#modalRoot .modal'); if (!root) return null;
@@ -358,14 +358,9 @@ let newVersion = false, lastAct = Date.now();
 const DRAFT_KEY = 'crmDraft';
 function applyUpdate() {
   if (Date.now() - lastAct < 15000) return false;
-  // a window is open: wait until it is closed (saved / cancelled); only if it sits untouched for 10 minutes is it kept as a draft and reopened
-  if ($('#modalRoot .modal') && Date.now() - lastAct < 600000) return false;
-  if ($('#modalRoot .modal')) {
-    const c = S.mctx;
-    if (c) {
-      if (!saveDraft(true)) return false;
-    } else if (modalDirty()) return false;   // some other window with typing in it: leave it, the bar asks to refresh
-  }
+  // a window (quotation, enquiry, lead, visit …) is open: never refresh under it — however long it stays open.
+  // The update waits until the window is saved or closed; the bar on top says so.
+  if ($('#modalRoot').children.length) { saveDraft(); return false; }
   location.reload(); return true;
 }
 // The open quotation / enquiry / lead window is kept in this browser while it is being typed in (every few seconds,
@@ -415,7 +410,7 @@ async function checkVersion() {
 }
 function showUpdBar() {
   if ($('#updBar')) return;
-  document.body.insertAdjacentHTML('afterbegin', `<div id="updBar" style="position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9999;background:#0A2B66;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.2);max-width:92vw">The CRM was updated — it will refresh by itself after you close this window. <a href="#" onclick="location.reload();return false" style="color:#fff;font-weight:700;text-decoration:underline">Refresh now</a></div>`);
+  document.body.insertAdjacentHTML('afterbegin', `<div id="updBar" style="position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9999;background:#0A2B66;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.2);max-width:92vw">The CRM was updated — it will refresh after you Save or Close this window. What you are typing is safe. <a href="#" onclick="location.reload();return false" style="color:#fff;font-weight:700;text-decoration:underline">Refresh now</a></div>`);
 }
 let _vChk = 0;   // the version itself is fetched once a minute; the 10 s tick only retries a pending update
 setInterval(async () => {
@@ -445,7 +440,7 @@ async function onResume() {
   navigator.serviceWorker?.getRegistration?.().then(r => r && r.update()).catch(() => {});
   if (await checkVersion()) {
     const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && Date.now() - lastAct < 15000;
-    if (!typing && (!$('#modalRoot .modal') || !modalDirty())) { saveDraft(); location.reload(); return; }
+    if (!typing && !$('#modalRoot').children.length) { location.reload(); return; }   // nothing open: safe to refresh now
     if (!applyUpdate()) showUpdBar();
     return;
   }
