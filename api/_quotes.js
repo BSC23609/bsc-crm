@@ -230,11 +230,12 @@ export async function loadQuote(sql, where) {
     : await sql`SELECT q.*, e.ref AS enquiry_ref FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id WHERE q.id = ${where.id}`;
   const q = rows[0];
   if (!q) return null;
-  const [u] = q.owner_email ? await sql`SELECT name, mobile, designation, landline FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${q.owner_email}` : [];
+  const [u] = q.owner_email ? await sql`SELECT name, mobile, designation, landline, role FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${q.owner_email}` : [];
   q.owner_name = u?.name || '';
   q.owner_mobile = u?.mobile || '';
   // "Handled by" on the quotation (defaults to the owner): their name and mobile go on the PDF; name, designation, mobile, landline in the mail
-  const hk = q.extra && q.extra.handler;
+  // an "own leads only" owner (Venkades Babu) is always the person printed on his quotations
+  const hk = u?.role === 'broker' ? null : q.extra && q.extra.handler;
   const [h] = hk && hk !== q.owner_email ? await sql`SELECT name, mobile, designation, landline FROM crm_users WHERE COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${hk}` : [];
   const hu = h || u || {};
   q.handler_name = h ? (h.name || hk) : q.owner_name;

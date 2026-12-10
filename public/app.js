@@ -2154,8 +2154,8 @@ function quoteEditor(q0) {
         <div class="f"><label>Handling</label><input id="qHa" value="${esc(q.extra.v ? (q.extra.handling ?? '') : (q.extra.handling || QDEF.handling || 'weightment charges extra at actual'))}" placeholder="${esc(QDEF.handling || 'weightment charges extra at actual')}"></div>
         <div class="f"><label>Customer PO No</label><input id="qPo" value="${esc(q.extra.po_no || '')}"></div>
         <div class="f"><label>LC No</label><input id="qLc" value="${esc(q.extra.lc_no || '')}"></div>
-        <div class="f"><label>Handled by <span class="muted small">(name and mobile printed on the PDF)</span></label><select id="qHd">${(() => { const cur = q.extra.handler || q.owner_email || S.me.key;
-          const list = S.meta.staff.some(x => x.email === cur) ? S.meta.staff : [{ email: cur, name: cur }, ...S.meta.staff];
+        <div class="f"><label>Handled by <span class="muted small">(name and mobile printed on the PDF)</span></label><select id="qHd">${(() => { const cur = q.extra.handler || q.owner_email || S.me.key, all = M.quoteStaff || S.meta.staff;
+          const list = all.some(x => x.email === cur) ? all : [{ email: cur, name: cur }, ...all];
           return list.map(x => `<option value="${esc(x.email)}" ${x.email === cur ? 'selected' : ''}>${esc(x.name || x.email)}</option>`).join(''); })()}</select></div>
         <div class="f" style="grid-column:1/-1"><label>Remark (printed in the box under the items, e.g. "Transport")</label><input id="qRm" value="${esc(q.extra.remark || '')}"></div>
         <div class="f" style="grid-column:1/-1"><label><input type="checkbox" id="qShS" ${q.extra.ship.same !== false ? 'checked' : ''}> Shipping address same as billing</label>
@@ -2335,6 +2335,10 @@ function quoteEditor(q0) {
   }
   $('#qShS').onchange = () => { $('#qShB').style.display = $('#qShS').checked ? 'none' : ''; };
   // item list alone as plain text, to send for rates before the quotation is made
+  // the person printed on the PDF follows the owner (Venkades Babu's quotes always show his name; others can still pick someone else after)
+  if ($('#qO') && $('#qHd')) $('#qO').addEventListener('change', () => { const v = $('#qO').value;
+    if (![...$('#qHd').options].some(o => o.value === v)) $('#qHd').add(new Option($('#qO').selectedOptions[0]?.text || v, v));
+    $('#qHd').value = v; });
   if ($('#qTxt')) $('#qTxt').onclick = () => { readLines(); itemListTxt({ ref: q.ref, cust: (($('#qC') || {}).value || q.company || '').trim(),
     items: q.lines.map(l => ({ name: l.description, code: l.item_code, ftext: l.ftext, form: l.form, nos: l.nos, qty: l.qty, unit: showUnit(l.uom) })) }); };
   if ($('#qAdd')) $('#qAdd').onclick = () => { readLines(); q.lines.push({ uom: 'MT', cut: false }); redraw(false); $$('#qL [data-f="description"]').pop().focus(); };
