@@ -18,7 +18,8 @@ const AI_MODEL = () => env('MAIL_AI_MODEL') || 'claude-haiku-5-5';
 const BACKFILL_DAYS = () => Math.max(0, Number(env('MAIL_BACKFILL_DAYS')) || 90);
 export const mailReady = () => { const g = G(); return { graph: !!(g.tenant && g.client && g.secret), ai: !!AI_KEY(), mailbox: g.mailbox, model: AI_MODEL() }; };
 
-const OWN_DOMAINS = ['bharatsteels.in', 'metfraa.com', 'crayonroofings.com', 'thebharatsteelgroup.com', 'vestrics.com', 'g2steel.in',
+// Metfraa and Crayon are group companies that BUY steel from BSC: their mails are read like any customer's (not skipped as internal)
+const OWN_DOMAINS = ['bharatsteels.in', 'thebharatsteelgroup.com', 'vestrics.com', 'g2steel.in',
   ...env('MAIL_IGNORE_DOMAINS').toLowerCase().split(/[,\s]+/).filter(Boolean)];
 const OWN_PHONES = ['4467917800', '9444085016', '9500680093', '9884042222', '7401233000'];
 export const FREE_MAIL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.co.in', 'yahoo.in', 'ymail.com', 'rediffmail.com', 'rediff.com', 'hotmail.com',
@@ -155,10 +156,12 @@ Decide what each email is and extract the customer's details for our CRM. Always
 
 Who is a customer: a business or person that buys or may buy from us — enquiries/RFQs, quotations they asked for, purchase orders, order or dispatch follow-ups, payment or remittance advice from a buyer, account statements from a buyer, complaints, KYC / GST documents for opening their account. NOT customers: steel producers and suppliers sending us offers or invoices, transporters, service providers, software or marketing vendors, banks, government/GST notices, job seekers, newsletters, internal mail.
 
+Group companies: Metfraa Steel Buildings (metfraa.com) and Crayon Roofings & Structures (crayonroofings.com) buy steel from Bharat Steel. A material requirement, RFQ, purchase order or follow-up from them is a customer mail like any other (the company is Metfraa / Crayon; forwarded RFQs from their own clients are still Metfraa's / Crayon's requirement). Their internal mails not about buying from us (housekeeping items, returns, accounts admin) are not customer mails.
+
 Lead-portal emails (IndiaMART, TradeIndia, JustDial ...): the BUYER described in the email is the customer. Set via_portal and take the buyer's name, company, phone, city and requirement from the email body — never the portal's own details.
 
 Rules:
-- Take details from the sender's own latest message and email signature first; earlier quoted messages may help, but never extract OUR details: domains bharatsteels.in, metfraa.com, crayonroofings.com; phones 044 6791 7800, 94440 85016, 95006 80093; our Ponneri / Thirunilai / Coimbatore addresses; our GSTIN.
+- Take details from the sender's own latest message and email signature first; earlier quoted messages may help, but never extract OUR details: domain bharatsteels.in; phones 044 6791 7800, 94440 85016, 95006 80093; our Ponneri / Thirunilai / Coimbatore addresses; our GSTIN.
 - Use only what is written. Leave a field empty rather than guess. Copy GSTIN, PAN, phone numbers and emails exactly.
 - products: each item they ask about or order, with grade, size/thickness and quantity as written (e.g. item "HR Plate", grade "E250", size "10mm x 2500 x 6300", qty "15", unit "MT").
 - marketing_or_spam: unsolicited sales pitches TO us (SEO / website / app / software / digital marketing services, loans, business data lists, event or award invitations, "we are manufacturers / suppliers of …" offering their products), scams, phishing ("verify your account", fake invoices or payment links, prize or lottery), and mass mailers. These are never a customer_enquiry, even when they mention steel or ask for a reply; set is_customer false.
