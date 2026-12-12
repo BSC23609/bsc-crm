@@ -45,7 +45,7 @@ export function tplReset() { _tc = null; }
 
 const env = (k, d = '') => String(process.env[k] ?? d).trim().replace(/^['"]|['"]$/g, '').trim();
 const smtpReady = () => !!(env('SMTP_HOST') && env('SMTP_USER') && env('SMTP_PASS'));
-const graphReady = () => !!(env('MS_TENANT_ID') && env('MS_CLIENT_ID') && env('MS_CLIENT_SECRET'));
+export const graphReady = () => !!(env('MS_TENANT_ID') && env('MS_CLIENT_ID') && env('MS_CLIENT_SECRET'));
 export const emailReady = () => smtpReady() || graphReady();
 export const whatsappReady = () => !!(watiBase() && env('WATI_TOKEN'));
 // Links sent to customers always use the official address, whichever address staff opened the CRM on.
@@ -54,7 +54,7 @@ export const appUrl = () => {
   return u && !/\.vercel\.app$/i.test(u) ? u : 'https://crm.bharatsteels.in';   // never hand customers a *.vercel.app address
 };
 
-function watiBase() {
+export function watiBase() {
   let b = env('WATI_BASE_URL').replace(/\/+$/, '');
   for (const t of ['/api/v1/sendTemplateMessage', '/api/v1', '/api/v2']) if (b.endsWith(t)) b = b.slice(0, -t.length);
   return b;
@@ -212,7 +212,7 @@ async function sendOtpWhatsApp0(phone, code) {
 // The template as WATI has it (cached 10 min): its {{variables}}, header first then body, so our values can be matched
 // to whatever names (or numbers {{1}} {{2}}) the template was created with.
 const _tpl = new Map(); let _tplList = null, _tplAt = 0;
-async function watiTplList(fresh = false) {
+export async function watiTplList(fresh = false) {
   if (!fresh && _tplList && Date.now() - _tplAt < 600000) return _tplList;
   const token = env('WATI_TOKEN'), all = [];
   for (let page = 1; page <= 10; page++) {
@@ -227,7 +227,7 @@ async function watiTplList(fresh = false) {
 }
 // the template WATI has under this name — or, when the name was typed slightly differently, the one approved template
 // that starts the same way (e.g. "bsc_overdue_statement_image" vs "bsc_overdue_statement_img")
-async function watiTplVars(name) {
+export async function watiTplVars(name) {
   const hit = _tpl.get(name); if (hit && Date.now() - hit.at < 600000) return hit.v;
   let v = null;
   try {
@@ -356,7 +356,7 @@ async function graphReply(graphId, m, fromBox = null) {
   r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(draft.id)}/send`, { method: 'POST', headers: H, signal: AbortSignal.timeout(30000) });
   if (!(r.status === 202 || r.ok)) throw await gFail(r, 'send');
 }
-async function graphSend(m) {
+export async function graphSend(m) {
   await graphToken();
   const list = v => (Array.isArray(v) ? v : String(v || '').split(/[;,]+/)).map(x => typeof x === 'string' ? x.trim() : x?.address).filter(Boolean).map(address => ({ emailAddress: { address } }));
   const box = m.box || env('MAIL_MAILBOX') || (typeof m.from === 'object' ? m.from.address : m.from) || env('SMTP_FROM', 'info@bharatsteels.in');

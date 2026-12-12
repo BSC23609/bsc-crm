@@ -1,4 +1,5 @@
 // Inbound lead capture. WhatsApp (WATI webhook) now; website and Google Ads forms reuse createInboundLead later.
+import { campaignReply, campaignStatus } from './_campaigns.js';
 //
 // WATI → Webhooks → add  https://crm.bharatsteels.in/hook/wati?t=<token from Admin → WATI>, event "Message Received".
 // WATI retries a failed delivery, so every event is recorded once per message id (crm_lead_events).
@@ -248,7 +249,8 @@ export async function handleWati(payload, { test = false, replayId = null } = {}
     if (r && (st === 'failed' || (rank[st] ?? 0) > (rank[r.status] ?? 0)))
       await sql`UPDATE crm_msg_log SET status = ${st}, status_at = now(), ok = ${st !== 'failed'},
         detail = CASE WHEN ${st === 'failed'} THEN ${String(p.failedDetail || p.failedReason || p.statusString || 'failed').slice(0, 300)} ELSE detail END WHERE id = ${r.id}`;
-    return { result: r ? `delivery status ${st}` : `status ${st} (message not in the log)`, logged: false };
+    const cn = await campaignStatus(sql, ids, wa, st).catch(() => 0);
+    return { result: r ? `delivery status ${st}` : cn ? `campaign message ${st}` : `status ${st} (message not in the log)`, logged: false };
   }
   if (!['message', 'newContactMessageReceived'].includes(ev)) return { result: `ignored (${ev || 'no eventType'})`, logged: false };
   if (p.owner === true || p.owner === 'true') return { result: 'ignored (our own outgoing message)', logged: false };
@@ -265,6 +267,8 @@ export async function handleWati(payload, { test = false, replayId = null } = {}
     ON CONFLICT (channel, ext_id) DO NOTHING RETURNING id`;
   if (!ins.length) return { result: 'duplicate (already received)', logged: false };
   const evId = ins[0].id;
+  // a reply to one of our WhatsApp campaigns: counted on that campaign (and a new lead from it gets the source WATI Campaign)
+  const camp = ev === 'message' && !replayId ? await campaignReply(sql, phone, text).catch(() => null) : null;
   const done = async (result, leadId = null) => { await sql`UPDATE crm_lead_events SET result = ${result}, lead_id = ${leadId} WHERE id = ${evId}`; return { result, lead_id: leadId, logged: true }; };
 
   let cfg = await loadConfig();
@@ -321,6 +325,7 @@ export async function handleWati(payload, { test = false, replayId = null } = {}
       conv = right(CASE WHEN EXCLUDED.conv = '' THEN crm_wa_contacts.conv WHEN crm_wa_contacts.conv = '' THEN EXCLUDED.conv ELSE crm_wa_contacts.conv || E'\\n' || EXCLUDED.conv END, 3000),
       msgs = crm_wa_contacts.msgs + EXCLUDED.msgs, operator = COALESCE(EXCLUDED.operator, crm_wa_contacts.operator), ad = COALESCE(crm_wa_contacts.ad, EXCLUDED.ad), last_at = now()
     RETURNING *`;
+  if (camp && !c.src) { c.src = 'WATI Campaign'; await sql`UPDATE crm_wa_contacts SET src = ${c.src} WHERE phone = ${phone}`; }
 
   // sorted earlier: Metfraa / Crayon / not a lead stay out, unless a WATI operator mapping now says BSC
   if (c.status !== 'pending') {

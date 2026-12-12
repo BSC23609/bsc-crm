@@ -282,9 +282,10 @@ async function start() {
   $('#who').innerHTML = `${esc(S.me.name || S.me.email || S.me.emp_code)} · ${esc(S.me.role === 'broker' ? 'own leads' : S.me.role)} · <a href="#" id="chpw" style="color:inherit">Change password</a>`;
   $('#chpw').onclick = e => { e.preventDefault(); changePwModal(); };
   $('#navAdmin').classList.toggle('hidden', !isAdmin());
+  if ($('#navCamp')) $('#navCamp').classList.toggle('hidden', !isAdmin());
   // "Own leads only" (VB): the normal Leads / Enquiries / Quotation screens, read-only, with only his own records (the server filters them)
   const bk = S.me.role === 'broker';
-  $$('#nav a').forEach(a => a.classList.toggle('hidden', bk ? !BROKER_ROUTES.includes(a.dataset.r) : a.id === 'navAdmin' && !isAdmin()));
+  $$('#nav a').forEach(a => a.classList.toggle('hidden', bk ? !BROKER_ROUTES.includes(a.dataset.r) : ['navAdmin', 'navCamp'].includes(a.id) && !isAdmin()));
   $('.gsearch').classList.toggle('hidden', bk);
   if (bk && !BROKER_ROUTES.includes(location.hash.replace(/^#\/?/, '').split(/[/?]/)[0])) location.hash = '#/leads';
   S.meta = await api('/api/crm', { action: 'meta' });
@@ -329,7 +330,7 @@ function sapWarn(s) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, conversion: viewConversion, master: viewMaster, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin, visits: viewVisits };
+const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, conversion: viewConversion, master: viewMaster, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin, visits: viewVisits, campaigns: viewCampaigns };
 const BROKER_ROUTES = ['leads', 'enq', 'quotes'];
 function route() {
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
@@ -4141,6 +4142,109 @@ async function viewTrips() {
 }
 const visitTabs = () => `<div class="seg" id="vTab"><button data-tab="" class="${VF.tab ? '' : 'on'}">📋 Visits</button><button data-tab="trips" class="${VF.tab === 'trips' ? 'on' : ''}">🚗 Trips &amp; fuel km</button></div>`;
 function bindVisitTabs() { $$('#vTab button').forEach(b => b.onclick = () => { VF.tab = b.dataset.tab; viewVisits(); }); }
+/* ---------- Campaigns: WhatsApp (WATI) and email to everyone / leads / customers, by product type ---------- */
+const CA_AUD = { all: 'Everyone (customers + leads + open enquiries)', leads: 'Leads & open enquiries only (not yet customers)', customers: 'SAP customers only' };
+let CAtick = null;
+async function viewCampaigns() {
+  if (!isAdmin()) { $('#main').innerHTML = '<div class="empty">Campaigns are for admins.</div>'; return; }
+  loading();
+  const d = await api('/api/crm', { action: 'camp_list' });
+  const sending = d.rows.some(c => c.status === 'sending' && c.em_pending);
+  $('#main').innerHTML = `<h1 class="pg">Campaigns</h1>
+    <p class="pgsub">Send one WhatsApp template (through WATI) and / or an email (from connect@bharatsteels.in) to everyone, only leads, or only customers — filtered by product type. Replies, deliveries and unsubscribes are tracked here.</p>
+    <div class="toolbar"><button class="btn" id="caNew">+ New campaign</button><span class="sp"></span>${sending ? '<span class="chip info">Emails going out (~28 a minute) — keep this page open to speed it up, or it continues every 15 minutes</span>' : ''}</div>
+    ${d.rows.length ? `<div class="tw"><table><tr><th>Campaign</th><th>Sent to</th><th>WhatsApp</th><th>Email</th><th>Status</th></tr>
+      ${d.rows.map(c => `<tr class="click" data-ca="${c.id}"><td><b>${esc(c.name)}</b><div class="small muted">${fdt(c.created_at)} · ${esc(staffName(c.created_by))}</div></td>
+        <td class="small">${esc(CA_AUD[c.audience] || c.audience)}${(c.products || []).length ? `<div class="muted">${c.products.map(esc).join(', ')}</div>` : ''}</td>
+        <td class="small">${c.wa_total ? `${c.wa_sent}/${c.wa_total} sent · ${c.wa_delivered} delivered · ${c.wa_read} read · <b>${c.wa_replied} replied</b>${c.wa_failed ? ` · <span style="color:#a4262c">${c.wa_failed} failed</span>` : ''}` : '—'}</td>
+        <td class="small">${c.em_total ? `${c.em_sent}/${c.em_total} sent${c.em_pending ? ` · ${c.em_pending} waiting` : ''}${c.em_failed ? ` · <span style="color:#a4262c">${c.em_failed} failed</span>` : ''}${c.unsub ? ` · ${c.unsub} unsubscribed` : ''}` : '—'}</td>
+        <td><span class="chip ${c.status === 'done' ? 'ok' : c.status === 'sending' ? 'info' : ''}">${esc(c.status)}</span></td></tr>`).join('')}</table></div>`
+    : '<div class="empty">No campaigns yet.</div>'}`;
+  $('#caNew').onclick = campaignNew;
+  $$('[data-ca]').forEach(tr => tr.onclick = () => campaignView(+tr.dataset.ca));
+  clearInterval(CAtick);
+  if (sending) CAtick = setInterval(async () => { if (!location.hash.startsWith('#/campaigns')) return clearInterval(CAtick);
+    try { await api('/api/crm', { action: 'camp_tick' }); if (!$('#modalRoot .modal')) viewCampaigns(); } catch { /* next round */ } }, 60000);
+}
+
+async function campaignNew() {
+  const m = await api('/api/crm', { action: 'camp_meta' });
+  const T = m.templates;
+  modal(`<h2>New campaign</h2>
+    <div class="f"><label>Campaign name *</label><input id="caN" placeholder="e.g. HR Plate price offer – Dec 2026"></div>
+    <div class="fg"><div class="f"><label>Send by</label><div><label class="small"><input type="checkbox" id="caW" ${m.wa ? 'checked' : 'disabled'}> WhatsApp (WATI)</label>
+      &nbsp; <label class="small"><input type="checkbox" id="caE" ${m.email ? '' : 'disabled'}> Email from ${esc(m.mailbox)}</label></div></div>
+      <div class="f"><label>Send to</label><select id="caA">${opts(Object.entries(CA_AUD), 'all', null)}</select></div></div>
+    <div class="f"><label>Product type <span class="muted small">(none ticked = all)</span></label><div>${m.cats.map(c => `<label class="small" style="margin-right:14px"><input type="checkbox" class="caP" value="${esc(c.key)}"> ${esc(c.label)}</label>`).join('')}</div></div>
+    <div id="caPv" class="small" style="background:#f4f6f8;border-radius:8px;padding:10px;margin:6px 0 12px">Counting…</div>
+    <div id="caWbox"><h3 class="vsec">WhatsApp</h3>
+      <div class="f"><label>Approved WATI template *</label><select id="caT"><option value="">— pick —</option>${T.map(t => `<option value="${esc(t.name)}">${esc(t.name)}${t.category ? ' · ' + esc(t.category) : ''}</option>`).join('')}</select></div>
+      <div id="caTb" class="small muted"></div><div id="caTv"></div></div>
+    <div id="caEbox" class="hidden"><h3 class="vsec">Email</h3>
+      <div class="f"><label>Subject *</label><input id="caS" placeholder="Use {name} or {company} to personalise"></div>
+      <div class="f"><label>Message * <span class="muted small">— plain text, or paste the HTML of your emailer. {name} and {company} are filled in for each person. An unsubscribe line is added at the bottom.</span></label><textarea id="caH" rows="9"></textarea></div></div>
+    <div class="fg"><div class="f"><label>Test to my WhatsApp</label><input id="caTp" placeholder="mobile" value="${esc(S.me.mobile || '')}"></div>
+      <div class="f"><label>Test to my email</label><input id="caTe" placeholder="email" value="${esc(/@/.test(S.me.email || '') ? S.me.email : '')}"></div></div>
+    <div class="small" id="caTr"></div>
+    <div class="err" id="caErr"></div>
+    <div class="acts"><button class="btn sec" id="caTest">Send test</button><span class="sp"></span><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn" id="caGo">Send campaign</button></div>`, 'wide');
+  let pv = null;
+  const prods = () => $$('.caP').filter(x => x.checked).map(x => x.value);
+  const preview = async () => { $('#caPv').textContent = 'Counting…';
+    try { pv = await api('/api/crm', { action: 'camp_preview', audience: $('#caA').value, products: prods() });
+      $('#caPv').innerHTML = `<b>${pv.total}</b> people — ${pv.kinds.customer} customers, ${pv.kinds.lead} leads, ${pv.kinds.enquiry} open enquiries ·
+        <b>${pv.wa}</b> with a WhatsApp number · <b>${pv.em}</b> with an email
+        <div class="muted" style="margin-top:4px">${m.cats.map(c => `${esc(c.label)}: ${pv.per[c.key] || 0}`).join(' · ')}${prods().length ? '' : ` · product not known: ${pv.untyped}`} · unsubscribed people are left out</div>`; }
+    catch (e) { $('#caPv').textContent = e.message; } };
+  $('#caA').onchange = preview; $$('.caP').forEach(x => x.onchange = preview); preview();
+  const showBoxes = () => { $('#caWbox').classList.toggle('hidden', !$('#caW').checked); $('#caEbox').classList.toggle('hidden', !$('#caE').checked); };
+  $('#caW').onchange = $('#caE').onchange = showBoxes; showBoxes();
+  $('#caT').onchange = () => { const t = T.find(x => x.name === $('#caT').value);
+    $('#caTb').innerHTML = t ? `<div style="white-space:pre-wrap;background:#eef7ee;border-radius:8px;padding:8px;margin:4px 0">${esc(t.body)}</div>${t.header ? 'Header: ' + esc(t.header) : ''}` : '';
+    $('#caTv').innerHTML = t ? t.vars.map(v => `<div class="fg"><div class="f"><label>{{${esc(v)}}}</label><select data-cav="${esc(v)}">${opts([['name', 'Contact name (or company)'], ['company', 'Company name'], ['text', 'Fixed text…']], /name/i.test(v) ? 'name' : /company|firm/i.test(v) ? 'company' : 'text', null)}</select></div>
+      <div class="f"><label>&nbsp;</label><input data-cat="${esc(v)}" placeholder="text (for Fixed text); {name} / {company} allowed"></div></div>`).join('') : ''; };
+  const body = () => { const wa_params = {}; $$('[data-cav]').forEach(s => { wa_params[s.dataset.cav] = { src: s.value, text: $(`[data-cat="${s.dataset.cav}"]`).value }; });
+    return { name: $('#caN').value.trim(), channels: [$('#caW').checked && 'whatsapp', $('#caE').checked && 'email'].filter(Boolean), audience: $('#caA').value, products: prods(),
+      wa_template: $('#caT').value, wa_params, em_subject: $('#caS').value, em_html: $('#caH').value }; };
+  $('#caTest').onclick = async () => { const b = body(); $('#caTr').textContent = 'Sending test…';
+    try { const r = await api('/api/crm', { action: 'camp_test', ...b, phone: b.channels.includes('whatsapp') ? $('#caTp').value : '', email: b.channels.includes('email') ? $('#caTe').value : '' });
+      $('#caTr').innerHTML = [r.wa && 'WhatsApp: ' + esc(r.wa), r.em && 'Email: ' + esc(r.em)].filter(Boolean).join('<br>') || 'Fill in a test number / email'; }
+    catch (e) { $('#caTr').textContent = e.message; } };
+  $('#caGo').onclick = async () => { const b = body(); $('#caErr').textContent = '';
+    if (!pv) return;
+    const n = [b.channels.includes('whatsapp') && `${pv.wa} on WhatsApp`, b.channels.includes('email') && `${pv.em} by email`].filter(Boolean).join(' and ');
+    if (!confirm(`Send "${b.name || 'this campaign'}" to ${n}?\n\nThis cannot be undone.`)) return;
+    $('#caGo').disabled = true;
+    try { const r = await api('/api/crm', { action: 'camp_send', ...b }); closeModal();
+      toast(`Campaign started: ${r.wa ? r.wa + ' WhatsApp' : ''}${r.wa && r.em ? ', ' : ''}${r.em ? r.em + ' emails (going out ~28 a minute)' : ''}`, 8000); viewCampaigns(); }
+    catch (e) { $('#caErr').textContent = e.message; $('#caGo').disabled = false; } };
+}
+
+async function campaignView(id) {
+  const d = await api('/api/crm', { action: 'camp_get', id }), c = d.c, R = d.rcpts;
+  const n = f => R.filter(f).length;
+  const KL = { customer: 'Customer', lead: 'Lead', enquiry: 'Enquiry' };
+  modal(`<h2>${esc(c.name)}</h2>
+    <div class="small muted">${fdt(c.created_at)} · ${esc(CA_AUD[c.audience] || c.audience)}${(c.products || []).length ? ' · ' + c.products.map(esc).join(', ') : ''}${c.wa_template ? ' · template ' + esc(c.wa_template) : ''}${c.em_subject ? ' · email "' + esc(c.em_subject) + '"' : ''}</div>
+    ${c.wa_result ? `<div class="small" style="margin:6px 0">${esc(c.wa_result)}</div>` : ''}
+    <div class="kpis"><div class="kpi"><div class="l">WhatsApp replied</div><div class="v">${n(r => r.wa_status === 'replied')}</div><div class="s">${n(r => ['read', 'replied'].includes(r.wa_status))} read · ${n(r => ['delivered', 'read', 'replied'].includes(r.wa_status))} delivered · ${n(r => r.wa_status === 'failed')} failed</div></div>
+      <div class="kpi"><div class="l">Emails sent</div><div class="v">${n(r => r.em_status === 'sent')}</div><div class="s">${n(r => ['pending', 'sending'].includes(r.em_status))} waiting · ${n(r => r.em_status === 'failed')} failed · ${n(r => r.unsub_at)} unsubscribed</div></div></div>
+    <div class="tw" style="max-height:52vh;overflow:auto"><table><tr><th>Who</th><th>WhatsApp</th><th>Email</th><th>Reply</th></tr>
+      ${R.map(r => `<tr><td><b>${esc(r.company || '')}</b><div class="small muted">${esc(KL[r.kind] || r.kind)} ${esc(r.ref || '')}${r.contact ? ' · ' + esc(r.contact) : ''}</div></td>
+        <td class="small">${r.phone ? `+${esc(r.phone)}<br><span class="chip ${r.wa_status === 'failed' ? 'bad' : r.wa_status === 'replied' ? 'ok' : ''}">${esc(r.wa_status || '')}</span>${r.wa_err ? `<div class="muted">${esc(r.wa_err)}</div>` : ''}` : '—'}</td>
+        <td class="small">${r.email ? `${esc(r.email)}<br><span class="chip ${r.em_status === 'failed' ? 'bad' : r.em_status === 'sent' ? 'ok' : ''}">${esc(r.em_status || '')}</span>${r.unsub_at ? ' <span class="chip warn">unsubscribed</span>' : ''}${r.em_err ? `<div class="muted">${esc(r.em_err)}</div>` : ''}` : '—'}</td>
+        <td class="small">${r.reply_text ? `<div style="white-space:pre-wrap">${esc(r.reply_text)}</div><div class="muted">${fdt(r.replied_at)}</div>` : ''}</td></tr>`).join('')}</table></div>
+    <div class="acts">${c.status === 'sending' ? '<button class="btn danger" id="caStop">Stop sending emails</button>' : ''}<button class="btn sec" id="caX">⤓ Excel</button><span class="sp"></span><button class="btn" onclick="closeModal()">Close</button></div>`, 'wide');
+  if ($('#caStop')) $('#caStop').onclick = async () => { if (!confirm('Stop sending the remaining emails?')) return; await api('/api/crm', { action: 'camp_stop', id }); closeModal(); viewCampaigns(); };
+  $('#caX').onclick = async () => {
+    const X = await excel(), wb = new X.Workbook(), ws = wb.addWorksheet('Recipients');
+    ws.columns = ['Type', 'Ref', 'Company', 'Contact', 'Mobile', 'WhatsApp status', 'WhatsApp error', 'Email', 'Email status', 'Email error', 'Unsubscribed', 'Replied at', 'Reply', 'Product types'].map(h => ({ header: h, width: /Reply|error|Company/.test(h) ? 34 : 16 }));
+    R.forEach(r => ws.addRow([KL[r.kind] || r.kind, r.ref, r.company, r.contact, r.phone, r.wa_status, r.wa_err, r.email, r.em_status, r.em_err, r.unsub_at ? 'Yes' : '', r.replied_at ? fdt(r.replied_at) : '', r.reply_text, r.products]));
+    ws.getRow(1).eachCell(x => { x.font = { bold: true, color: { argb: 'FFFFFFFF' } }; x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0A2B66' } }; }); ws.views = [{ state: 'frozen', ySplit: 1 }];
+    ws.eachRow((row, i) => { if (i > 1 && row.getCell(12).value) row.eachCell(x => x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2F0D9' } }); });
+    const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `Campaign - ${c.name.replace(/[^\w -]+/g, '')}.xlsx`; a.click();
+  };
+}
 async function visitModal(v, done) {
   const M = S.vMeta || await api('/api/crm', { action: 'visits' }); S.vMeta = M;
   const ro = !canEdit() || (v.id && !isAdmin() && v.created_by !== S.me.key && v.by_email !== S.me.key);

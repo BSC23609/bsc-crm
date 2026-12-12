@@ -33,6 +33,10 @@
       "destination": "/api/cron?doc=quote&t=:t"
     },
     {
+      "source": "/u/:t",
+      "destination": "/api/cron?doc=unsub&t=:t"
+    },
+    {
       "source": "/s/:t",
       "destination": "/api/cron?doc=ars&t=:t"
     }

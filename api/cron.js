@@ -13,7 +13,16 @@ import { waitUntil } from '@vercel/functions';
 import { arStatementPdf } from './_ar_pdf.js';
 import { arStatementPng } from './_ar_img.js';
 
+import { campUnsub, campTick, campSchema } from './_campaigns.js';
 export default route(async (req, res) => {
+  // campaign email unsubscribe: /u/<id>.<sig>
+  if (query(req).get('doc') === 'unsub') {
+    const sql0 = getSql(); await campSchema(sql0);
+    const ok = await campUnsub(sql0, query(req).get('t')).catch(() => false);
+    res.statusCode = ok ? 200 : 404; res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.end(`<!doctype html><meta name="viewport" content="width=device-width"><body style="font-family:Arial;padding:40px;color:#1E1D1D;max-width:560px;margin:auto">
+      <h2>${ok ? 'You are unsubscribed' : 'Link not valid'}</h2><p>${ok ? 'You will not receive these mails from Bharat Steel (Chennai) Pvt. Ltd. again.' : 'This unsubscribe link is not valid.'}</p></body>`);
+  }
   // Customer's quotation link: /q/<token> (rewritten to /api/cron?doc=quote&t=…) shows the PDF; the token is unguessable
   if (query(req).get('doc') === 'quote') {
     const t = String(query(req).get('t') || '').replace(/\.pdf$/i, '');   // /q/<token>.pdf: the WhatsApp document header needs a .pdf name
@@ -112,6 +121,8 @@ export default route(async (req, res) => {
     // the same 15-minute call also sends follow-up reminders (quick) before reading mail
     let rem = null; try { rem = await runReminders(); } catch (e) { rem = { error: e.message }; }
     // then staff Sent Items for quotations sent straight from Outlook (Admin → Outside quotes)
+    // campaign emails waiting to go out (about 28 a minute): sent alongside, in the background
+    waitUntil((async () => { const sq = getSql(); await campSchema(sq); return campTick(sq, 230000); })().catch(e => console.error('campaign tick', e)));
     const run = runMailSync({ budgetMs: 200000, who: 'schedule' }).then(async r => { try { r.outside = await runOutsideScan({ budgetMs: 60000 }); } catch (e) { r.outside = { error: e.message }; } return r; });
     if (query(req).get('wait')) return send(res, 200, { ...(await run), reminders: rem });
     waitUntil(run.catch(() => {}));
