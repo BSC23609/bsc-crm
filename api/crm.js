@@ -1479,6 +1479,16 @@ export default route(async (req, res) => {
       }
       await tell(owner, prev ? 'owner changed' : 'assigned');
     }
+    // made from a lead still waiting in "To validate": the enquiry is the validation — the lead leaves the queue and goes to the enquiry owner
+    if (!prev && v.lead) {
+      const [pl] = await sql`SELECT id, review, owner_email FROM crm_leads WHERE id = ${v.lead}`;
+      if (pl?.review === 'pending') {
+        await sql`UPDATE crm_leads SET review = NULL, review_by = ${me.email}, review_at = now(), owner_email = ${owner}, company = ${company},
+            stage = CASE WHEN stage = 'new' THEN 'contacted' ELSE stage END, updated_at = now() WHERE id = ${pl.id}`;
+        await sql`UPDATE crm_activities SET owner_email = ${owner}, reminded_at = NULL WHERE lead_id = ${pl.id} AND NOT done`;
+        await sql`INSERT INTO crm_lead_log (lead_id, who, action, from_owner, to_owner, note) VALUES (${pl.id}, ${me.email}, 'forward', ${pl.owner_email || null}, ${owner}, ${'Enquiry ' + ref + ' created'})`.catch(() => null);
+      }
+    }
     // Regret mail to the customer (Cc sales@bharatsteels.in by default), sent from info@ — in the customer's own mail thread when the enquiry came by mail
     if (status === 'rejected' && (!prev || prev.status !== 'rejected') && b.regret_mail && typeof b.regret_mail === 'object') {
       const rm = b.regret_mail, to = clean(rm.to, 400), text = cleanMulti(rm.text, 6000);

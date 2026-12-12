@@ -2771,7 +2771,7 @@ function validateModal(v, cats = []) {
         <input data-vnote placeholder="Note for the salesperson (optional)" style="flex:2 1 200px"></div>
         <div class="toolbar" style="margin:6px 0 0;flex-wrap:wrap;gap:6px"><span class="small b">Forward to:</span>${v.forwardTo.map(u => `<button class="btn sm" data-vfw="${esc(u.k)}">${esc(u.name)}</button>`).join('')}
           <select data-vother style="max-width:170px"><option value="">Someone else…</option>${S.meta.staff.filter(u => !v.forwardTo.some(f => f.k === u.email)).map(u => `<option value="${esc(u.email)}">${esc(u.name || u.email)}</option>`).join('')}</select>
-          <span class="sp"></span><button class="btn sm sec" data-vreg title="Genuine lead, but we don't supply the material they asked for">🙏 Regret…</button><button class="btn sm danger" data-vspam>🚫 Mark as spam</button>
+          <span class="sp"></span><button class="btn sm" data-venq title="Open the enquiry form filled from this lead — pick the owner, check the items and create">📄 Create enquiry</button><button class="btn sm sec" data-vreg title="Genuine lead, but we don't supply the material they asked for">🙏 Regret…</button><button class="btn sm danger" data-vspam>🚫 Mark as spam</button>
           <select data-vnot style="max-width:150px"><option value="">Not BSC…</option><option value="metfraa">Metfraa</option><option value="crayon">Crayon</option><option value="not_lead">Not a lead</option></select></div>` : ''}
       <div class="small" data-vres></div></div>`;
   modal(`<h2>To validate — new online leads</h2>
@@ -2792,6 +2792,17 @@ function validateModal(v, cats = []) {
   $$('[data-vl]').forEach(box => {
     box.querySelectorAll('[data-vfw]').forEach(b => b.onclick = () => fwd(box, b.dataset.vfw));
     const o = box.querySelector('[data-vother]'); if (o) o.onchange = () => { if (o.value && confirm(`Forward to ${o.options[o.selectedIndex].text}?`)) fwd(box, o.value); else o.value = ''; };
+    const ce = box.querySelector('[data-venq]'); if (ce) ce.onclick = async () => {
+      const r = v.queue.find(x => x.id === +box.dataset.vl) || {}, ed = await api('/api/crm', { action: 'enq_list' });
+      const src = `${r.source || ''} ${r.channel || ''}`.toLowerCase();
+      const medium = /indiamart/.test(src) ? 'IndiaMART' : /google ads|gads/.test(src) ? (/whatsapp|wati/.test(src) ? 'WATI' : 'Google Ads') : /whatsapp|wati/.test(src) ? 'WATI'
+        : /web|site|form/.test(src) ? 'Website – organic' : /mail/.test(src) ? 'Email' : '';
+      const items = (r.pending_items || []).filter(i => !/to be confirmed/i.test(i.product || '')).map(i => ({ product: i.product, grade: i.grade, size: i.size, qty: i.qty, unit: i.unit || 'MT' }));
+      const note = box.querySelector('[data-vnote]').value.trim();
+      enquiryModal(null, ed, { company: box.querySelector('[data-vco]').value.trim() || r.company, contact: r.contact, phone: r.phone, email: r.email, city: r.city,
+        source: ed.sources.includes(medium) ? medium : '', source_detail: r.source_detail || r.source || '', lead_id: r.id,
+        remarks: [note, r.notes].filter(Boolean).join('\n\n'), items: items.length ? items : [{ unit: 'MT' }] });
+    };
     const rg = box.querySelector('[data-vreg]'); if (rg) rg.onclick = () => regretLead(box, v.queue.find(x => x.id === +box.dataset.vl) || {});
     const sp = box.querySelector('[data-vspam]'); if (sp) sp.onclick = () => { if (confirm('Mark as spam? Further messages from this number / email will be dropped.')) act(box, { action: 'lead_spam' }, () => 'Marked as spam'); };
     const nb = box.querySelector('[data-vnot]'); if (nb) nb.onchange = () => { if (nb.value) act(box, { action: 'lead_notbsc', company: nb.value }, () => `Marked ${esc(nb.options[nb.selectedIndex].text)}`); };
