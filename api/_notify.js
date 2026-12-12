@@ -153,7 +153,7 @@ async function sendKycWhatsApp0({ phone, name, company }) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; BSC-CRM/1.0)',
                  Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` },
-      body: JSON.stringify({ template_name: await tplName('kyc'), broadcast_name: `crm_kyc_${Date.now()}`,
+      body: JSON.stringify({ template_name: await tplName('kyc'), broadcast_name: 'CRM_Ledger_form',
         parameters: [{ name: 'name', value: name || 'Sir / Madam' }, { name: 'company', value: company || 'your company' }] }),
       signal: AbortSignal.timeout(15000)
     });
@@ -193,7 +193,7 @@ async function sendOtpWhatsApp0(phone, code) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; BSC-CRM/1.0)',
                  Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` },
-      body: JSON.stringify({ template_name: env('WATI_OTP_TEMPLATE', 'otp_password2'), broadcast_name: `crm_reset_${Date.now()}`, parameters: [{ name: '1', value: code }] }),
+      body: JSON.stringify({ template_name: env('WATI_OTP_TEMPLATE', 'otp_password2'), broadcast_name: 'CRM_Password_reset', parameters: [{ name: '1', value: code }] }),
       signal: AbortSignal.timeout(15000)
     });
     const text = await r.text(); let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
@@ -278,6 +278,8 @@ export async function watiTemplate(phone, template, params, tag = 'crm', opt = {
     ok: res.ok, detail: res.ok ? (res.unconfirmed ? 'WATI accepted it but could not confirm the number yet — wait for Delivered / Failed' : '') : res.message, ext_id: res.ext_id });
   return res;
 }
+// WATI → Campaigns: one stable name per app + message kind (e.g. CRM_Payment_reminder), so searching "CRM_" lists everything the CRM sent
+const crmBroadcast = tag => 'CRM_' + String(KIND[tag] || KIND[String(tag).replace(/_.*$/, '')] || String(tag).replace(/^crm_?/i, '') || 'Message').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 async function watiTemplate0(phone, template, params, tag = 'crm') {
   if (!whatsappReady()) return { ok: false, message: 'WhatsApp is not set up (WATI_* settings)' };
   const to = waNumber(phone);
@@ -288,7 +290,7 @@ async function watiTemplate0(phone, template, params, tag = 'crm') {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; BSC-CRM/1.0)',
                  Authorization: /^bearer /i.test(token) ? token : `Bearer ${token}` },
-      body: JSON.stringify({ template_name: (await watiTplVars(template))?.name || template, broadcast_name: `${tag}_${Date.now()}`, parameters: await fitParams(template, params) }),
+      body: JSON.stringify({ template_name: (await watiTplVars(template))?.name || template, broadcast_name: crmBroadcast(tag), parameters: await fitParams(template, params) }),
       signal: AbortSignal.timeout(15000)
     });
     const text = await r.text(); let d = {}; try { d = JSON.parse(text); } catch { /* not json */ }
