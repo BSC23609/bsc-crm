@@ -1093,8 +1093,8 @@ export default route(async (req, res) => {
     await audit(me.email, 'test_send', { kind, results: results.map(r => ({ via: r.via, to: r.to, ok: r.ok, message: r.message })) });
     return send(res, 200, { results });
   }
-  if (b.action === 'mail_reread') {
-    if (!isAdmin(me)) throw fail(403, 'Admins only');
+  if (b.action === 'mail_reread') {   // admin: read again; any staff user: "Make enquiry" on a PO mail
+    if (!isAdmin(me) && !(b.enquiry && !['viewer', 'broker'].includes(me.role))) throw fail(403, 'Admins only');
     return send(res, 200, await rereadMail(b.id, { enquiry: !!b.enquiry }));
   }
   if (b.action === 'mail_sync') {

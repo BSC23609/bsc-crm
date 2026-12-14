@@ -1164,17 +1164,26 @@ async function viewMail() {
     $('#mBody').innerHTML = '<div class="card empty">Loading purchase orders…</div>';
     const r = await api('/api/crm', { action: 'mail_po', q: MF.q }); MF.rows = r.rows;
     const att = m => (m.attachments || []).map(a => typeof a === 'string' ? a : a.name).filter(Boolean);
-    $('#mBody').innerHTML = r.rows.length ? `<div class="tw flat"><table><colgroup><col style="width:110px"><col style="width:75px"><col style="width:19%"><col><col style="width:17%"><col style="width:14%"></colgroup>
-      <tr><th>Received</th><th>Mailbox</th><th>Customer</th><th>Purchase order</th><th>Attachments</th><th>In CRM</th></tr>
+    $('#mBody').innerHTML = r.rows.length ? `<div class="tw flat"><table><colgroup><col style="width:110px"><col style="width:75px"><col style="width:19%"><col><col style="width:15%"><col style="width:13%"><col style="width:140px"></colgroup>
+      <tr><th>Received</th><th>Mailbox</th><th>Customer</th><th>Purchase order</th><th>Attachments</th><th>In CRM</th><th>Action</th></tr>
       ${r.rows.map(m => `<tr ${m.party_id ? `class="click" data-party="${m.party_id}"` : ''}><td class="nowrap">${fdate(m.received_at)}<div class="small muted">${new Date(m.received_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div></td><td>${boxChip(m.mailbox)}</td>
         <td><b>${esc(m.sap_name || m.company || m.from_name || m.from_email)}</b><div class="small muted">${esc(m.contact || m.from_name || '')}</div><div class="small muted">${esc(m.from_email || '')}</div>
           ${m.card_code ? `<div class="small"><a href="#/c/${encodeURIComponent(m.card_code)}">${esc(m.card_code)}</a></div>` : m.sap_status ? `<div>${sapChip(m)}</div>` : ''}</td>
         <td class="small"><b>${esc(m.subject || '(no subject)')}</b><div>${esc(m.summary || '')}</div>${prodText(m.products) ? `<div class="muted">${esc(prodText(m.products))}</div>` : ''}
           ${m.action_needed ? `<div style="color:#01578C">Next: ${esc(m.action_needed)}</div>` : ''}</td>
         <td class="small">${att(m).length ? att(m).map(n => `📎 ${esc(n)}`).join('<br>') : '<span class="muted">none</span>'}</td>
-        <td class="small">${m.enquiry_ref ? `<div>📋 ${esc(m.enquiry_ref)} · ${esc(ENQ_L[m.enquiry_status] || m.enquiry_status || '')}</div>` : ''}${m.quote_ref ? `<div>📄 ${esc(m.quote_ref)}</div>` : ''}${m.lead_id ? `<div><a href="#/leads?id=${m.lead_id}">Lead</a></div>` : ''}</td></tr>`).join('')}</table></div>`
+        <td class="small">${m.enquiry_ref ? `<div>📋 ${esc(m.enquiry_ref)} · ${esc(ENQ_L[m.enquiry_status] || m.enquiry_status || '')}</div>` : ''}${m.quote_ref ? `<div>📄 ${esc(m.quote_ref)}</div>` : ''}${m.lead_id ? `<div><a href="#/leads?id=${m.lead_id}">Lead</a></div>` : ''}</td>
+        <td>${m.enquiry_ref ? '' : `<button class="btn sm" data-poe="${esc(m.id)}" title="It is really a price / terms enquiry: put it on the Enquiries screen (owner Varsha, as every info@ mail)">➕ Make enquiry</button>`}${isAdmin() ? `<button class="btn sm sec" data-por="${esc(m.id)}" title="Claude reads this mail again">↻ Read again</button>` : ''}</td></tr>`).join('')}</table></div>`
       : '<div class="card empty">No purchase-order mails yet. Mails that Claude reads as a customer\'s order / PO appear here.</div>';
-    $$('#mBody [data-party]').forEach(t => t.onclick = e => { if (!e.target.closest('a')) partyModal(+t.dataset.party, viewMail); });
+    $$('#mBody [data-party]').forEach(t => t.onclick = e => { if (!e.target.closest('a,button')) partyModal(+t.dataset.party, viewMail); });
+    $$('#mBody [data-poe],#mBody [data-por]').forEach(btn => btn.onclick = async e => {
+      e.stopPropagation(); const enquiry = !!btn.dataset.poe;
+      $$('#mBody [data-poe],#mBody [data-por]').forEach(x => x.disabled = true); btn.textContent = 'Reading… (up to 1 min)';
+      try { const x = await api('/api/crm', { action: 'mail_reread', id: btn.dataset.poe || btn.dataset.por, enquiry });
+        toast(x.category === 'customer_enquiry' ? `Moved to Enquiries${x.enquiries ? ' — new enquiry created' : ''}: ${x.summary || ''}` : `Read again: ${(x.category || '').replace(/_/g, ' ')}${x.summary ? ' — ' + x.summary : ''}`, 7000);
+      } catch (er) { toast(er.message, 6000); }
+      viewMail();
+    });
   };
   const drawLog = async () => {
     const r = await api('/api/crm', { action: 'mail_log', filter: MF.logF, q: MF.q });
