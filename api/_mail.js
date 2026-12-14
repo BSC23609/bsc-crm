@@ -374,7 +374,9 @@ async function handle(sql, M, m, stats, opt = {}) {
   const { id: party, card } = await upsertParty(sql, M, sh, { received_at: base.at }, x);
   stats.customers++;
   // an enquiry mail goes straight onto the Enquiries screen (added to the customer's open enquiry if there is one)
-  if (category === 'customer_enquiry') {
+  // Order / PO mails too (Dec 2026): staff have no Mail tab, so a PO or price-before-PO mail must also reach the Enquiries screen
+  // (added to the customer's open enquiry / quote when there is one, else a new enquiry for Varsha, as every info@ mail)
+  if (category === 'customer_enquiry' || category === 'customer_order') {
     try {
       const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', ...mailSource(sh.via_portal, base.subject), ...(bk ? { broker: bk.k, owner: await brokerOwner(sql), source_detail: `Via ${String(bk.code || 'VB').toUpperCase().replace(/^BSC-/, '')} (${bk.name || 'VB'})` } : {}),
         company: sh.company, contact: sh.contact, designation: sh.designation, phone: sh.mobile || sh.phone, email: sh.email, gstin: sh.gstin, address: sh.address, city: sh.city,
