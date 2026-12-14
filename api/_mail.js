@@ -165,6 +165,7 @@ Rules:
 - Use only what is written. Leave a field empty rather than guess. Copy GSTIN, PAN, phone numbers and emails exactly.
 - products: each item they ask about or order, with grade, size/thickness and quantity as written (e.g. item "HR Plate", grade "E250", size "10mm x 2500 x 6300", qty "15", unit "MT").
 - marketing_or_spam: unsolicited sales pitches TO us (SEO / website / app / software / digital marketing services, loans, business data lists, event or award invitations, "we are manufacturers / suppliers of …" offering their products), scams, phishing ("verify your account", fake invoices or payment links, prize or lottery), and mass mailers. These are never a customer_enquiry, even when they mention steel or ask for a reply; set is_customer false.
+- customer_enquiry vs customer_order: customer_order only when they actually place or confirm an order — a PO attached or quoted by number, "please supply / dispatch", "we confirm the order" — or follow up on an order already placed (dispatch, loading, vehicle, delivery status). Asking for a price, rate, door-delivery price, payment / LC / credit terms, availability or delivery time BEFORE placing the PO is a customer_enquiry, even when they say they will place the PO after (e.g. "send door delivery price and LC 90 days terms to place PO" = customer_enquiry). An RFQ, or an LOI that still asks for rates, is also a customer_enquiry.
 - summary: one short line, e.g. "Enquiry for 20 MT E350 plates 12mm for a PEB project, Hosur".`;
 
 async function claude(content) {
