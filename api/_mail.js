@@ -490,6 +490,12 @@ export async function runMailSync({ budgetMs = 240000, who = 'cron' } = {}) {
   try {
     const M = await loadMatcher(sql);
     const brokers = await brokerBoxes(sql);
+    // one-off (14 Dec 2026, asked by admin): Loganathan G (KRR) asked for a door-delivery price and LC terms before his PO —
+    // it was read as Order / PO; make it an enquiry (owner Varsha, as every info@ mail). Stops by itself once it is an enquiry.
+    for (const f of await sql`SELECT id FROM crm_mail WHERE lower(from_email) = 'loganathan.g@krr.co.in' AND category = 'customer_order'
+        AND received_at >= '2026-12-14' AND received_at < '2026-12-15' LIMIT 3`) {
+      try { await rereadMail(f.id, { enquiry: true }); } catch (err) { console.error('one-off enquiry fix', err.message); }
+    }
     // retry mails that failed earlier (up to 3 tries each), each from its own mailbox
     for (const e of await sql`SELECT id, graph_id, mailbox FROM crm_mail WHERE status = 'error' AND tries < 3 AND graph_id IS NOT NULL ORDER BY received_at LIMIT 8`) {
       const owner = e.mailbox ? brokers.find(b => b.email === e.mailbox) || null : null;
