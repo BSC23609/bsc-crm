@@ -72,7 +72,14 @@ function toast(m, ms = 3200) { const t = $('#toast'); t.textContent = m; t.class
 function modal(html, cls = '') {
   S.mctx = null; S.mBase = null; S.mTyped = false; try { localStorage.removeItem('crmDraft'); } catch {} setTimeout(() => { if ($('#modalRoot .modal')) S.mBase = JSON.stringify(snapModal()); }, 400);   // what the window held when it opened
   $('#modalRoot').innerHTML = `<div class="modal-bg" id="mbg"><div class="modal ${cls}">${html}</div></div>`;
-  $('#mbg').addEventListener('mousedown', e => { if (e.target.id === 'mbg') closeModal(); });
+  // A click on the dark background closes the window — but not a click on the background's own scroll bar (dragging it to scroll a long
+  // quotation used to close it), and never for a quotation / enquiry / lead window or anything already typed in: those close only by ✕ / Close / Save
+  $('#mbg').addEventListener('mousedown', e => {
+    const bg = e.currentTarget; if (e.target !== bg) return;
+    if (e.offsetX >= bg.clientWidth || e.offsetY >= bg.clientHeight) return;   // on the scroll bar
+    if (['quote', 'enq', 'lead', 'visit'].includes(S.mctx?.k) || S.mTyped || modalDirty()) return;
+    closeModal();
+  });
   return $('#modalRoot .modal');
 }
 const closeModal = () => { $('#modalRoot').innerHTML = ''; S.mctx = null; try { localStorage.removeItem('crmDraft'); } catch {} if (newVersion) setTimeout(() => { if (!$('#modalRoot').children.length) location.reload(); }, 1500); };   // a waiting update is applied only once the window is closed   // saved or closed: no draft to bring back
