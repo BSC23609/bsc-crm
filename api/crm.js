@@ -16,7 +16,7 @@ import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
 import { autoEnquiry, toItems, enqSource, mailSource, ensureLead, channelOwner } from './_autoenq.js';
-import { searchItems, matchItems, itemByCode, itemsByCode, priceOf, sapWeight, SURE } from './_items.js';
+import { searchItems, matchItems, itemByCode, itemsByCode, priceOf, sapWeight, SURE, stockSearch, STOCK_TYPES } from './_items.js';
 import { del as blobDel } from '@vercel/blob';
 import { blobReady, blobMode, blobAccess } from './_blob.js';
 import { QUOTE_STATUS, computeQuote, draftFromEnquiry, saveQuote, sendQuote, setQuoteStatus, reviseQuote, ocrDocument, loadQuote, fitUnit } from './_quotes.js';
@@ -683,6 +683,28 @@ export default route(async (req, res) => {
 
   /* ---------------- Quotations (read) ---------------- */
   if (b.action === 'item_search') return send(res, 200, { items: await searchItems(b.q, 25) });
+  /* ---------- Stock-Check: SAP stock (in stock / reserved / free) with the last quoted and last sold rate ---------- */
+  if (b.action === 'stock_search') {
+    const [u] = await sql`SELECT MAX(updated_at) AS at FROM crm_items WHERE in_sap`;
+    return send(res, 200, { types: STOCK_TYPES, as_of: u?.at || null, items: await stockSearch({ q: clean(b.q, 120), type: clean(b.type, 20), t: b.t, w: b.w, l: b.l }) });
+  }
+  if (b.action === 'stock_check') {
+    const codes = (Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 50)).filter(Boolean).slice(0, 60);
+    if (!codes.length) return send(res, 200, { rows: [] });
+    const items = await itemsByCode(codes);
+    const qs = await sql`SELECT DISTINCT ON (l->>'item_code') l->>'item_code' AS code, (l->>'rate')::float AS rate, l->>'uom' AS uom, q.quote_date::text AS quote_date, q.ref, q.company
+      FROM crm_quotes q, jsonb_array_elements(q.lines) l
+      WHERE q.status NOT IN ('draft', 'superseded') AND l->>'item_code' = ANY(${codes}) AND (l->>'rate') ~ '^[0-9.]+$' AND (l->>'rate')::float > 0
+      ORDER BY l->>'item_code', q.quote_date DESC, q.id DESC`;
+    const lq = new Map(qs.map(r => [r.code, r]));
+    const sd = new Map((await sql`SELECT item_code, last_sale::text AS d FROM crm_items WHERE item_code = ANY(${codes})`).map(r => [r.item_code, r.d]));
+    const [u] = await sql`SELECT MAX(updated_at) AS at FROM crm_items WHERE in_sap`;
+    const rows = codes.map(c => items.find(i => i.item_code === c)).filter(Boolean).map(i => ({ item_code: i.item_code, name: i.name, uom: i.uom,
+      in_stock: i.stock, reserved: i.stock != null && i.free != null ? i.stock - i.free : null, free: i.free,
+      sold: i.last_price ? { rate: i.last_price, date: sd.get(i.item_code) || null } : null,
+      quoted: lq.has(i.item_code) ? { rate: lq.get(i.item_code).rate, date: lq.get(i.item_code).quote_date, ref: lq.get(i.item_code).ref, company: lq.get(i.item_code).company, uom: lq.get(i.item_code).uom } : null }));
+    return send(res, 200, { rows, as_of: u?.at || null });
+  }
   if (b.action === 'item_weights') {   // how SAP gives the weight (tonnage) of every item: UoM group, sales weight, user-defined fields
     const rows = await sql`SELECT item_code, name, group_name, uom, qty365::float AS qty365, data FROM crm_items WHERE in_sap AND active ORDER BY qty365 DESC NULLS LAST, name LIMIT 6000`;
     const out = rows.map(r => {

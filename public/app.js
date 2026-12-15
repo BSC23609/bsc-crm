@@ -366,7 +366,7 @@ function sapWarn(s) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, conversion: viewConversion, master: viewMaster, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin, visits: viewVisits, campaigns: viewCampaigns };
+const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, conversion: viewConversion, master: viewMaster, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin, visits: viewVisits, campaigns: viewCampaigns, stock: viewStock };
 const BROKER_ROUTES = ['leads', 'enq', 'quotes'];
 function route() {
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
@@ -4498,4 +4498,73 @@ async function visitModal(v, done) {
       toast((r.new_lead ? `Visit saved — new lead #${r.lead_id} made for ${r.lead_company}` : `Visit saved — added to lead #${r.lead_id} (${r.lead_company})`) + (kind === 'site' ? (loc.lat != null ? ' · location captured' : ' · location NOT captured: ' + (locErr || '')) : ''), 6000); done && done(); }
     catch (e) { $('#vmErr').textContent = e.message; $('#vmGo').disabled = false; }
   };
+}
+
+
+/* ---------------- Stock-Check: search SAP items (words, or product type + T x W x L), tick one or many → SAP stock + last quoted / sold rate ---------------- */
+const SK = { q: '', type: '', t: '', w: '', l: '', picked: [] };
+try { Object.assign(SK, JSON.parse(sessionStorage.getItem('crmStock') || '{}')); } catch { /* ignore */ }
+const skSave = () => { try { sessionStorage.setItem('crmStock', JSON.stringify(SK)); } catch { /* ignore */ } };
+const DIM_L = { angle: ['Thick', 'Leg A', 'Leg B'], channel: ['Thick', 'Depth', 'Flange'], beam: ['Thick', 'Depth', 'Flange'], tmt: ['Dia', '—', '—'], round: ['Dia', '—', '—'], 'bright bar': ['Dia', '—', '—'] };
+const qn = v => v == null ? '—' : (Math.round(v * 1000) / 1000).toLocaleString('en-IN');
+async function viewStock() {
+  const first = await api('/api/crm', { action: 'stock_search' });
+  const types = first.types || [];
+  $('#main').innerHTML = `<div class="toolbar"><h1 style="margin:0">Stock-Check</h1><span class="sp"></span><span class="small muted" id="skAsOf"></span></div>
+    <div class="card"><div class="toolbar" style="margin:0;flex-wrap:wrap;gap:8px;align-items:flex-end">
+      <div class="f" style="flex:2 1 240px;margin:0"><label>Product details</label><input id="skQ" placeholder="e.g. HR plate 10mm E350, ISMB 200, TMT 12" value="${esc(SK.q)}"></div>
+      <div class="f" style="flex:1 1 130px;margin:0"><label>Product type</label><select id="skT"><option value="">Any</option>${types.map(t => `<option value="${esc(t)}" ${t === SK.type ? 'selected' : ''}>${esc(t.replace(/\b\w/g, c => c.toUpperCase()))}</option>`).join('')}</select></div>
+      <div class="f" style="flex:0 1 220px;margin:0"><label id="skDimL">T × W × L (mm)</label><div style="display:flex;gap:4px;align-items:center">
+        <input id="skDt" inputmode="decimal" placeholder="T" value="${esc(SK.t)}" style="width:62px"> × <input id="skDw" inputmode="decimal" placeholder="W" value="${esc(SK.w)}" style="width:70px"> × <input id="skDl" inputmode="decimal" placeholder="L" value="${esc(SK.l)}" style="width:70px"></div></div>
+      <button class="btn sec" id="skClr">Clear</button></div>
+      <div id="skSug" style="margin-top:10px"></div></div>
+    <div class="card"><div class="toolbar" style="margin:0 0 6px"><h2 style="margin:0">Selected items <span class="chip" id="skN">0</span></h2><span class="sp"></span><button class="btn sm sec" id="skRef">↻ Refresh</button> <button class="btn sm sec" id="skNone">Remove all</button></div><div id="skRes"></div></div>`;
+  const asOf = at => { $('#skAsOf').textContent = at ? 'SAP stock as of ' + fdt(at) : ''; };
+  asOf(first.as_of);
+  const dimLabel = () => { const L = DIM_L[$('#skT').value] || ['T', 'W', 'L']; $('#skDimL').textContent = DIM_L[$('#skT').value] ? `${L.filter(x => x !== '—').join(' × ')} (mm)` : 'T × W × L (mm)';
+    ['skDt', 'skDw', 'skDl'].forEach((id, i) => { const el = $('#' + id); el.placeholder = L[i] === '—' ? '' : L[i]; el.disabled = L[i] === '—'; if (el.disabled) el.value = ''; }); };
+  let sug = [], seq = 0;
+  const search = async () => {
+    Object.assign(SK, { q: $('#skQ').value.trim(), type: $('#skT').value, t: $('#skDt').value.trim(), w: $('#skDw').value.trim(), l: $('#skDl').value.trim() }); skSave();
+    if (!SK.q && !SK.type && !SK.t && !SK.w && !SK.l) { sug = []; return drawSug(); }
+    const my = ++seq; $('#skSug').innerHTML = '<span class="small muted">Searching…</span>';
+    const r = await api('/api/crm', { action: 'stock_search', q: SK.q, type: SK.type, t: SK.t, w: SK.w, l: SK.l });
+    if (my !== seq) return; sug = r.items || []; asOf(r.as_of); drawSug();
+  };
+  const drawSug = () => {
+    if (!sug.length) { $('#skSug').innerHTML = SK.q || SK.type || SK.t || SK.w || SK.l ? '<p class="small muted" style="margin:0">No matching SAP item. Try fewer words or leave a size blank.</p>' : '<p class="small muted" style="margin:0">Type the product, or pick a type and size, to see matching SAP items.</p>'; return; }
+    const have = new Set(SK.picked);
+    $('#skSug').innerHTML = `<div class="toolbar" style="margin:0 0 6px;gap:8px"><span class="small b">${sug.length} recommendation${sug.length > 1 ? 's' : ''}</span><label class="small"><input type="checkbox" id="skAll"> Select all</label><span class="sp"></span><button class="btn sm" id="skAdd" disabled>Show stock for selected</button></div>
+      <div class="mscroll" style="max-height:320px;overflow:auto"><table class="small"><tr><th></th><th>Item</th><th class="r">Free stock</th><th>UoM</th></tr>${sug.map(i => `<tr>
+        <td><input type="checkbox" data-skc="${esc(i.item_code)}" ${have.has(i.item_code) ? 'checked disabled' : ''}></td>
+        <td><label for="" data-skl="${esc(i.item_code)}" style="cursor:pointer">${esc(i.name)} <span class="muted">${esc(i.item_code)}</span></label></td>
+        <td class="r nowrap ${num(i.free) > 0 ? '' : 'muted'}">${qn(i.free)}</td><td class="muted">${esc(i.uom || '')}</td></tr>`).join('')}</table></div>`;
+    const boxes = () => $$('[data-skc]:not(:disabled)'), upd = () => { const n = boxes().filter(b => b.checked).length; $('#skAdd').disabled = !n; $('#skAdd').textContent = n ? `Show stock for selected (${n})` : 'Show stock for selected'; };
+    boxes().forEach(b => b.onchange = upd);
+    $$('[data-skl]').forEach(l => l.onclick = e => { e.preventDefault(); const b = $(`[data-skc="${CSS.escape(l.dataset.skl)}"]`); if (b && !b.disabled) { b.checked = !b.checked; upd(); } });
+    $('#skAll').onchange = e => { boxes().forEach(b => b.checked = e.target.checked); upd(); };
+    $('#skAdd').onclick = () => { const add = boxes().filter(b => b.checked).map(b => b.dataset.skc); SK.picked = [...add, ...SK.picked.filter(c => !add.includes(c))].slice(0, 60); skSave(); drawSug(); loadRes(); };
+  };
+  const cell = (q, s, f) => [q && `<div title="${esc(`Quotation ${q.ref} · ${q.company}`)}"><span class="chip info">Quoted</span> ${f(q)}</div>`, s && `<div><span class="chip ok">Sold</span> ${f(s)}</div>`].filter(Boolean).join('') || '<span class="muted">—</span>';
+  const loadRes = async () => {
+    $('#skN').textContent = SK.picked.length;
+    if (!SK.picked.length) { $('#skRes').innerHTML = '<p class="small muted" style="margin:0">Tick items above and press <b>Show stock for selected</b>.</p>'; return; }
+    $('#skRes').innerHTML = '<span class="small muted">Loading from SAP…</span>';
+    const r = await api('/api/crm', { action: 'stock_check', codes: SK.picked }); asOf(r.as_of);
+    $('#skRes').innerHTML = `<div class="tw mscroll"><table><tr><th>Item</th><th class="r">In stock</th><th class="r">Reserved</th><th class="r">Free stock</th><th>Last quoted / sold rate</th><th>Last quoted / sold date</th><th></th></tr>${r.rows.map(x => `<tr>
+      <td>${esc(x.name)}<div class="small muted">${esc(x.item_code)} · ${esc(x.uom || '')}</div></td>
+      <td class="r nowrap">${qn(x.in_stock)}</td><td class="r nowrap">${qn(x.reserved)}</td><td class="r nowrap b" style="color:${num(x.free) > 0 ? 'var(--ok)' : 'var(--bad,#B42318)'}">${qn(x.free)}</td>
+      <td class="nowrap">${cell(x.quoted, x.sold, v => inr(v.rate) + (v.uom && v.uom !== x.uom ? ' / ' + esc(v.uom) : ''))}</td>
+      <td class="nowrap">${cell(x.quoted, x.sold, v => fdate(v.date))}</td>
+      <td><button class="btn sm sec" data-skx="${esc(x.item_code)}" title="Remove">✕</button></td></tr>`).join('')}</table></div>
+      <p class="small muted" style="margin:6px 0 0">In stock, reserved (open sales orders) and the last sold rate come from SAP; last quoted is the latest CRM quotation with that item. Quantities are in each item's SAP unit.</p>`;
+    $$('[data-skx]').forEach(b => b.onclick = () => { SK.picked = SK.picked.filter(c => c !== b.dataset.skx); skSave(); loadRes(); drawSug(); });
+  };
+  let tm; const later = () => { clearTimeout(tm); tm = setTimeout(() => search().catch(e => toast(e.message)), 350); };
+  ['skQ', 'skDt', 'skDw', 'skDl'].forEach(id => $('#' + id).oninput = later);
+  $('#skT').onchange = () => { dimLabel(); later(); };
+  $('#skClr').onclick = () => { $('#skQ').value = ''; $('#skT').value = ''; ['skDt', 'skDw', 'skDl'].forEach(id => $('#' + id).value = ''); dimLabel(); search(); };
+  $('#skNone').onclick = () => { SK.picked = []; skSave(); loadRes(); drawSug(); };
+  $('#skRef').onclick = () => loadRes();
+  dimLabel(); drawSug(); loadRes(); if (SK.q || SK.type || SK.t || SK.w || SK.l) search();
 }

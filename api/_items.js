@@ -215,3 +215,28 @@ export async function itemByCode(code) {
   const it = items.find(x => x.item_code === code);
   return it ? pub(it) : null;
 }
+
+// Stock-Check (Dec 2026): free text and / or product type + T x W x L → matching SAP items, items in stock first
+export const STOCK_TYPES = FAM.map(([f]) => f);
+export async function stockSearch({ q = '', type = '', t = '', w = '', l = '' } = {}, n = 40) {
+  const items = await loadItems(), pool = items.filter(it => !sailTmt(it));
+  const T = num0(t), W = num0(w), L = num0(l), ty = STOCK_TYPES.includes(type) ? type : '';
+  const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const dimOk = p => {   // T = thickness / dia, W = width / leg / depth, L = length / 2nd leg / flange
+    if (!p) return false;
+    const th = p.g === 'bar' ? p.dia : p.thick, wd = p.g === 'angle' ? p.a : (p.g === 'channel' || p.g === 'beam') ? p.depth : p.width,
+      ln = p.g === 'angle' ? p.b : (p.g === 'channel' || p.g === 'beam') ? p.flange : p.length;
+    if (T != null && !eq(T, th, 0.06)) return false;
+    if (W != null && !eq(W, wd, 1)) return false;
+    if (L != null && ln != null && !eq(L, ln, 1)) return false;   // CTL / coil items with no fixed length can be cut to it
+    return true;
+  };
+  let hits = pool.filter(it => (!ty || it._p?.f === ty || (ty === 'plate' && it._p?.f === 'pm plate')) && (T == null && W == null && L == null || dimOk(it._p)));
+  if (words.length) {
+    const strict = hits.filter(it => { const h = `${it.item_code} ${it.name} ${it.frgn_name || ''}`.toLowerCase(); return words.every(x => h.includes(x)); });
+    if (strict.length) hits = strict;
+    else { const qt = tokens(q), qa = readAttrs(q); hits = hits.map(it => [it, attrScore(qa, it._p).s + score(qt, it) * 0.35]).filter(x => x[1] > 2).sort((a, b) => b[1] - a[1]).map(x => x[0]); }
+  } else if (!ty && T == null && W == null && L == null) return [];
+  const free = it => (it.on_hand || 0) - (it.committed || 0);
+  return hits.sort((a, b) => ((free(b) > 0) - (free(a) > 0)) || (vizagTmt(b) - vizagTmt(a)) || (b.qty365 || 0) - (a.qty365 || 0)).slice(0, n).map(it => pub(it));
+}
