@@ -426,7 +426,8 @@ export default route(async (req, res) => {
     // a mail found in info@ (no single owner) is put against the salesperson behind it: the CRM quotation's owner, else the owner of
     // that customer's latest enquiry / lead (by the address it was sent to); attributed = true marks those
     const rows = await sql`SELECT o.*, o.amount::float AS amount, q.ref AS crm_quote_ref,
-        COALESCE(o.staff, q.owner_email,
+        COALESCE(o.staff, o.signer, q.owner_email,   -- the name in the mail's sign-off first (shared info@ box), then the quotation / enquiry / lead owner
+
           (SELECT e.owner_email FROM crm_enquiries e WHERE e.owner_email IS NOT NULL AND lower(e.email) = ANY(string_to_array(lower(replace(o.to_addrs, ' ', '')), ',')) ORDER BY e.created_at DESC LIMIT 1),
           (SELECT l.owner_email FROM crm_leads l WHERE l.owner_email IS NOT NULL AND lower(l.email) = ANY(string_to_array(lower(replace(o.to_addrs, ' ', '')), ',')) ORDER BY l.updated_at DESC LIMIT 1)) AS who,
         o.staff IS NULL AS via_info

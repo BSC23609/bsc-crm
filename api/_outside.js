@@ -52,8 +52,39 @@ async function classify(m, body, files) {
   } catch { return null; }
 }
 
+// Who actually sent a mail from the shared info@ box: the salesperson's name in the sign-off ("Regards, Venkatesh Prasad").
+// Matched against the staff list — the longest full name found in the last part of the mail's own text wins.
+async function staffNames(sql) {
+  return (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') AND COALESCE(name, '') <> ''`)
+    .map(u => ({ k: u.k, n: String(u.name).toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim() })).filter(u => u.n.length >= 4);
+}
+function signerOf(body, staff) {
+  const t = ' ' + String(body || '').toLowerCase().replace(/[^a-z\n ]/g, ' ').replace(/[ \t]+/g, ' ') + ' ';
+  const tail = t.slice(-700);                                     // the sign-off is at the end of what this mail wrote
+  const flat = tail.replace(/\s+/g, ' ');
+  let best = null;
+  for (const u of staff) {
+    const full = ' ' + u.n + ' ';
+    if (flat.includes(full) && (!best || u.n.length > best.n.length)) best = u;
+  }
+  if (best) return best.k;
+  // single first name in the sign-off line ("Regards,\nVarsha") — only when that first name belongs to one person
+  const m = tail.match(/(regards|thanks|thank you|sincerely|warm regards|best regards|yours)[\s,]*\n?\s*([a-z]{3,})(\s+[a-z]{1,3})?\s/);
+  if (m) { const hit = staff.filter(u => u.n.split(' ')[0] === m[2]); if (hit.length === 1) return hit[0].k; }
+  return null;
+}
+
 export async function runOutsideScan({ budgetMs = 60000 } = {}) {
   const sql = getSql(), t0 = Date.now(), out = { boxes: 0, seen: 0, candidates: 0, found: 0, errors: [] };
+  const staffN = await staffNames(sql);
+  // mails already listed with no sender found yet: read their sign-off again (no AI), a few each run
+  for (const o of await sql`SELECT id, mailbox, graph_id, preview FROM crm_outside_quotes WHERE staff IS NULL AND signer IS NULL AND COALESCE(signer_checked, false) = false ORDER BY sent_at DESC LIMIT 25`) {
+    if (Date.now() - t0 > budgetMs / 3) break;
+    let body = o.preview || '';
+    try { if (o.graph_id) body = (await graph(`/users/${encodeURIComponent(o.mailbox)}/messages/${encodeURIComponent(o.graph_id)}?$select=body`, { Prefer: 'outlook.body-content-type="text"' })).body?.content || body; } catch { /* keep the preview */ }
+    body = String(body).split(/\n\s*(From:|-----\s*Original Message|On .{5,80} wrote:)/i)[0];
+    await sql`UPDATE crm_outside_quotes SET signer = ${signerOf(body, staffN)}, signer_checked = true WHERE id = ${o.id}`;
+  }
   for (const mb of await mailboxes(sql)) {
     if (Date.now() - t0 > budgetMs) break;
     const [st] = await sql`SELECT * FROM crm_outside_scan WHERE mailbox = ${mb.box}`;
@@ -93,12 +124,13 @@ export async function runOutsideScan({ budgetMs = 60000 } = {}) {
           const [ld] = cu ? [] : await sql`SELECT id, company FROM crm_leads WHERE lower(email) = ANY(${ext}) ORDER BY updated_at DESC LIMIT 1`;
           const isQ = v ? !!v.is_quotation : true;
           if (v && !isQ) continue;                                        // Claude says it is not a quotation: not listed
+          const signer = mb.staff ? null : signerOf(body, staffN);
           await sql`INSERT INTO crm_outside_quotes (mailbox, staff, graph_id, msg_id, sent_at, to_addrs, cc_addrs, subject, preview, attachments, web_link,
-              is_quote, confidence, customer, items, amount, reason, card_code, lead_id, crm_quote_id, crm_ref)
+              is_quote, confidence, customer, items, amount, reason, card_code, lead_id, crm_quote_id, crm_ref, signer, signer_checked)
             VALUES (${mb.box}, ${mb.staff}, ${m.id}, ${m.internetMessageId}, ${m.sentDateTime}, ${to.join(', ')}, ${cc.join(', ')}, ${clean(m.subject, 300)}, ${clean(body, 600)},
               ${JSON.stringify(files)}, ${m.webLink || null}, ${isQ}, ${v ? Math.max(0, Math.min(100, Number(v.confidence) || 0)) : null},
               ${clean(v?.customer || cu?.name || ld?.company || '', 200) || null}, ${clean(v?.items || '', 500) || null}, ${Number(v?.amount) > 0 ? Number(v.amount) : null},
-              ${clean(v?.reason || (v ? '' : 'Claude not set up — matched by keywords'), 300) || null}, ${cu?.card_code || null}, ${ld?.id || null}, ${cq?.id || null}, ${ref})
+              ${clean(v?.reason || (v ? '' : 'Claude not set up — matched by keywords'), 300) || null}, ${cu?.card_code || null}, ${ld?.id || null}, ${cq?.id || null}, ${ref}, ${signer}, true)
             ON CONFLICT (msg_id) DO NOTHING`;
           out.found++;
         }
