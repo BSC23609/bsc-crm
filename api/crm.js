@@ -762,7 +762,7 @@ export default route(async (req, res) => {
     return send(res, 200, { ok: true, at: ts.toISOString(), owner, rescheduled: !!open });
   }
   /* ---------- Lead validation: the online-leads owner forwards a new online lead (→ enquiry) or marks it spam / not BSC ---------- */
-  if (['lead_forward', 'lead_spam', 'lead_notbsc', 'lead_restore', 'lead_regret'].includes(b.action)) {
+  if (['lead_forward', 'lead_keep', 'lead_spam', 'lead_notbsc', 'lead_restore', 'lead_regret'].includes(b.action)) {
     const cfg = await loadConfig();
     const validator = await channelOwner(sql, cfg, 'online').catch(() => null);
     if (!isAdmin(me) && me.email !== validator) throw fail(403, 'Only the online-leads owner (or an admin) can validate leads');
@@ -795,6 +795,20 @@ export default route(async (req, res) => {
           WHERE right(regexp_replace(phone, '\\D', '', 'g'), 10) = right(regexp_replace(${l.phone}, '\\D', '', 'g'), 10)`.catch(() => null);
       await log(to, { company: which }); await audit(me.email, 'lead_' + to, { id: l.id, company: l.company });
       return send(res, 200, { ok: true });
+    }
+    if (b.action === 'lead_keep') {   // genuine, but not an enquiry yet → stays a lead on the Leads screen, for the validator herself or another salesperson (no follow-up set)
+      const owner = clean(b.owner, 160) || me.email;
+      const [u] = await sql`SELECT name, role, mobile FROM crm_users WHERE active AND COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`;
+      if (!u || ['viewer', 'broker'].includes(u.role)) throw fail(400, 'Pick who the lead is for');
+      const company = clean(b.company, 200) || l.company, note = clean(b.note, 500) || null;
+      await sql`UPDATE crm_leads SET review = NULL, review_by = ${me.email}, review_at = now(), owner_email = ${owner}, company = ${company},
+          category = ${clean(b.category, 40) || l.category || null}, updated_at = now() WHERE id = ${l.id}`;
+      await sql`UPDATE crm_activities SET owner_email = ${owner} WHERE lead_id = ${l.id} AND NOT done`;
+      await log('keep_lead', { from: l.owner_email, to: owner, note });
+      if (note) await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, done, owner_email, created_by) VALUES (${l.id}, 'note', 'Validated as a lead', ${note}, true, ${owner}, ${me.email})`;
+      if (owner !== me.email && u.mobile) await sendLeadAssigned(u.mobile, { name: (u.name || '').split(' ')[0], lead: company, phone: l.phone || '-', message: note || l.source || 'Online lead' }).catch(() => null);
+      await audit(me.email, 'lead_keep', { id: l.id, to: owner });
+      return send(res, 200, { ok: true, owner: u.name || owner });
     }
     // forward → owner + enquiry
     const owner = clean(b.owner, 160);
@@ -1627,7 +1641,7 @@ async function validationQueue(sql, cfg, me) {
   const queue = await sql.query(`SELECT l.id, l.company, l.contact, l.phone, l.email, l.city, l.source, l.source_detail, l.channel, l.category, l.notes, l.pending_items,
       l.created_at, l.last_inbound_at, l.sap_status, l.suggest_code, l.owner_email,
       (SELECT json_agg(x) FROM (SELECT 'enquiry' AS kind, e.ref, e.status, e.owner_email, e.created_at FROM crm_enquiries e
-          WHERE e.lead_id IS DISTINCT FROM l.id AND ((${p10('l.phone')} <> '' AND ${p10('e.phone')} = ${p10('l.phone')}) OR (coalesce(l.email, '') <> '' AND lower(e.email) = lower(l.email)))
+          WHERE (e.lead_id = l.id OR (${p10('l.phone')} <> '' AND ${p10('e.phone')} = ${p10('l.phone')}) OR (coalesce(l.email, '') <> '' AND lower(e.email) = lower(l.email)))
         UNION ALL SELECT 'quote', q.ref, q.status, q.owner_email, q.created_at FROM crm_quotes q
           WHERE q.status NOT IN ('superseded') AND ((${p10('l.phone')} <> '' AND ${p10('q.phone')} = ${p10('l.phone')}) OR (coalesce(l.email, '') <> '' AND lower(q.email) = lower(l.email)))
         ORDER BY 5 DESC LIMIT 4) x) AS related

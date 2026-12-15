@@ -172,7 +172,8 @@ export async function createInboundLead(sql, cfg, x) {
     out.notified = u?.mobile ? await sendLeadAssigned(u.mobile, { name: (u.name || '').split(' ')[0], lead: company + (product ? ` (${product})` : ''), phone: x.phone, message: (x.text || '').split('\n').pop() })
       : { ok: false, message: 'Owner has no mobile number in the CRM' };
   }
-  if (cfg.wati.followUp) {
+  // Dec 2026: no automatic call-back follow-up for a lead waiting for validation — Vijayalakshmi validates it first, the salesperson sets follow-ups
+  if (cfg.wati.followUp && !review) {
     const sent = out.notified?.ok;
     await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, follow_up_at, done, owner_email, created_by, reminded_at, remind_result)
       VALUES (${id}, 'call', ${'Call back new ' + (x.source || '') + ' lead'}, ${x.text ? cleanMulti(x.text, 1000) : null}, ${istToday()}, false, ${owner}, ${x.channel.toUpperCase()},
@@ -420,6 +421,11 @@ async function captureForm(x) {
     await addPending(sql, lead.id, toItems(x.product ? [{ item: x.product }] : [], ''), `${label} filled again:\n${text}`);
     return done(`lead #${lead.id} (${lead.company}) is waiting for validation — the new form is added to it`, lead.id);
   }
+  if (lead && validating(cfg, x.channel)) {   // Dec 2026: a known lead filling the form again goes back to To validate (no automatic follow-up)
+    await sql`UPDATE crm_leads SET review = 'pending', last_inbound_at = now(), updated_at = now() WHERE id = ${lead.id}`;
+    await addPending(sql, lead.id, toItems(x.product ? [{ item: x.product }] : [], ''), `${label} filled again:\n${text}`);
+    return done(`existing lead #${lead.id} (${lead.company}) filled the form again — back in To validate`, lead.id);
+  }
   if (lead) {
     await sql`UPDATE crm_leads SET last_inbound_at = now() WHERE id = ${lead.id}`;
     await sql`INSERT INTO crm_activities (lead_id, type, subject, notes, follow_up_at, done, owner_email, created_by)
@@ -429,7 +435,8 @@ async function captureForm(x) {
   }
   // existing SAP customer -> follow-up for the customer's salesperson (not a new lead)
   const chk = await sapCheck(sql, { company: x.company || '', phone, email, city: x.city });
-  if (chk.status === 'existing' && cfg.wati.skipCustomers) {
+  // existing SAP customers also wait for validation when it is on (Dec 2026); the old direct call-back path only runs with validation off
+  if (chk.status === 'existing' && cfg.wati.skipCustomers && !validating(cfg, x.channel)) {
     const [u] = await sql`SELECT COALESCE(us.email, 'emp:' || lower(us.emp_code), 'uid:' || us.id) AS k, us.name FROM crm_customers c JOIN crm_users us ON us.slp_code = c.slp_code AND us.active
       WHERE c.card_code = ${chk.code} LIMIT 1`;
     const k = keywordSort(text, cfg);

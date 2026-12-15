@@ -118,6 +118,10 @@ export default route(async (req, res) => {
   // Add &wait=1 to wait for the result instead.
   if (query(req).get('job') === 'reminders') return send(res, 200, await runReminders());
   if (query(req).get('job') === 'mail') {
+    // one-off (Dec 2026): call-back follow-ups the CRM added by itself for online leads come off the Follow-ups screen (kept as done, tagged, reversible)
+    try { await getSql()`UPDATE crm_activities SET done = true, remind_result = 'Auto call-back removed 15 Dec 2026 (validation first)', updated_at = now()
+      WHERE NOT done AND follow_up_at IS NOT NULL AND created_by IN ('WEB', 'GADS', 'WHATSAPP') AND created_at < '2026-12-15T13:30:00Z'
+        AND (subject LIKE 'Call back new %' OR subject LIKE '% filled again — call back' OR subject LIKE '% from existing customer — call back')`; } catch (e) { console.error('auto fu cleanup', e); }
     // the same 15-minute call also sends follow-up reminders (quick) before reading mail
     let rem = null; try { rem = await runReminders(); } catch (e) { rem = { error: e.message }; }
     // then staff Sent Items for quotations sent straight from Outlook (Admin → Outside quotes)
