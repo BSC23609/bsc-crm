@@ -2760,7 +2760,7 @@ async function viewLeads() {
       <select id="lfc">${opts([['', 'All categories'], ...d.categories.map(c => [c.key, c.label]), ['-', 'No category']], LF.cat, null)}</select>
       <select id="lfdb" title="Which date the date filter looks at">${opts([['added', 'Date added'], ['next', 'Next follow-up'], ['last', 'Last activity']], LF.dby, null)}</select>${drBox('lfd', LF, DR_PAST.concat([['next7', 'Next 7 days'], ['overdue', 'Overdue']]), 'Date')}
       <button class="btn sm sec" id="lClr" title="Clear the search and filters">✕ Clear</button>
-      <span class="small muted" id="lcnt"></span><span class="sp"></span>${S.me.role === 'broker' ? '<button class="btn" id="lNewBk">+ New lead</button>' : `<a class="btn sec" href="#/leadteam">📊 Team dashboard</a>`}<button class="btn ${d.toSort ? 'warn' : 'sec'}" id="lSort">To sort${d.toSort ? ` (${d.toSort})` : ''}</button><button class="btn ${d.validation?.queue.length ? 'warn' : 'sec'}" id="lVal" title="New WhatsApp / website / Google Ads leads waiting to be checked and forwarded">✅ To validate${d.validation?.queue.length ? ` (${d.validation.queue.length})` : ''}</button>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
+      <span class="small muted" id="lcnt"></span><span class="sp"></span>${S.me.role === 'broker' ? '<button class="btn" id="lNewBk">+ New lead</button>' : `<a class="btn sec" href="#/leadteam">📊 Team dashboard</a>`}<button class="btn ${d.toSort ? 'warn' : 'sec'}" id="lSort">To sort${d.toSort ? ` (${d.toSort})` : ''}</button>${S.me.role !== 'broker' ? '<button class="btn sec" id="lDl" title="Download company, mobile and email of leads added between two dates">⬇ Download</button>' : ''}<button class="btn ${d.validation?.queue.length ? 'warn' : 'sec'}" id="lVal" title="New WhatsApp / website / Google Ads leads waiting to be checked and forwarded">✅ To validate${d.validation?.queue.length ? ` (${d.validation.queue.length})` : ''}</button>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
     ${d.validation?.queue.length && d.validation.canValidate ? `<div class="banner warn small" style="margin-bottom:10px"><b>${d.validation.queue.length}</b> new online lead${d.validation.queue.length === 1 ? '' : 's'} waiting for you to validate — forward to a salesperson or mark as spam. <a href="#" id="lVal2">Validate now</a></div>` : ''}
     ${d.toSort ? `<div class="banner warn small" style="margin-bottom:10px">${d.toSort} WhatsApp chat${d.toSort === 1 ? '' : 's'} could not be sorted automatically (Bharat Steel, Metfraa or Crayon?). <a href="#" id="lSort2">Sort now</a></div>` : ''}
     <div class="kanban" id="kb"></div>`;
@@ -2787,6 +2787,7 @@ async function viewLeads() {
   $('#lVal').onclick = () => validateModal(d.validation, d.categories); if ($('#lVal2')) $('#lVal2').onclick = e => { e.preventDefault(); validateModal(d.validation, d.categories); };
   $('#lSort').onclick = () => sortModal(); if ($('#lSort2')) $('#lSort2').onclick = e => { e.preventDefault(); sortModal(); };
   if ($('#lNew')) $('#lNew').onclick = () => leadModal({ stage: 'new' }, d);
+  if ($('#lDl')) $('#lDl').onclick = () => leadDownload(d);
   if (S.me.role === 'broker') { ['#lSort', '#lVal', '#lSort2', '#lVal2'].forEach(x => { const el = $(x); if (el) (el.closest('.banner') || el).remove(); }); $('#lNewBk').onclick = () => brokerLead({}); }
   if (focus) { const l = d.rows.find(x => x.id === +focus); if (l) leadModal(l, d); }
 }
@@ -4567,4 +4568,39 @@ async function viewStock() {
   $('#skNone').onclick = () => { SK.picked = []; skSave(); loadRes(); drawSug(); };
   $('#skRef').onclick = () => loadRes();
   dimLabel(); drawSug(); loadRes(); if (SK.q || SK.type || SK.t || SK.w || SK.l) search();
+}
+
+// Leads → ⬇ Download: company, contact, 10-digit mobile, email of leads added in a date range (optionally only those matching the screen filters)
+const mob10 = p => { const x = String(p || '').replace(/\D/g, ''); return x.length >= 10 ? x.slice(-10) : x; };
+function leadDownload(d) {
+  const t = today(), m1 = t.slice(0, 8) + '01';
+  modal(`<h2>Download leads</h2>
+    <p class="small muted">Leads <b>added</b> between these dates, as an Excel file: company, contact person, mobile (10 digits, no +91), email, city, source and date added.</p>
+    <div class="grid2"><div class="f"><label>From</label><input type="date" id="ldF" value="${m1}" max="${t}"></div><div class="f"><label>To</label><input type="date" id="ldT" value="${t}" max="${t}"></div></div>
+    <div class="toolbar" style="margin:4px 0;flex-wrap:wrap;gap:6px">${[['This month', m1, t], ['Last 7 days', addDays(t, -6), t], ['Last 30 days', addDays(t, -29), t], ['All', '2000-01-01', t]].map(([l, f, to]) => `<button class="btn sm sec" data-ldq="${f}|${to}">${l}</button>`).join('')}</div>
+    <label class="small"><input type="checkbox" id="ldS"> Only leads matching the filters on the screen (search, source, owner, category)</label>
+    <label class="small" style="display:block;margin-top:4px"><input type="checkbox" id="ldM" checked> Leave out leads with no mobile and no email</label>
+    <p class="small b" id="ldN" style="margin:10px 0 0"></p>
+    <div class="acts"><span class="sp"></span><button class="btn sec" id="ldX">Cancel</button><button class="btn" id="ldGo">⬇ Download Excel</button></div>`);
+  const pick = () => {
+    const f = $('#ldF').value, to = $('#ldT').value, q = norm(LF.q || '');
+    return d.rows.filter(l => { const a = dIST(l.created_at); return (!f || a >= f) && (!to || a <= to); })
+      .filter(l => !$('#ldS').checked || ((!q || norm([l.company, l.contact, l.city, l.phone, l.product].join(' ')).includes(q)) && (!LF.src || l.source === LF.src)
+        && (!LF.own || (LF.own === '-' ? !l.owner_email : LF.own === 'me' ? l.owner_email === S.me.key : l.owner_email === LF.own)) && (!LF.cat || (LF.cat === '-' ? !l.category : l.category === LF.cat))))
+      .filter(l => !$('#ldM').checked || mob10(l.phone) || l.email)
+      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  };
+  const cnt = () => { const n = pick().length; $('#ldN').textContent = `${n} lead${n === 1 ? '' : 's'} will be downloaded`; $('#ldGo').disabled = !n; };
+  ['ldF', 'ldT', 'ldS', 'ldM'].forEach(id => $('#' + id).onchange = cnt);
+  $$('[data-ldq]').forEach(b => b.onclick = () => { const [f, to] = b.dataset.ldq.split('|'); $('#ldF').value = f === '2000-01-01' ? '' : f; $('#ldT').value = to; cnt(); });
+  $('#ldX').onclick = closeModal;
+  $('#ldGo').onclick = async () => {
+    const f = $('#ldF').value, to = $('#ldT').value, rows = pick().map((r, i) => ({ ...r, _sn: i + 1 }));
+    await downloadXlsx(`BSC-leads-${f || 'all'}-to-${to}.xlsx`, 'Leads', [
+      { h: 'S.No', k: '_sn', w: 6 }, { h: 'Company Name', k: 'company', w: 38 }, { h: 'Contact Person', k: 'contact', w: 22 },
+      { h: 'Mobile', v: r => mob10(r.phone), w: 13 }, { h: 'Email', k: 'email', w: 30 }, { h: 'City', k: 'city', w: 16 }, { h: 'Source', k: 'source', w: 20 },
+      { h: 'Added on', v: r => fdate(dIST(r.created_at)), w: 13 }], rows, `Bharat Steel (Chennai) Pvt. Ltd. — Leads added ${f ? fdate(f) : 'till'} ${f ? 'to ' : ''}${fdate(to)}`);
+    closeModal(); toast(`${rows.length} leads downloaded`);
+  };
+  cnt();
 }
