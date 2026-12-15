@@ -74,9 +74,25 @@ function signerOf(body, staff) {
   return null;
 }
 
+// Mark an enquiry "Quote shared" because the quotation went by mail outside the CRM (stage date = the mail's sent time)
+export async function markOutsideQuoted(sql, o, enquiryId, by) {
+  const log = JSON.stringify([{ status: 'quoted', at: new Date(o.sent_at || Date.now()).toISOString(), by: o.who || by || 'Mail',
+    note: `Quotation sent by mail from ${o.mailbox || 'info@'} (outside the CRM)${o.subject ? ': ' + String(o.subject).slice(0, 120) : ''}` }]);
+  const r = await sql`UPDATE crm_enquiries SET status = 'quoted', updated_at = now(), stage_log = COALESCE(stage_log, '[]'::jsonb) || ${log}::jsonb
+    WHERE id = ${enquiryId} AND status = 'received' RETURNING id`;
+  return r.length;
+}
+
 export async function runOutsideScan({ budgetMs = 60000 } = {}) {
   const sql = getSql(), t0 = Date.now(), out = { boxes: 0, seen: 0, candidates: 0, found: 0, errors: [] };
   const staffN = await staffNames(sql);
+  // one-off (15 Dec 2026, asked by admin): GHCL Textiles — Venkatesh Prasad sent the quotation by mail from info@; its open enquiry → "Quote shared"
+  for (const o of await sql`SELECT o.*, u.name AS who FROM crm_outside_quotes o
+      LEFT JOIN crm_users u ON COALESCE(u.email, 'emp:' || lower(u.emp_code), 'uid:' || u.id) = COALESCE(o.staff, o.signer)
+      WHERE (o.customer ILIKE '%ghcl%' OR o.subject ILIKE '%ghcl%' OR o.to_addrs ILIKE '%ghcl%') AND COALESCE(o.is_quote, true) ORDER BY o.sent_at DESC LIMIT 1`) {
+    for (const e of await sql`SELECT id FROM crm_enquiries WHERE company ILIKE '%ghcl%' AND status = 'received' ORDER BY created_at DESC LIMIT 3`)
+      await markOutsideQuoted(sql, o, e.id, 'Mail').catch(() => null);
+  }
   // mails already listed with no sender found yet: read their sign-off again (no AI), a few each run
   for (const o of await sql`SELECT id, mailbox, graph_id, preview FROM crm_outside_quotes WHERE staff IS NULL AND signer IS NULL AND COALESCE(signer_checked, false) = false ORDER BY sent_at DESC LIMIT 25`) {
     if (Date.now() - t0 > budgetMs / 3) break;

@@ -3553,7 +3553,7 @@ async function viewAdmin() {
             <td class="small">${r.crm_quote_id ? `<span class="chip warn">made in CRM</span><div><a href="#/quotes?id=${r.crm_quote_id}">${esc(r.crm_quote_ref || r.crm_ref || '')}</a></div><div class="muted">mailed by hand</div>` : '<span class="chip bad">not in CRM</span>'}</td>
             <td class="small">${r.status === 'new' ? '<span class="chip info">to review</span>' : r.status === 'reviewed' ? '<span class="chip ok">reviewed</span>' : '<span class="chip">not a quotation</span>'}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ''}</td>
             <td class="nowrap">${r.web_link ? `<a class="btn sm sec" href="${esc(r.web_link)}" target="_blank" rel="noopener" title="Opens the mail in Outlook (needs access to that mailbox)">Open</a> ` : ''}
-              ${r.status !== 'reviewed' ? `<button class="btn sm" data-om="reviewed" data-id="${r.id}">Reviewed</button> ` : ''}${r.status !== 'not_quote' ? `<button class="btn sm sec" data-om="not_quote" data-id="${r.id}" title="Hide it: this mail is not a quotation">Not a quotation</button>` : `<button class="btn sm sec" data-om="new" data-id="${r.id}">Undo</button>`}</td></tr>`).join('')}</table></div>`
+              ${r.open_enq_id ? `<button class="btn sm" data-oq="${r.id}" data-oqe="${r.open_enq_id}" title="The customer's enquiry ${esc(r.open_enq_ref)} is still at 'Enquiry received' — mark it 'Quote shared' (dated when this mail was sent)">📨 ${esc(r.open_enq_ref)} → Quote shared</button> ` : ''}${r.status !== 'reviewed' ? `<button class="btn sm" data-om="reviewed" data-id="${r.id}">Reviewed</button> ` : ''}${r.status !== 'not_quote' ? `<button class="btn sm sec" data-om="not_quote" data-id="${r.id}" title="Hide it: this mail is not a quotation">Not a quotation</button>` : `<button class="btn sm sec" data-om="new" data-id="${r.id}">Undo</button>`}</td></tr>`).join('')}</table></div>`
           : '<div class="empty">No quotations sent outside the CRM in this period.</div>'}
 `;
       $$('[data-st]').forEach(tr => tr.onclick = () => { F.staff = tr.dataset.st; load(); });
@@ -3564,6 +3564,7 @@ async function viewAdmin() {
         try { const r = await api('/api/crm', { action: 'outside_scan' }); toast(`Checked ${r.boxes} mailbox(es), ${r.seen} sent mails — ${r.found} new quotation(s) found${r.errors.length ? ' · ' + r.errors.length + ' mailbox(es) could not be read' : ''}`, 7000); }
         catch (e) { toast(e.message, 6000); } load(); };
       $$('[data-om]').forEach(b => b.onclick = async () => { await api('/api/crm', { action: 'outside_mark', id: +b.dataset.id, status: b.dataset.om }); load(); });
+      $$('[data-oq]').forEach(b => b.onclick = async e => { e.stopPropagation(); try { await api('/api/crm', { action: 'outside_enq_quoted', id: +b.dataset.oq, enquiry_id: +b.dataset.oqe }); toast('Enquiry marked Quote shared'); } catch (er) { toast(er.message, 6000); } load(); });
       $$('[data-mbs]').forEach(b => b.onclick = async () => { const inp = $(`.mbx[data-uid="${b.dataset.mbs}"]`);
         try { await api('/api/crm', { action: 'outside_mailbox', id: +b.dataset.mbs, mailbox: inp.value.trim() }); toast('Saved — click Scan mailboxes now to check it'); load(); } catch (e) { toast(e.message, 5000); } });
     };

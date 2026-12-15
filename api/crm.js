@@ -5,7 +5,7 @@ import { campaignsApi, campSchema } from './_campaigns.js';
 let tripReady = null, campReady = null;
 // Activities & follow-ups, leads pipeline, dashboard.
 import { claudeMessages } from './_ai.js';
-import { runOutsideScan } from './_outside.js';
+import { runOutsideScan, markOutsideQuoted } from './_outside.js';
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES, isBroker, isBrokerKey, brokerOwner } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendCustomerRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
@@ -430,8 +430,13 @@ export default route(async (req, res) => {
 
           (SELECT e.owner_email FROM crm_enquiries e WHERE e.owner_email IS NOT NULL AND lower(e.email) = ANY(string_to_array(lower(replace(o.to_addrs, ' ', '')), ',')) ORDER BY e.created_at DESC LIMIT 1),
           (SELECT l.owner_email FROM crm_leads l WHERE l.owner_email IS NOT NULL AND lower(l.email) = ANY(string_to_array(lower(replace(o.to_addrs, ' ', '')), ',')) ORDER BY l.updated_at DESC LIMIT 1)) AS who,
-        o.staff IS NULL AS via_info
+        o.staff IS NULL AS via_info, oe.id AS open_enq_id, oe.ref AS open_enq_ref
       FROM crm_outside_quotes o LEFT JOIN crm_quotes q ON q.id = o.crm_quote_id
+      LEFT JOIN LATERAL (SELECT e.id, e.ref FROM crm_enquiries e WHERE e.status = 'received' AND (
+          lower(e.email) = ANY(string_to_array(lower(replace(o.to_addrs, ' ', '')), ','))
+          OR (o.card_code IS NOT NULL AND e.card_code = o.card_code)
+          OR (length(split_part(lower(COALESCE(o.customer, '')), ' ', 1)) >= 4 AND lower(e.company) LIKE split_part(lower(o.customer), ' ', 1) || '%'))
+        ORDER BY e.created_at DESC LIMIT 1) oe ON true
       WHERE (o.sent_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${from}::date AND ${to}::date ORDER BY o.sent_at DESC LIMIT 1000`;
     // quotations the CRM itself sent by email in the same period, per salesperson (for the comparison)
     const via = await sql`SELECT lower(q.owner_email) AS staff, count(DISTINCT q.id)::int AS n FROM crm_quotes q, jsonb_array_elements(q.sent_log) e
@@ -457,6 +462,16 @@ export default route(async (req, res) => {
     const mb = clean(b.mailbox, 160).toLowerCase();
     if (mb && !/^[^@\s]+@(bharatsteels\.in|metfraa\.com|crayonroofings\.com|thebharatsteelgroup\.com)$/.test(mb)) return send(res, 400, { error: 'Enter the person\'s company mailbox (…@bharatsteels.in)' });
     await sql`UPDATE crm_users SET mailbox = ${mb || null} WHERE id = ${Number(b.id)}`;
+    return send(res, 200, { ok: true });
+  }
+  if (b.action === 'outside_enq_quoted') {   // admin: a quotation sent by mail outside the CRM → mark the customer's open enquiry "Quote shared"
+    if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
+    const [o] = await sql`SELECT o.*, u.name AS who FROM crm_outside_quotes o
+      LEFT JOIN crm_users u ON COALESCE(u.email, 'emp:' || lower(u.emp_code), 'uid:' || u.id) = COALESCE(o.staff, o.signer) WHERE o.id = ${Number(b.id)}`;
+    if (!o) throw fail(404, 'Mail not found');
+    const n = await markOutsideQuoted(sql, o, Number(b.enquiry_id), me.name || me.email);
+    if (!n) throw fail(400, 'That enquiry is no longer at "Enquiry received"');
+    await sql`UPDATE crm_outside_quotes SET status = 'reviewed', reviewed_by = ${me.email}, reviewed_at = now() WHERE id = ${o.id}`;
     return send(res, 200, { ok: true });
   }
   if (b.action === 'outside_mark') {
