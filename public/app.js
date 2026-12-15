@@ -23,6 +23,35 @@ function fdt(v) { if (!v) return '—'; const d = new Date(v); return d.toLocale
 const ym = m => { const [y, mo] = String(m).split('-'); return MON[+mo - 1] + ' ' + y.slice(2); };
 const today = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);   // IST date
 const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+/* ---- list filters: a date-range picker shared by Leads, Follow-ups, Enquiries and Quotations ---- */
+const dIST = v => { if (!v) return ''; const t = String(v); if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t; const x = new Date(t); return isNaN(x) ? t.slice(0, 10) : new Date(x.getTime() + 330 * 60000).toISOString().slice(0, 10); };
+const DR_PAST = [['', 'Any date'], ['today', 'Today'], ['yday', 'Yesterday'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['month', 'This month'], ['lmonth', 'Last month'], ['custom', 'Custom dates…']];
+const DR_DUE = [['', 'Any due date'], ['overdue', 'Overdue'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['next7', 'Next 7 days'], ['month', 'This month'], ['custom', 'Custom dates…']];
+function drRange(f) {   // → [from, to] (inclusive, IST dates) or null for no filter
+  const t = today(), m0 = t.slice(0, 8) + '01';
+  switch (f.dr) {
+    case 'today': return [t, t];
+    case 'yday': return [addDays(t, -1), addDays(t, -1)];
+    case 'tomorrow': return [addDays(t, 1), addDays(t, 1)];
+    case '7': return [addDays(t, -6), t];
+    case '30': return [addDays(t, -29), t];
+    case 'next7': return [t, addDays(t, 7)];
+    case 'overdue': return ['0000-01-01', addDays(t, -1)];
+    case 'month': { const n = new Date(m0 + 'T00:00:00Z'); n.setUTCMonth(n.getUTCMonth() + 1); return [m0, addDays(n.toISOString().slice(0, 10), -1)]; }
+    case 'lmonth': { const p = new Date(m0 + 'T00:00:00Z'); p.setUTCMonth(p.getUTCMonth() - 1); return [p.toISOString().slice(0, 10), addDays(m0, -1)]; }
+    case 'custom': return f.from || f.to ? [f.from || '0000-01-01', f.to || '9999-12-31'] : null;
+    default: return null;
+  }
+}
+const inDr = (f, v) => { const r = drRange(f); if (!r) return true; const x = dIST(v); return !!x && x >= r[0] && x <= r[1]; };
+const drBox = (id, f, choices, label) => `<span class="nowrap" title="${esc(label)}"><select id="${id}">${opts(choices, f.dr || '', null)}</select>
+  <span id="${id}C" class="${f.dr === 'custom' ? '' : 'hidden'}"><input type="date" id="${id}F" value="${esc(f.from || '')}" title="From"> – <input type="date" id="${id}T" value="${esc(f.to || '')}" title="To"></span></span>`;
+function drBind(id, f, draw) {
+  $('#' + id).onchange = () => { f.dr = $('#' + id).value; $('#' + id + 'C').classList.toggle('hidden', f.dr !== 'custom'); draw(); };
+  $('#' + id + 'F').onchange = () => { f.from = $('#' + id + 'F').value; draw(); };
+  $('#' + id + 'T').onchange = () => { f.to = $('#' + id + 'T').value; draw(); };
+}
+
 const daysSince = v => (v ? Math.floor((Date.parse(today()) - Date.parse(d10(v))) / 864e5) : null);
 const canEdit = () => S.me && (S.me.role === 'admin' || S.me.role === 'sales');
 const isAdmin = () => S.me && S.me.role === 'admin';
@@ -1406,20 +1435,34 @@ function activityModal(a, done) {
 
 /* ================================================================= FOLLOW-UPS */
 let FUmine = null;
+const FUF = { q: '', type: '', dr: '', from: '', to: '' };
 async function viewFollowups() {
   loading();
   if (FUmine === null) FUmine = S.me.role === 'sales';
   const { rows } = await api('/api/crm', { action: 'activities', due: true, mine: FUmine });
-  const t = today(), groups = [['Overdue', r => d10(r.follow_up_at) < t], ['Today', r => d10(r.follow_up_at) === t], ['Next 7 days', r => d10(r.follow_up_at) > t && d10(r.follow_up_at) <= addDays(t, 7)], ['Later', r => d10(r.follow_up_at) > addDays(t, 7)]];
+  const t = today(), groups = [['Overdue', r => dIST(r.follow_up_at) < t], ['Today', r => dIST(r.follow_up_at) === t], ['Next 7 days', r => dIST(r.follow_up_at) > t && dIST(r.follow_up_at) <= addDays(t, 7)], ['Later', r => dIST(r.follow_up_at) > addDays(t, 7)]];
+  const types = [...new Set(rows.map(r => r.type).filter(Boolean))].sort();
   $('#main').innerHTML = `<h1 class="pg">Follow-ups</h1><p class="pgsub">Open follow-ups from calls, visits, leads, enquiries and low feedback scores. The person assigned gets a WhatsApp reminder at the follow-up time.</p>
-    <div class="toolbar"><div class="seg"><button data-m="1" class="${FUmine ? 'on' : ''}">Mine</button><button data-m="0" class="${FUmine ? '' : 'on'}">Everyone</button></div><span class="sp"></span>${canEdit() ? '<button class="btn" id="fuNew">+ Log activity</button>' : ''}</div>
-    ${groups.map(([l, f]) => { const g = rows.filter(f); return g.length ? `<div class="card"><h2>${l} <span class="chip ${l === 'Overdue' ? 'bad' : l === 'Today' ? 'warn' : ''}">${g.length}</span></h2>
+    <div class="toolbar"><div class="seg"><button data-m="1" class="${FUmine ? 'on' : ''}">Mine</button><button data-m="0" class="${FUmine ? '' : 'on'}">Everyone</button></div>
+      <input type="search" id="fuq" placeholder="Search customer, lead, enquiry, contact, notes" value="${esc(FUF.q)}">
+      ${drBox('fud', FUF, DR_DUE, 'Due date')}
+      <select id="fut">${opts([['', 'All types'], ...types.map(x => [x, (ACT_IC[x] || '') + ' ' + x.charAt(0).toUpperCase() + x.slice(1)])], FUF.type, null)}</select>
+      <button class="btn sm sec" id="fuClr" title="Clear the search and filters">✕ Clear</button><span class="small muted" id="fucnt"></span>
+      <span class="sp"></span>${canEdit() ? '<button class="btn" id="fuNew">+ Log activity</button>' : ''}</div><div id="fuBody"></div>`;
+  const draw = () => { const q = norm(FUF.q).trim();
+    const list = rows.filter(a => (!FUF.type || a.type === FUF.type) && inDr(FUF, a.follow_up_at)
+      && (!q || norm([a.enq_ref, a.enq_company, a.customer, a.card_code, a.lead_company, a.subject, a.notes, a.contact, staffName(a.owner_email)].join(' ')).includes(q)));
+    $('#fucnt').textContent = `${list.length} of ${rows.length}`;
+    $('#fuBody').innerHTML = `${groups.map(([l, f]) => { const g = list.filter(f); return g.length ? `<div class="card"><h2>${l} <span class="chip ${l === 'Overdue' ? 'bad' : l === 'Today' ? 'warn' : ''}">${g.length}</span></h2>
       <table><tr><th>Due</th><th>Customer / lead / enquiry</th><th>What</th><th>Assigned to</th><th></th></tr>${g.map(a => `<tr><td class="nowrap">${fuWhen(a)}${a.reminded_at ? `<div class="small muted" title="${esc(a.remind_result || '')}">⏰ ${String(a.remind_result || '').startsWith('✓') ? 'reminded' : 'reminder failed'}</div>` : ''}</td>
       <td>${a.enquiry_id ? `<a href="#/enq?id=${a.enquiry_id}">${esc(a.enq_ref || 'Enquiry')}</a> <span class="chip info">enquiry</span><div class="small">${esc(a.enq_company || '')}</div>` : a.card_code ? `<a href="#/c/${encodeURIComponent(a.card_code)}">${esc(a.customer || a.card_code)}</a>` : a.lead_id ? `<a href="#/leads?id=${a.lead_id}">${esc(a.lead_company || 'Lead')}</a> <span class="chip">lead</span>` : ''}</td>
       <td>${a.type === 'visit' && /^Office visit/.test(a.subject || '') ? '🏢' : ACT_IC[a.type] || ''} <b>${esc(a.subject)}</b>${a.notes ? `<div class="small muted" style="white-space:pre-line">${esc(a.notes.slice(0, 220))}</div>` : ''}</td><td>${esc(staffName(a.owner_email))}</td>
-      <td class="nowrap">${canEdit() ? `<button class="btn sm" data-adone="${a.id}">Done</button> <button class="btn sm sec" data-aedit="${a.id}">Edit</button>` : ''}</td></tr>`).join('')}</table></div>` : ''; }).join('') || '<div class="card empty">No open follow-ups. 🎉</div>'}`;
+      <td class="nowrap">${canEdit() ? `<button class="btn sm" data-adone="${a.id}">Done</button> <button class="btn sm sec" data-aedit="${a.id}">Edit</button>` : ''}</td></tr>`).join('')}</table></div>` : ''; }).join('') || `<div class="card empty">${rows.length ? 'No follow-ups match the search / filters.' : 'No open follow-ups. 🎉'}</div>`}`;
+    bindTimeline($('#fuBody'), viewFollowups, rows); };
   $$('[data-m]').forEach(b => b.onclick = () => { FUmine = b.dataset.m === '1'; viewFollowups(); });
-  bindTimeline($('#main'), viewFollowups, rows);
+  $('#fuq').oninput = () => { FUF.q = $('#fuq').value; draw(); }; $('#fut').onchange = () => { FUF.type = $('#fut').value; draw(); }; drBind('fud', FUF, draw);
+  $('#fuClr').onclick = () => { Object.assign(FUF, { q: '', type: '', dr: '', from: '', to: '' }); viewFollowups(); };
+  draw();
   if ($('#fuNew')) $('#fuNew').onclick = () => activityModal({}, viewFollowups);
 }
 
@@ -1440,7 +1483,7 @@ function sapBox(r) {
   const lead = (r.leads || []).length ? `<div class="small muted" style="margin-top:6px">In Leads: ${r.leads.map(l => `<a href="#/leads?id=${l.id}" target="_blank">${esc(l.company)}</a>`).join(', ')}</div>` : '';
   return main + dup + lead;
 }
-const EF = { q: '', status: 'open', owner: '', source: '' };
+const EF = { q: '', status: 'open', owner: '', source: '', dr: '', from: '', to: '' };
 async function viewEnquiries() {
   loading();
   const d = await api('/api/crm', { action: 'enq_list' });
@@ -1465,14 +1508,16 @@ async function viewEnquiries() {
       <select id="es">${opts([['open', 'Open (received / quote shared)'], ['all', 'All stages'], ...d.statuses.map(x => [x, ENQ_L[x]])], EF.status, null)}</select>
       <select id="eo">${opts([[S.me.key, 'My enquiries'], ...S.meta.staff.filter(x => x.email !== S.me.key).map(x => [x.email, x.name || x.email])], EF.owner, 'All owners')}</select>
       <select id="esr">${opts([...new Set([...d.sources, ...d.rows.map(r => r.source).filter(Boolean)])], EF.source, 'All mediums')}</select>
+      ${drBox('ed', EF, DR_PAST, 'Enquiry date')}<button class="btn sm sec" id="eClr" title="Clear the search and filters">✕ Clear</button><span class="small muted" id="ecnt"></span>
       <span class="sp"></span>${isAdmin() ? '<button class="btn sec" id="eImp" title="Record past enquiries from mail, website, Google Ads and WhatsApp">⤓ Import past enquiries</button>' : ''}${canEdit() ? '<button class="btn sec" id="eOcr" title="Read a PDF or photo of the customer\'s requirement (RFQ, BOM, PO, handwritten note, WhatsApp screenshot)">📄 From PDF / photo</button><input type="file" id="eOcrF" accept="application/pdf,image/*" hidden><button class="btn" id="eNew">+ New enquiry</button>' : ''}<button class="btn sec" id="eX">Export Excel</button></div>
     <div class="tw" id="eT"></div>`;
   let shown = [];
   const draw = () => {
     const q = norm(EF.q).trim();
     shown = rows0.filter(e => (EF.status === 'all' || (EF.status === 'open' ? ENQ_OPEN.includes(e.status) : e.status === EF.status))
-      && (!EF.owner || e.owner_email === EF.owner) && (!EF.source || e.source === EF.source)
+      && (!EF.owner || e.owner_email === EF.owner) && (!EF.source || e.source === EF.source) && inDr(EF, e.enq_date)
       && (!q || [e.ref, e.company, e.contact, e.phone, e.city, e.gstin, itemsText(e.items), e.sap_name].some(v => norm(v).includes(q))));
+    $('#ecnt').textContent = `${shown.length} enquir${shown.length === 1 ? 'y' : 'ies'}`;
     $('#eT').innerHTML = shown.length ? `<table><tr><th>Ref / date</th><th>Name</th><th>Mobile</th><th>Email</th><th>Requirement</th><th>Medium</th><th>Source</th><th title="The mailbox the enquiry mail came into">Mailbox</th><th>Owner</th><th>Stage</th><th>Next follow-up</th></tr>
       ${shown.map(e => { const od = e.next_follow && new Date(e.next_follow) < new Date(); return `<tr class="click" data-enq="${e.id}">
         <td class="nowrap"><b>${esc(e.ref)}</b><div class="small muted">${fdate(e.enq_date)}</div></td>
@@ -1500,6 +1545,7 @@ async function viewEnquiries() {
   $('#es').onchange = e => { EF.status = e.target.value; draw(); };
   $('#eo').onchange = e => { EF.owner = e.target.value; draw(); };
   $('#esr').onchange = e => { EF.source = e.target.value; draw(); };
+  drBind('ed', EF, draw); $('#eClr').onclick = () => { Object.assign(EF, { q: '', status: 'open', owner: '', source: '', dr: '', from: '', to: '' }); viewEnquiries(); };
   if ($('#eNew')) $('#eNew').onclick = () => enquiryModal(null, d);
   if ($('#eOcr')) { $('#eOcr').onclick = () => $('#eOcrF').click(); $('#eOcrF').onchange = () => { const f = $('#eOcrF').files[0]; $('#eOcrF').value = ''; if (f) enquiryFromFile(f, d); }; }
   if ($('#eImp')) $('#eImp').onclick = async () => {
@@ -1532,7 +1578,7 @@ async function viewEnquiries() {
 const fbComment = r => `${esc(r.comment || '')}${r.comment_en ? `<div class="small" style="color:#01578C">🌐 ${r.comment_lang ? esc(r.comment_lang) + ' → ' : ''}English: ${esc(r.comment_en)}</div>` : ''}`;
 const QT_L = { draft: 'Draft', sent: 'Sent', accepted: 'Converted', rejected: 'Not converted', expired: 'Expired', superseded: 'Revised' };
 const QT_C = { draft: '', sent: 'info', accepted: 'ok', rejected: 'bad', expired: 'warn', superseded: '' };
-let QF = { stage: 'all', owner: '', q: '' };
+let QF = { stage: 'all', owner: '', q: '', dr: '', from: '', to: '' };
 const inr2 = v => '₹' + (Number(v) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // SAP Sales Order paste file: the item lines in the exact column order of BSC's SO Contents tab
 // (Item No. · Item Description · Free Text · Form · Quantity · Nos · RATE · Freight · In Stock · Tax Code · Unit Price).
@@ -1808,6 +1854,7 @@ async function viewQuotes() {
     <div class="toolbar"><input type="search" id="qq" placeholder="Search company, quote no., enquiry, item" value="${esc(QF.q)}">
       <select id="qs">${opts([['all', 'All quotations'], ['open', 'Open (draft + sent)'], ['draft', 'Draft'], ['sent', 'Sent'], ['accepted', 'Converted'], ['rejected', 'Not converted'], ['expired', 'Expired'], ['manual', 'Entered on enquiry only (no PDF)']], QF.stage, null)}</select>
       <select id="qo">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], QF.owner, null)}</select>
+      ${drBox('qd', QF, DR_PAST, 'Quotation date')}<button class="btn sm sec" id="qClr" title="Clear the search and filters">✕ Clear</button>
       <span class="small muted" id="qcnt"></span><span class="sp"></span>
       <button class="btn sec" id="qx">Export Excel</button>${S.me.role === 'broker' ? '' : '<a class="btn sec" href="#/conversion">📈 Conversion</a>'}
       ${canEdit() ? `<button class="btn sec" id="qOcr">📄 Read PDF / photo</button><button class="btn sec" id="qEnq">From enquiry</button><button class="btn" id="qNew">+ New quotation</button><button class="btn" id="qNewPI">+ New Proforma Invoice</button>` : ''}</div>
@@ -1818,7 +1865,7 @@ async function viewQuotes() {
     QF.q = $('#qq').value; QF.stage = $('#qs').value; QF.owner = $('#qo').value;
     const q = norm(QF.q), own = r => !QF.owner || r.owner_email === QF.owner;
     if (QF.stage === 'manual') {
-      shown = d.manual.filter(r => own(r) && (!q || norm([r.enquiry_ref, r.company, itemsText(r.items)].join(' ')).includes(q)));
+      shown = d.manual.filter(r => own(r) && inDr(QF, r.quoted_at) && (!q || norm([r.enquiry_ref, r.company, itemsText(r.items)].join(' ')).includes(q)));
       $('#qcnt').textContent = `${shown.length} · ${inrShort(shown.reduce((a, r) => a + num(r.total), 0))}`;
       $('#qt').innerHTML = shown.length ? `<div class="tw"><table><tr><th>Quote date</th><th>Enquiry</th><th>Company</th><th>Products</th><th class="r">Quote value</th><th>Owner</th><th>Stage</th></tr>
         ${shown.map(r => `<tr class="click" data-qe="${r.enquiry_id}"><td>${r.quoted_at ? fdate(r.quoted_at) : '—'}</td><td>${esc(r.enquiry_ref)}</td><td><b>${esc(r.company)}</b></td>
@@ -1830,7 +1877,7 @@ async function viewQuotes() {
       return;
     }
     const want = QF.stage === 'open' ? ['draft', 'sent'] : QF.stage === 'all' ? null : [QF.stage];
-    shown = d.rows.filter(r => (want ? want.includes(r.status) : true) && own(r)
+    shown = d.rows.filter(r => (want ? want.includes(r.status) : true) && own(r) && inDr(QF, r.quote_date || r.created_at)
       && (!q || norm([r.ref, r.enquiry_ref, r.company, r.contact, r.city, (r.lines || []).map(l => l.description + ' ' + (l.item_code || '')).join(' ')].join(' ')).includes(q)));
     $('#qcnt').textContent = `${shown.length} quotation${shown.length === 1 ? '' : 's'} · ${inrShort(shown.reduce((a, r) => a + num(r.total), 0))}`;
     // quotations hidden by the Status / Owner filters (e.g. "Handled by" set to another salesperson, or already accepted / revised)
@@ -1866,7 +1913,8 @@ async function viewQuotes() {
       try { const x = await api('/api/crm', { action: 'quote_revise', id: +b.dataset.qrev }); toast(`${x.ref} created — edit and send it`); openQuote(x.id); } catch (err) { toast(err.message, 5000); }
     });
   };
-  $('#qq').oninput = draw; $('#qs').onchange = draw; $('#qo').onchange = draw; draw();
+  $('#qq').oninput = draw; $('#qs').onchange = draw; $('#qo').onchange = draw; drBind('qd', QF, draw);
+  $('#qClr').onclick = () => { Object.assign(QF, { stage: 'all', owner: '', q: '', dr: '', from: '', to: '' }); viewQuotes(); }; draw();
   $('#qx').onclick = () => downloadXlsx(`BSC-quotations-${today()}.xlsx`, 'Quotations', [{ h: 'Date', k: 'quote_date', fmt: 'date', w: 12 }, { h: 'Quotation', k: 'ref', w: 16 },
     { h: 'Enquiry', k: 'enquiry_ref', w: 14 }, { h: 'Company', k: 'company', w: 30 }, { h: 'Contact', k: 'contact', w: 18 }, { h: 'City', k: 'city', w: 12 },
     { h: 'Items', v: r => (r.lines || []).map(l => `${l.description} ${l.qty} ${l.uom} @ ${l.rate}`).join('; '), w: 50 }, { h: 'Qty (MT)', k: 'total_qty', fmt: 'num', total: true, w: 10 },
@@ -2693,25 +2741,28 @@ async function enquiryModal(id, d, pre = {}) {
 
 /* ================================================================= LEADS */
 const STAGE_L = { new: 'New', contacted: 'Contacted', quoted: 'Quoted', negotiation: 'Negotiation', won: 'Won', lost: 'Lost' };
-let LF = { src: '', own: '', cat: '' };
+let LF = { src: '', own: '', cat: '', q: '', dr: '', from: '', to: '', dby: 'added' };
 async function viewLeads() {
   loading();
   const d = await api('/api/crm', { action: 'leads' });
   const focus = S.hq.get('id');
   const t = today();
   $('#main').innerHTML = `<h1 class="pg">Leads</h1><p class="pgsub">Your database of prospects for marketing — they may or may not have asked for anything yet. When a lead asks for a quote, open it and click <b>Create enquiry</b>. Each lead is checked against SAP customers.</p>
-    <div class="toolbar"><input type="search" id="lq" placeholder="Search leads"><select id="lfs">${opts([['', 'All sources'], ...d.sources.map(x => [x, x])], LF.src, null)}</select>
+    <div class="toolbar"><input type="search" id="lq" placeholder="Search company, contact, phone, city, product" value="${esc(LF.q || '')}"><select id="lfs">${opts([['', 'All sources'], ...d.sources.map(x => [x, x])], LF.src, null)}</select>
       <select id="lfo">${opts([['', 'All owners'], ['-', 'Unassigned'], ['me', 'My leads'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], LF.own, null)}</select>
       <select id="lfc">${opts([['', 'All categories'], ...d.categories.map(c => [c.key, c.label]), ['-', 'No category']], LF.cat, null)}</select>
+      <select id="lfdb" title="Which date the date filter looks at">${opts([['added', 'Date added'], ['next', 'Next follow-up'], ['last', 'Last activity']], LF.dby, null)}</select>${drBox('lfd', LF, DR_PAST.concat([['next7', 'Next 7 days'], ['overdue', 'Overdue']]), 'Date')}
+      <button class="btn sm sec" id="lClr" title="Clear the search and filters">✕ Clear</button>
       <span class="small muted" id="lcnt"></span><span class="sp"></span>${S.me.role === 'broker' ? '<button class="btn" id="lNewBk">+ New lead</button>' : `<a class="btn sec" href="#/leadteam">📊 Team dashboard</a>`}<button class="btn ${d.toSort ? 'warn' : 'sec'}" id="lSort">To sort${d.toSort ? ` (${d.toSort})` : ''}</button><button class="btn ${d.validation?.queue.length ? 'warn' : 'sec'}" id="lVal" title="New WhatsApp / website / Google Ads leads waiting to be checked and forwarded">✅ To validate${d.validation?.queue.length ? ` (${d.validation.queue.length})` : ''}</button>${canEdit() ? '<button class="btn" id="lNew">+ New lead</button>' : ''}</div>
     ${d.validation?.queue.length && d.validation.canValidate ? `<div class="banner warn small" style="margin-bottom:10px"><b>${d.validation.queue.length}</b> new online lead${d.validation.queue.length === 1 ? '' : 's'} waiting for you to validate — forward to a salesperson or mark as spam. <a href="#" id="lVal2">Validate now</a></div>` : ''}
     ${d.toSort ? `<div class="banner warn small" style="margin-bottom:10px">${d.toSort} WhatsApp chat${d.toSort === 1 ? '' : 's'} could not be sorted automatically (Bharat Steel, Metfraa or Crayon?). <a href="#" id="lSort2">Sort now</a></div>` : ''}
     <div class="kanban" id="kb"></div>`;
   const draw = () => {
-    const q = norm($('#lq').value); LF.src = $('#lfs').value; LF.own = $('#lfo').value; LF.cat = $('#lfc').value;
+    LF.q = $('#lq').value; const q = norm(LF.q); LF.src = $('#lfs').value; LF.own = $('#lfo').value; LF.cat = $('#lfc').value; LF.dby = $('#lfdb').value;
+    const ldate = l => LF.dby === 'next' ? (l.fu?.follow_up_ts || l.next_action_at) : LF.dby === 'last' ? (l.last_activity || l.last_inbound_at) : l.created_at;
     const rows = d.rows.filter(l => (!q || norm([l.company, l.contact, l.city, l.phone, l.product, ...(l.contacts || []).flatMap(c => [c.name, c.phone, c.email])].join(' ')).includes(q)) && (!LF.src || l.source === LF.src)
       && (!LF.own || (LF.own === '-' ? !l.owner_email : LF.own === 'me' ? l.owner_email === S.me.key : l.owner_email === LF.own))
-      && (!LF.cat || (LF.cat === '-' ? !l.category : l.category === LF.cat)));
+      && (!LF.cat || (LF.cat === '-' ? !l.category : l.category === LF.cat)) && inDr(LF, ldate(l)));
     $('#lcnt').textContent = `${rows.length} lead${rows.length === 1 ? '' : 's'}${rows.some(l => !l.owner_email) ? ` · ${rows.filter(l => !l.owner_email).length} unassigned` : ''}`;
     $('#kb').innerHTML = d.stages.map(s => { const g = rows.filter(l => l.stage === s); return `<div class="col"><h3><span>${STAGE_L[s]}</span><span>${g.length}${g.some(l => l.est_mt) ? ' · ' + Math.round(g.reduce((a, l) => a + num(l.est_mt), 0)) + ' MT' : ''}</span></h3>
       ${g.map(l => `<div class="lead" data-lead="${l.id}"><div class="c">${esc(l.company)} ${l.broker ? `<span class="chip warn" title="Lead brought by VB">${esc(l.broker_tag || 'via VB')}</span> ` : ''}${l.channel === 'whatsapp' ? `<span class="chip ok" title="${esc(l.source || 'WhatsApp')}${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${/google ads/i.test(l.source || '') ? 'WA · Ads' : l.source === 'WhatsApp ad' ? 'WA ad' : /website/i.test(l.source || '') ? 'WA · Web' : 'WA'}</span>` : ''}${l.channel === 'web' ? `<span class="chip info" title="${esc(l.source || '')}${l.source_detail ? ' – ' + esc(l.source_detail) : ''}">${/google ads/i.test(l.source || '') ? 'Web · Ads' : /paid/i.test(l.source || '') ? 'Web · Paid' : 'Web'}</span>` : ''}${l.channel === 'gads' ? `<span class="chip warn" title="${esc(l.source_detail || '')}">Ads form</span>` : ''} ${l.sap_status === 'existing' ? '<span class="chip ok" title="Already an SAP customer">SAP</span>' : l.sap_status === 'possible' ? '<span class="chip warn" title="Possibly an SAP customer">SAP?</span>' : ''}</div><div class="m">${esc([l.contact, l.city].filter(Boolean).join(' · '))}</div>
@@ -2724,7 +2775,8 @@ async function viewLeads() {
     $$('[data-lead]').forEach(e => e.onclick = () => leadModal(d.rows.find(l => l.id === +e.dataset.lead), d));
     $$('[data-lfu]').forEach(b => b.onclick = e => { e.stopPropagation(); leadFuModal(d.rows.find(l => l.id === +b.dataset.lfu)); });
   };
-  $('#lq').oninput = draw; $('#lfs').onchange = draw; $('#lfo').onchange = draw; $('#lfc').onchange = draw; draw();
+  $('#lq').oninput = draw; $('#lfs').onchange = draw; $('#lfo').onchange = draw; $('#lfc').onchange = draw; $('#lfdb').onchange = draw; drBind('lfd', LF, draw);
+  $('#lClr').onclick = () => { Object.assign(LF, { src: '', own: '', cat: '', q: '', dr: '', from: '', to: '', dby: 'added' }); viewLeads(); }; draw();
   $('#lVal').onclick = () => validateModal(d.validation, d.categories); if ($('#lVal2')) $('#lVal2').onclick = e => { e.preventDefault(); validateModal(d.validation, d.categories); };
   $('#lSort').onclick = () => sortModal(); if ($('#lSort2')) $('#lSort2').onclick = e => { e.preventDefault(); sortModal(); };
   if ($('#lNew')) $('#lNew').onclick = () => leadModal({ stage: 'new' }, d);
