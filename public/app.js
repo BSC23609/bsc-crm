@@ -978,7 +978,7 @@ async function quoteFromMail(id, again) {
   } catch (e) { closeModal(); toast(e.message, 5000); }
 }
 const REGRET_WHY = { 'MOQ not met': 'the quantity is below our minimum order quantity', 'Product not available': 'this material is currently not available with us',
-  'Grade / size not available': 'the required grade / size is currently not available with us', 'Price not matching': 'we are unable to match the expected price',
+  'Grade / size not available': 'the required grade / size is currently not available with us', 'Requirement for Secondary make': 'we deal only in primary make material and do not supply secondary make', 'Price not matching': 'we are unable to match the expected price',
   'Delivery timeline not possible': 'we will not be able to meet the required delivery schedule', 'Credit / payment terms': 'we are unable to accept the requested credit / payment terms' };
 // mark a mail as spam: optionally block the sender (address or, for a company domain, the whole domain)
 function spamModal(id, m = {}, done) {

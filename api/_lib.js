@@ -133,7 +133,7 @@ export const DEFAULT_CFG = {
   },
   // Website forms (bharatsteels.in, plain HTML + /lead.js) and Google Ads lead forms (webhook) — Admin → Website & Google Ads
   web: { capture: true, origins: ['https://bharatsteels.in', 'https://www.bharatsteels.in'] },             // template-name overrides: { ar, feedback, enq, followup, lead, kyc }
-  rejectReasons: ['MOQ not met', 'Product not available', 'Grade / size not available', 'Price not matching', 'Delivery timeline not possible', 'Credit / payment terms', 'Customer not responding', 'Went to competitor', 'Requirement dropped', 'Other']
+  rejectReasons: ['MOQ not met', 'Product not available', 'Grade / size not available', 'Requirement for Secondary make', 'Price not matching', 'Delivery timeline not possible', 'Credit / payment terms', 'Customer not responding', 'Went to competitor', 'Requirement dropped', 'Other']
 };
 // One-time owner set-up asked for on 30 Nov 2026: HR Plate & Structurals -> Varsha, Aarthi, Swathika; TMT -> Venkatesh, Swetha;
 // Trading -> Dhanraj, Archana. Staff are found by first name in Admin -> Users. Re-tried at each start until everyone is found,
@@ -191,6 +191,10 @@ export async function loadConfig() {
   const q = { ...DEFAULT_CFG.quote, ...filled(d.quote) };
   q.bank = { ...DEFAULT_CFG.quote.bank, ...filled(d.quote?.bank) }; q.cterms = { ...DEFAULT_CFG.quote.cterms, ...filled(d.quote?.cterms) };
   if (!Array.isArray(q.salesTerms) || !q.salesTerms.length) q.salesTerms = DEFAULT_CFG.quote.salesTerms;
+  // reasons added later always appear, even when the admin saved the list before they existed
+  const rr = Array.isArray(d.rejectReasons) && d.rejectReasons.length ? [...d.rejectReasons] : [...DEFAULT_CFG.rejectReasons];
+  for (const x of ['Requirement for Secondary make']) if (!rr.includes(x)) { const i = rr.indexOf('Other'); rr.splice(i < 0 ? rr.length : i, 0, x); }
+  d.rejectReasons = rr;
   return { ...DEFAULT_CFG, ...d, wati: w, web: { ...DEFAULT_CFG.web, ...(d.web || {}) }, quote: q, watiTemplates: { ...(d.watiTemplates || {}) } };
 }
 
