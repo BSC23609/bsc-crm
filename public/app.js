@@ -4726,6 +4726,36 @@ async function histExcel() {
     [2, 8, 10, 13].forEach(j => { row.getCell(j).numFmt = 'dd-mmm-yyyy hh:mm'; });
     row.getCell(7).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: OC[x.outcome] } }; row.getCell(7).font = { bold: true }; });
   w.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
+  // CRM's own record of mail enquiries for the same dates (the CRM holds them from Oct 2026)
+  try {
+    const m = await api('/api/crm', { action: 'enq_master', from: String(r.date_from).slice(0, 10), to: String(r.date_to).slice(0, 10) });
+    const rows = m.rows.filter(x => /mail/i.test(x.source || '') || ['MAIL', 'import'].includes(x.created_by)).sort((a, b) => String(a.enq_date).localeCompare(String(b.enq_date)));
+    const quoted = x => !!(x.n_quotes || x.quote_value || (x.quote_status && x.quote_status !== 'draft') || x.status === 'quoted');
+    const st = x => x.so_num || ['order_received', 'bp_created'].includes(x.status) ? 'Converted' : x.status === 'rejected' ? (quoted(x) ? 'Lost after quote' : 'Regret') : quoted(x) ? 'Quoted' : 'Not answered yet';
+    const c = wb.addWorksheet('CRM (from Oct 2026)', { views: [{ state: 'frozen', ySplit: 2 }] });
+    c.mergeCells(1, 1, 1, 9); c.getCell(1, 1).value = `CRM record of mail enquiries (CRM in use from Oct 2026) — ${rows.length} enquiries`; c.getCell(1, 1).font = { bold: true, size: 13, color: { argb: NAVY } };
+    const cc = [['Date', 12], ['Enquiry', 14], ['Customer', 32], ['City', 14], ['Owner', 18], ['Status', 18], ['Reason', 28], ['Quotation', 15], ['SAP SO', 10]];
+    head(c, 2, cc.map(x => x[0])); cc.forEach((x, i) => { c.getColumn(i + 1).width = x[1]; });
+    const SC = { Converted: 'FFDFF3E6', Quoted: 'FFE3EEF8', Regret: 'FFF2E3E1', 'Lost after quote': 'FFF2E3E1', 'Not answered yet': 'FFEEF2F6' };
+    rows.forEach((x, i) => { const row = c.getRow(3 + i), s1 = st(x);
+      row.values = [new Date(d10(x.enq_date) + 'T00:00:00Z'), x.ref, x.company || '', x.city || '', staffName(x.owner_email) || '', s1, x.status === 'rejected' ? (x.lost_reason || '') : '', x.quote_ref || '', x.so_num || ''];
+      row.getCell(1).numFmt = 'dd-mmm-yyyy'; row.getCell(6).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SC[s1] } }; row.getCell(6).font = { bold: true }; });
+    c.autoFilter = { from: { row: 2, column: 1 }, to: { row: 2, column: cc.length } };
+    // CRM by month, beside the mail summary
+    const sr = s.rowCount + 3; s.mergeCells(sr, 1, sr, 8); s.getCell(sr, 1).value = 'As recorded in the CRM (mail enquiries; CRM in use from Oct 2026)'; s.getCell(sr, 1).font = { bold: true, size: 12, color: { argb: NAVY } };
+    head(s, sr + 1, ['Month', 'Enquiries', 'Quoted', 'Regret', 'Lost after quote', 'Converted', 'Not answered yet', 'Quoted %']);
+    const cm = [...new Set(rows.map(x => d10(x.enq_date).slice(0, 7)))].sort();
+    cm.forEach((mo, i) => { const L = rows.filter(x => d10(x.enq_date).slice(0, 7) === mo), k = o => L.filter(x => st(x) === o).length, rr = sr + 2 + i, row = s.getRow(rr);
+      row.values = [new Date(mo + '-01T00:00:00Z'), L.length, k('Quoted') + k('Lost after quote') + k('Converted'), k('Regret'), k('Lost after quote'), k('Converted'), k('Not answered yet'), { formula: `IF(B${rr}=0,"",C${rr}/B${rr})` }];
+      row.getCell(1).numFmt = 'mmm yyyy'; row.getCell(8).numFmt = '0%'; });
+    const ct = sr + 2 + cm.length, crow = s.getRow(ct);
+    crow.values = ['Total', ...['B', 'C', 'D', 'E', 'F', 'G'].map(x => ({ formula: `SUM(${x}${sr + 2}:${x}${ct - 1})` })), { formula: `IF(B${ct}=0,"",C${ct}/B${ct})` }];
+    for (let j = 1; j <= 8; j++) { const x = crow.getCell(j); x.font = { bold: true, color: { argb: 'FFFFFFFF' } }; x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: BLUE } }; }
+    crow.getCell(8).numFmt = '0%';
+    const nr = ct + 2; s.mergeCells(nr, 1, nr, 8);
+    s.getCell(nr, 1).value = 'Mail scan counts every enquiry mail thread in info@ and what info@ sent back; the CRM counts enquiries entered in the CRM. Replies sent from a salesperson\'s own mailbox are not in info@, so the mail scan can show them as "No reply found".';
+    s.getCell(nr, 1).font = { italic: true, size: 9, color: { argb: 'FF667085' } }; s.getCell(nr, 1).alignment = { wrapText: true }; s.getRow(nr).height = 30;
+  } catch (err) { console.warn('CRM sheet', err); }
   const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
   a.download = `info-mail-enquiries-${String(r.date_from).slice(0, 10)}-to-${String(r.date_to).slice(0, 10)}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
