@@ -4684,7 +4684,7 @@ async function adminHist() {
   const refresh = async () => draw(await api('/api/crm', { action: 'hist_status' }));
   const loop = async () => {   // keeps the scan going while this page is open
     if (HRUN) return refresh(); HRUN = true;
-    try { for (;;) { if (ADtab !== 'hist' || !$('#hX')) break; const d = await api('/api/crm', { action: 'hist_run' }); if (ADtab === 'hist' && $('#adb')) draw(d); if (!d.run || d.run.done || d.run.paused || d.tick?.idle) break; if (d.tick?.error) await new Promise(s => setTimeout(s, 20000)); } }
+    try { for (;;) { if (ADtab !== 'hist' || !$('#hX')) break; const d = await api('/api/crm', { action: 'hist_run' }); if (ADtab === 'hist' && $('#adb')) draw(d); if (!d.run || d.run.done || d.run.paused || (d.tick?.idle && !d.tick?.busy)) break; if (d.tick?.error || d.tick?.busy) await new Promise(s => setTimeout(s, 20000)); } }
     catch (e) { toast(e.message); } finally { HRUN = false; if (ADtab === 'hist' && $('#hX')) refresh(); }
   };
   $('#adb').innerHTML = '<div class="empty">Loading…</div>';

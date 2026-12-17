@@ -30,6 +30,7 @@ export async function histSchema(sql) {
   await sql`CREATE TABLE IF NOT EXISTS crm_mail_hist_run (
       id INT PRIMARY KEY DEFAULT 1, mailbox TEXT, date_from TEXT, date_to TEXT, cursor_at TIMESTAMPTZ, done BOOLEAN NOT NULL DEFAULT false, paused BOOLEAN NOT NULL DEFAULT false,
       seen INT NOT NULL DEFAULT 0, checked INT NOT NULL DEFAULT 0, started_at TIMESTAMPTZ, finished_at TIMESTAMPTZ, last_run TIMESTAMPTZ, error TEXT, started_by TEXT)`;
+  await sql`ALTER TABLE crm_mail_hist_run ADD COLUMN IF NOT EXISTS lock_until TIMESTAMPTZ`;
 }
 
 export async function histStart(sql, { from, to, by }) {
@@ -81,6 +82,14 @@ export async function histTick({ budgetMs = 200000 } = {}) {
   const sql = getSql(), t0 = Date.now(); await histSchema(sql);
   const [run] = await sql`SELECT * FROM crm_mail_hist_run WHERE id = 1`;
   if (!run || run.done || run.paused) return { idle: true, done: !!run?.done, paused: !!run?.paused };
+  // one runner at a time (the 15-minute job and an open Admin page would otherwise read the same mails twice)
+  const [got] = await sql`UPDATE crm_mail_hist_run SET lock_until = now() + ${Math.ceil(budgetMs / 1000) + 90} * interval '1 second'
+    WHERE id = 1 AND (lock_until IS NULL OR lock_until < now()) RETURNING id`;
+  if (!got) return { busy: true };
+  try { return await tickBody(sql, run, budgetMs, t0); } finally { await sql`UPDATE crm_mail_hist_run SET lock_until = null WHERE id = 1`.catch(() => null); }
+}
+async function tickBody(sql, run0, budgetMs, t0) {
+  const [run] = await sql`SELECT * FROM crm_mail_hist_run WHERE id = 1`;   // fresh cursor, after the lock
   const box = run.mailbox, end = new Date(String(run.date_to).slice(0, 10) + 'T23:59:59+05:30'), staff = await signerNames(sql);
   let cursor = new Date(run.cursor_at), checked = 0;
   try {
@@ -122,7 +131,7 @@ export async function histTick({ budgetMs = 200000 } = {}) {
       const lastAt = new Date(list[list.length - 1].receivedDateTime);
       // move on; when a whole page shares one second, step past it
       cursor = lastAt > cursor ? lastAt : new Date(cursor.getTime() + 1000);
-      await sql`UPDATE crm_mail_hist_run SET cursor_at = ${cursor.toISOString()}, seen = seen + ${list.length}, checked = checked + ${checked}, last_run = now(), error = null WHERE id = 1`;
+      await sql`UPDATE crm_mail_hist_run SET cursor_at = ${cursor.toISOString()}, seen = seen + ${todo.length}, checked = checked + ${checked}, last_run = now(), error = null WHERE id = 1`;
       checked = 0;
       if (list.length < 50) { await sql`UPDATE crm_mail_hist_run SET done = true, finished_at = now() WHERE id = 1`; break; }
     }
