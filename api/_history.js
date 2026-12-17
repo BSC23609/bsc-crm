@@ -105,6 +105,15 @@ export async function histTick({ budgetMs = 200000 } = {}) {
   const [lane] = await sql`UPDATE crm_mail_hist_lane SET lock_until = now() + ${Math.ceil(budgetMs / 1000) + 90} * interval '1 second'
     WHERE lane = (SELECT lane FROM crm_mail_hist_lane WHERE NOT done AND (lock_until IS NULL OR lock_until < now()) ORDER BY lane LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`;
   if (!lane) {
+    // every lane is busy: split the one with the most left (over 2 days) so an idle runner can share it
+    const [big] = await sql`SELECT lane, cursor_at, t_to FROM crm_mail_hist_lane WHERE NOT done AND t_to - cursor_at > interval '2 days' ORDER BY t_to - cursor_at DESC LIMIT 1`;
+    if (big) {
+      const mid = new Date(Math.floor((new Date(big.cursor_at).getTime() + new Date(big.t_to).getTime()) / 2000) * 1000);
+      const [mx] = await sql`SELECT COALESCE(MAX(lane), -1) + 1 AS n FROM crm_mail_hist_lane`;
+      const [moved] = await sql`UPDATE crm_mail_hist_lane SET t_to = ${new Date(mid.getTime() - 1000).toISOString()} WHERE lane = ${big.lane} AND t_to = ${big.t_to} RETURNING lane`;
+      if (moved) await sql`INSERT INTO crm_mail_hist_lane (lane, t_from, t_to, cursor_at) VALUES (${mx.n}, ${mid.toISOString()}, ${big.t_to}, ${mid.toISOString()})`;
+      return { busy: true, split: !!moved };
+    }
     const [left] = await sql`SELECT COUNT(*)::int AS n FROM crm_mail_hist_lane WHERE NOT done`;
     if (!left.n) { await sql`UPDATE crm_mail_hist_run SET done = true, finished_at = COALESCE(finished_at, now()) WHERE id = 1`; return { idle: true, done: true }; }
     return { busy: true };
