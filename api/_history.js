@@ -77,7 +77,7 @@ function signer(body, staff) {
   return first.length === 1 ? first[0].name : null;
 }
 
-// one background slice: reads the next mails after the cursor, sorts the likely ones with Claude (8 at a time)
+// one background slice: reads the next mails after the cursor, sorts the likely ones with Claude (16 at a time)
 export async function histTick({ budgetMs = 200000 } = {}) {
   const sql = getSql(), t0 = Date.now(); await histSchema(sql);
   const [run] = await sql`SELECT * FROM crm_mail_hist_run WHERE id = 1`;
@@ -94,7 +94,7 @@ async function tickBody(sql, run0, budgetMs, t0) {
   let cursor = new Date(run.cursor_at), checked = 0;
   try {
     while (Date.now() - t0 < budgetMs) {
-      const url = `/users/${encodeURIComponent(box)}/messages?$filter=receivedDateTime ge ${cursor.toISOString()} and receivedDateTime le ${end.toISOString()}&$orderby=receivedDateTime asc&$top=50`
+      const url = `/users/${encodeURIComponent(box)}/messages?$filter=receivedDateTime ge ${cursor.toISOString()} and receivedDateTime le ${end.toISOString()}&$orderby=receivedDateTime asc&$top=80`
         + `&$select=id,internetMessageId,conversationId,subject,from,toRecipients,receivedDateTime,sentDateTime,hasAttachments,bodyPreview,uniqueBody`;
       const page = await graph(url, { Prefer: 'outlook.body-content-type="text"' });
       const list = page.value || [];
@@ -110,9 +110,9 @@ async function tickBody(sql, run0, budgetMs, t0) {
         else keep = to.some(e => !own(e)) && !NOISE_SUBJ.test(subj) && (OUT_HINT.test(subj + ' ' + prev) || m.hasAttachments);
         todo.push({ m, mid, dir, from, to, keep });
       }
-      // sort the likely ones, 8 at a time
-      for (let i = 0; i < todo.length; i += 8) {
-        await Promise.all(todo.slice(i, i + 8).map(async x => {
+      // sort the likely ones, 16 at a time
+      for (let i = 0; i < todo.length; i += 16) {
+        await Promise.all(todo.slice(i, i + 16).map(async x => {
           const { m } = x; let files = [], v = null;
           const body = String(m.uniqueBody?.content || m.bodyPreview || '').split(/\n\s*(From:|-----\s*Original Message|On .{5,80} wrote:)/i)[0];
           if (x.keep) {
@@ -133,7 +133,7 @@ async function tickBody(sql, run0, budgetMs, t0) {
       cursor = lastAt > cursor ? lastAt : new Date(cursor.getTime() + 1000);
       await sql`UPDATE crm_mail_hist_run SET cursor_at = ${cursor.toISOString()}, seen = seen + ${todo.length}, checked = checked + ${checked}, last_run = now(), error = null WHERE id = 1`;
       checked = 0;
-      if (list.length < 50) { await sql`UPDATE crm_mail_hist_run SET done = true, finished_at = now() WHERE id = 1`; break; }
+      if (list.length < 80) { await sql`UPDATE crm_mail_hist_run SET done = true, finished_at = now() WHERE id = 1`; break; }
     }
   } catch (e) {
     await sql`UPDATE crm_mail_hist_run SET error = ${String(e.message || e).slice(0, 300)}, last_run = now() WHERE id = 1`;
