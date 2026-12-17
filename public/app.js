@@ -1729,7 +1729,7 @@ function gstAuto(f) {
 }
 
 // Enquiry master: one line per enquiry — date, medium, source, owner, status (enquiry stage → quotation → SAP sales order); totals on top
-const MSF = { from: '', to: '', q: '', med: '', own: '', st: '' };
+const MSF = { from: '', to: '', q: '', med: '', own: '', st: '', ty: 'all' };
 const EM_MED = r => { const s = `${r.source || ''} ${r.lead_channel || ''}`.toLowerCase();
   if (/whatsapp/.test(s)) return 'WhatsApp'; if (/google ads|gads/.test(s)) return 'Google Ads'; if (/website|web\b/.test(s)) return 'Website';
   if (/email|indiamart|mail/.test(s)) return 'Email'; if (/phone|call/.test(s)) return 'Phone'; if (/walk/.test(s)) return 'Walk-in'; if (/visit/.test(s)) return 'Sales visit'; return 'Other'; };
@@ -1755,6 +1755,9 @@ async function masterBlock(el, from, to) {
       <select id="mOwn">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], MSF.own, null)}</select>
       <select id="mSt">${opts([['', 'All statuses'], ...Object.entries(EM_STL)], MSF.st, null)}</select>
       <span class="sp"></span><button class="btn sec" id="mX">Export Excel</button></div>
+    <div class="card" style="padding:12px 14px;margin-bottom:10px"><div class="toolbar" style="margin:0 0 10px;flex-wrap:wrap;gap:8px"><b>Sales funnel</b>
+      <div class="seg" id="mTy">${[['new', 'New customers'], ['exist', 'Existing customers'], ['all', 'Overall']].map(([k, l]) => `<button data-mty="${k}" class="${(MSF.ty || 'all') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <span class="sp"></span><span class="small muted">Existing = already a customer in SAP · the list below follows this choice</span></div><div id="mF"></div></div>
     <div class="kpis" id="mK"></div>
     <div class="small muted" id="mN" style="margin:4px 0"></div>
     <div class="tw"><table class="small" id="mL"></table></div><div id="mMore" style="margin:6px 0 14px"></div>`;
@@ -1762,7 +1765,8 @@ async function masterBlock(el, from, to) {
   const draw = () => {
     if (!$('#mQ')) return; MSF.q = $('#mQ').value; MSF.med = $('#mMed').value; MSF.own = $('#mOwn').value; MSF.st = $('#mSt').value;
     const q = norm(MSF.q);
-    shown = d.rows.filter(r => (!q || norm([r.ref, r.company, r.city, r.quote_ref, r.so_num].join(' ')).includes(q)) && (!MSF.med || r._m === MSF.med) && (!MSF.own || r.owner_email === MSF.own) && (!MSF.st || r._st === MSF.st));
+    const ty = MSF.ty || 'all';
+    shown = d.rows.filter(r => (ty === 'all' || (ty === 'exist') === emExisting(r)) && (!q || norm([r.ref, r.company, r.city, r.quote_ref, r.so_num].join(' ')).includes(q)) && (!MSF.med || r._m === MSF.med) && (!MSF.own || r.owner_email === MSF.own) && (!MSF.st || r._st === MSF.st));
     const n = shown.length, quoted = shown.filter(r => ['quoted', 'order', 'so'].includes(r._st) || (r._st === 'lost' && (r.n_quotes || r.quote_value))).length;
     const docs = shown.reduce((a, r) => a + (r.n_quotes || 0), 0), so = shown.filter(r => r.so_num), ord = shown.filter(r => r._st === 'order').length;
     const pct = (a, b) => b ? Math.round(100 * a / b) + '%' : '—';
@@ -1770,6 +1774,7 @@ async function masterBlock(el, from, to) {
       <div class="kpi"><div class="l">Quotations</div><div class="v">${quoted}</div><div class="s">enquiries quoted (${pct(quoted, n)}) · ${docs} quotation PDF${docs === 1 ? '' : 's'}</div></div>
       <div class="kpi"><div class="l">Sales orders (SAP)</div><div class="v">${so.length}</div><div class="s">${inrShort(so.reduce((a, r) => a + num(r.so_total), 0))}${ord ? ` · +${ord} order received, SO not found yet` : ''}</div></div>
       <div class="kpi"><div class="l">Conversion</div><div class="v">${pct(so.length, n)}</div><div class="s">enquiry → SO · ${pct(so.length, quoted)} of quoted</div></div>`;
+    funnelDraw($('#mF'), shown);
     $('#mN').textContent = `${n} enquir${n === 1 ? 'y' : 'ies'}${d.so?.n ? ` · SAP sales orders updated ${fdt(d.so.at)}` : ' · SAP sales orders not received yet (update the SAP script)'}`;
     $('#mL').innerHTML = `<tr><th>Date</th><th>Enquiry</th><th>Customer</th><th>Medium</th><th>Source</th><th>Owner</th><th>Status</th><th>Quotation</th><th>Sales order</th></tr>` + shown.slice(0, all ? 2000 : 25).map(r => `<tr class="click" data-me="${r.id}">
       <td class="nowrap">${fdate(r.enq_date)}</td><td class="nowrap">${esc(r.ref)}</td><td>${esc(r.company || '')}${r.city ? `<div class="muted">${esc(r.city)}</div>` : ''}</td>
@@ -1782,8 +1787,9 @@ async function masterBlock(el, from, to) {
     $$('[data-me]').forEach(t => t.onclick = async () => { const L = await api('/api/crm', { action: 'enq_list' }); enquiryModal(+t.dataset.me, L); });
   };
   ['mQ', 'mMed', 'mOwn', 'mSt'].forEach(id => $('#' + id)[id === 'mQ' ? 'oninput' : 'onchange'] = draw);
+  $$('[data-mty]').forEach(b => b.onclick = () => { MSF.ty = b.dataset.mty; $$('[data-mty]').forEach(x => x.classList.toggle('on', x === b)); draw(); });
   $('#mX').onclick = () => downloadXlsx(`BSC-enquiry-master-${today()}.xlsx`, 'Enquiry master', [{ h: 'Date', k: 'enq_date', fmt: 'date', w: 12 }, { h: 'Enquiry', k: 'ref', w: 14 },
-    { h: 'Customer', k: 'company', w: 30 }, { h: 'City', k: 'city', w: 12 }, { h: 'Medium', k: '_m', w: 12 }, { h: 'Source', k: '_s', w: 20 }, { h: 'Owner', v: r => staffName(r.owner_email), w: 18 },
+    { h: 'Customer', k: 'company', w: 30 }, { h: 'City', k: 'city', w: 12 }, { h: 'Customer type', v: r => emExisting(r) ? 'Existing' : 'New', w: 12 }, { h: 'Medium', k: '_m', w: 12 }, { h: 'Source', k: '_s', w: 20 }, { h: 'Owner', v: r => staffName(r.owner_email), w: 18 },
     { h: 'Status', v: r => EM_STL[r._st], w: 24 }, { h: 'Reason', v: r => r._st === 'lost' ? r.lost_reason || '' : '', w: 16 }, { h: 'Quotation', k: 'quote_ref', w: 14 },
     { h: 'Quoted (₹)', v: r => r.quote_total ?? r.quote_value ?? null, fmt: 'inr', total: true, w: 14 }, { h: 'SAP SO', k: 'so_num', w: 10 }, { h: 'SO date', k: 'so_date', fmt: 'date', w: 12 },
     { h: 'SO value (₹)', k: 'so_total', fmt: 'inr', total: true, w: 14 }], shown, `Enquiry master ${fdate(d.from)} – ${fdate(d.to)}`);
@@ -4610,4 +4616,27 @@ function leadDownload(d) {
     closeModal(); toast(`${rows.length} leads downloaded`);
   };
   cnt();
+}
+
+// Sales funnel on the Dashboard (Dec 2026): enquiries → quoted / regret / not yet answered → converted / lost / awaiting the customer's reply
+const emExisting = r => !!r.card_code || r.sap_status === 'existing';
+function funnelDraw(el, rows) {
+  const wasQuoted = r => !!(r.n_quotes || r.quote_value || r.quote_ref || r.status === 'quoted');
+  const n = rows.length, conv = rows.filter(r => ['so', 'order'].includes(r._st)), lost = rows.filter(r => r._st === 'lost' && wasQuoted(r)),
+    regret = rows.filter(r => r._st === 'lost' && !wasQuoted(r)), wait = rows.filter(r => r._st === 'quoted'), open = rows.filter(r => r._st === 'open'),
+    quoted = conv.length + lost.length + wait.length;
+  const pc = (a, b) => b ? Math.round(100 * a / b) + '%' : '—';
+  const box = (lbl, v, sub, bg, fg, w, st) => `<div class="fbx" ${st ? `data-fst="${st}"` : ''} style="flex:${Math.max(v, n ? n * 0.12 : 1)} 1 0;min-width:${w}px;background:${bg};color:${fg}">
+      <div class="fl">${lbl}</div><div class="fv">${v.toLocaleString('en-IN')}</div><div class="fs">${sub}</div></div>`;
+  el.innerHTML = n ? `<style>.fun{display:flex;flex-direction:column;align-items:center;gap:6px}.frow{display:flex;gap:6px;justify-content:center}
+      .fbx{border-radius:8px;padding:8px 10px;text-align:center;box-sizing:border-box}.fbx[data-fst]{cursor:pointer}.fbx .fl{font-size:12px;font-weight:600}
+      .fbx .fv{font-size:22px;font-weight:700;line-height:1.2}.fbx .fs{font-size:11px;opacity:.85}</style>
+    <div class="fun">
+      <div class="frow" style="width:100%">${box('Enquiries', n, 'received in the period', '#0A2B66', '#fff', 160, '')}</div>
+      <div class="frow" style="width:86%">${box('Quoted', quoted, pc(quoted, n) + ' of enquiries', '#01578C', '#fff', 110, 'quoted')}${box('Regret', regret.length, pc(regret.length, n) + ' · we could not supply', '#F2E3E1', '#8A1C10', 100, 'lost')}${box('Not answered yet', open.length, pc(open.length, n) + ' · no quote or regret', '#EEF2F6', '#1E1D1D', 110, 'open')}</div>
+      <div class="frow" style="width:66%">${box('Converted', conv.length, pc(conv.length, quoted) + ' of quoted · ' + pc(conv.length, n) + ' overall', '#DFF3E6', '#0B5D2A', 100, 'so')}${box('Lost', lost.length, pc(lost.length, quoted) + ' of quoted', '#F2E3E1', '#8A1C10', 90, 'lost')}${box('Awaiting reply', wait.length, pc(wait.length, quoted) + ' of quoted · customer not replied', '#FFF4DE', '#7A4B00', 110, 'quoted')}</div>
+    </div>
+    <p class="small muted" style="margin:8px 0 0;text-align:center">Converted = order received or sales order in SAP · Lost = rejected after a quotation · Regret = closed without a quotation. Click a box to list those enquiries.</p>`
+    : '<p class="small muted" style="margin:0">No enquiries for this choice in the period.</p>';
+  [...el.querySelectorAll('[data-fst]')].forEach(b => b.onclick = () => { const sel = $('#mSt'); if (!sel) return; sel.value = b.dataset.fst; sel.dispatchEvent(new Event('change')); $('#mL')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
 }
