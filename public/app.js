@@ -4626,17 +4626,29 @@ function funnelDraw(el, rows) {
     regret = rows.filter(r => r._st === 'lost' && !wasQuoted(r)), wait = rows.filter(r => r._st === 'quoted'), open = rows.filter(r => r._st === 'open'),
     quoted = conv.length + lost.length + wait.length;
   const pc = (a, b) => b ? Math.round(100 * a / b) + '%' : '—';
-  const box = (lbl, v, sub, bg, fg, w, st) => `<div class="fbx" ${st ? `data-fst="${st}"` : ''} style="flex:${Math.max(v, n ? n * 0.12 : 1)} 1 0;min-width:${w}px;background:${bg};color:${fg}">
-      <div class="fl">${lbl}</div><div class="fv">${v.toLocaleString('en-IN')}</div><div class="fs">${sub}</div></div>`;
+  // reasons the sales team gave (Regret / Lost), shown in a box on hover
+  const why = list => { if (!list.length) return '';
+    const by = {}; list.forEach(r => { const k = String(r.lost_reason || 'No reason given').replace(/^Regret:\s*/i, ''); by[k] = (by[k] || 0) + 1; });
+    const top = Object.entries(by).sort((a, b) => b[1] - a[1]);
+    const last = [...list].sort((a, b) => String(b.enq_date).localeCompare(String(a.enq_date))).slice(0, 6);
+    return `<div class="fpop"><div class="b" style="margin-bottom:4px">Reasons given by sales</div>
+      <table>${top.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="r b">${v}</td><td class="r muted">${Math.round(100 * v / list.length)}%</td></tr>`).join('')}</table>
+      <div class="b" style="margin:8px 0 4px">Latest</div>${last.map(r => `<div class="fli"><b>${esc(r.company || r.ref)}</b> <span class="muted">${esc(r.ref)} · ${fdate(r.enq_date)} · ${esc(staffName(r.owner_email) || '')}</span><br>${esc(String(r.lost_reason || 'No reason given').replace(/^Regret:\s*/i, ''))}${r.reject_note ? ` — <i>${esc(String(r.reject_note).slice(0, 140))}</i>` : ''}</div>`).join('')}</div>`; };
+  const box = (lbl, v, sub, bg, fg, w, st, pop = '') => `<div class="fbx${pop ? ' fhas' : ''}" ${st ? `data-fst="${st}"` : ''} style="flex:${Math.max(v, n ? n * 0.12 : 1)} 1 0;min-width:${w}px;background:${bg};color:${fg}">
+      <div class="fl">${lbl}${pop ? ' ⓘ' : ''}</div><div class="fv">${v.toLocaleString('en-IN')}</div><div class="fs">${sub}</div>${pop}</div>`;
   el.innerHTML = n ? `<style>.fun{display:flex;flex-direction:column;align-items:center;gap:6px}.frow{display:flex;gap:6px;justify-content:center}
       .fbx{border-radius:8px;padding:8px 10px;text-align:center;box-sizing:border-box}.fbx[data-fst]{cursor:pointer}.fbx .fl{font-size:12px;font-weight:600}
-      .fbx .fv{font-size:22px;font-weight:700;line-height:1.2}.fbx .fs{font-size:11px;opacity:.85}</style>
+      .fbx .fv{font-size:22px;font-weight:700;line-height:1.2}.fbx .fs{font-size:11px;opacity:.85}
+      .fhas{position:relative}.fpop{display:none;position:absolute;z-index:30;top:calc(100% + 6px);left:50%;transform:translateX(-50%);width:340px;max-width:86vw;background:#fff;color:#1E1D1D;
+        border:1px solid #D0D7E2;border-radius:8px;box-shadow:0 8px 24px rgba(10,43,102,.18);padding:10px 12px;text-align:left;font-size:12px;line-height:1.35;cursor:default}
+      .fhas:hover .fpop,.fhas:focus-within .fpop{display:block}.fpop table{width:100%;border-collapse:collapse}.fpop td{padding:2px 4px;border-bottom:1px solid #EEF2F6}
+      .fpop .fli{padding:4px 0;border-bottom:1px solid #EEF2F6}</style>
     <div class="fun">
       <div class="frow" style="width:100%">${box('Enquiries', n, 'received in the period', '#0A2B66', '#fff', 160, '')}</div>
-      <div class="frow" style="width:86%">${box('Quoted', quoted, pc(quoted, n) + ' of enquiries', '#01578C', '#fff', 110, 'quoted')}${box('Regret', regret.length, pc(regret.length, n) + ' · we could not supply', '#F2E3E1', '#8A1C10', 100, 'lost')}${box('Not answered yet', open.length, pc(open.length, n) + ' · no quote or regret', '#EEF2F6', '#1E1D1D', 110, 'open')}</div>
-      <div class="frow" style="width:66%">${box('Converted', conv.length, pc(conv.length, quoted) + ' of quoted · ' + pc(conv.length, n) + ' overall', '#DFF3E6', '#0B5D2A', 100, 'so')}${box('Lost', lost.length, pc(lost.length, quoted) + ' of quoted', '#F2E3E1', '#8A1C10', 90, 'lost')}${box('Awaiting reply', wait.length, pc(wait.length, quoted) + ' of quoted · customer not replied', '#FFF4DE', '#7A4B00', 110, 'quoted')}</div>
+      <div class="frow" style="width:86%">${box('Quoted', quoted, pc(quoted, n) + ' of enquiries', '#01578C', '#fff', 110, 'quoted')}${box('Regret', regret.length, pc(regret.length, n) + ' · we could not supply', '#F2E3E1', '#8A1C10', 100, 'lost', why(regret))}${box('Not answered yet', open.length, pc(open.length, n) + ' · no quote or regret', '#EEF2F6', '#1E1D1D', 110, 'open')}</div>
+      <div class="frow" style="width:66%">${box('Converted', conv.length, pc(conv.length, quoted) + ' of quoted · ' + pc(conv.length, n) + ' overall', '#DFF3E6', '#0B5D2A', 100, 'so')}${box('Lost', lost.length, pc(lost.length, quoted) + ' of quoted', '#F2E3E1', '#8A1C10', 90, 'lost', why(lost))}${box('Awaiting reply', wait.length, pc(wait.length, quoted) + ' of quoted · customer not replied', '#FFF4DE', '#7A4B00', 110, 'quoted')}</div>
     </div>
-    <p class="small muted" style="margin:8px 0 0;text-align:center">Converted = order received or sales order in SAP · Lost = rejected after a quotation · Regret = closed without a quotation. Click a box to list those enquiries.</p>`
+    <p class="small muted" style="margin:8px 0 0;text-align:center">Converted = order received or sales order in SAP · Lost = rejected after a quotation · Regret = closed without a quotation. Point at Regret or Lost (ⓘ) to see the reasons · click a box to list those enquiries.</p>`
     : '<p class="small muted" style="margin:0">No enquiries for this choice in the period.</p>';
-  [...el.querySelectorAll('[data-fst]')].forEach(b => b.onclick = () => { const sel = $('#mSt'); if (!sel) return; sel.value = b.dataset.fst; sel.dispatchEvent(new Event('change')); $('#mL')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+  [...el.querySelectorAll('[data-fst]')].forEach(b => b.onclick = e => { if (e.target.closest('.fpop')) return; const sel = $('#mSt'); if (!sel) return; sel.value = b.dataset.fst; sel.dispatchEvent(new Event('change')); $('#mL')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
 }

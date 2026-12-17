@@ -643,7 +643,7 @@ export default route(async (req, res) => {
   if (b.action === 'enq_master') {
     const ist = n => new Date(Date.now() + 330 * 6e4 - n * 864e5).toISOString().slice(0, 10);
     const from = /^\d{4}-\d{2}-\d{2}$/.test(b.from || '') ? b.from : ist(90), to = /^\d{4}-\d{2}-\d{2}$/.test(b.to || '') ? b.to : ist(0);
-    const rows = await sql`SELECT e.id, e.ref, e.enq_date, e.created_at, e.company, e.city, e.source, e.source_detail, e.created_by, e.owner_email, e.status, e.lost_reason,
+    const rows = await sql`SELECT e.id, e.ref, e.enq_date, e.created_at, e.company, e.city, e.source, e.source_detail, e.created_by, e.owner_email, e.status, e.lost_reason, e.reject_note,
         e.total_qty::float AS total_qty, e.quote_value::float AS quote_value, e.order_at, e.card_code, e.sap_status, e.lead_id, l.channel AS lead_channel,
         q.id AS quote_id, q.ref AS quote_ref, q.status AS quote_status, q.total::float AS quote_total, q.quote_date, q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match,
         (SELECT COUNT(*)::int FROM crm_quotes x WHERE x.enquiry_id = e.id AND x.status NOT IN ('draft', 'superseded')) AS n_quotes
