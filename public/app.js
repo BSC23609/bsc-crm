@@ -4660,7 +4660,8 @@ async function adminHist() {
   const draw = d => {
     const r = d.run, k = {}; (d.kinds || []).forEach(x => { k[x.dir + ':' + x.kind] = x.n; });
     const span = r ? (new Date(String(r.date_to).slice(0, 10) + 'T23:59:59+05:30') - new Date(String(r.date_from).slice(0, 10) + 'T00:00:00+05:30')) : 1;
-    const pct = r ? (r.done ? 100 : Math.max(0, Math.min(99, Math.round(100 * (new Date(r.cursor_at) - new Date(String(r.date_from).slice(0, 10) + 'T00:00:00+05:30')) / span)))) : 0;
+    const pct = d.pct != null ? d.pct : r ? (r.done ? 100 : Math.max(0, Math.min(99, Math.round(100 * (new Date(r.cursor_at) - new Date(String(r.date_from).slice(0, 10) + 'T00:00:00+05:30')) / span)))) : 0;
+    const lanes = d.lanes || [];
     $('#adb').innerHTML = `<div class="card"><h2 style="margin:0 0 6px">Mail history <small class="muted">info@ only</small></h2>
       <p class="small muted" style="margin:0 0 10px">Reads every mail in info@bharatsteels.in for the period once: received mails are sorted "customer enquiry or not", sent mails "quotation / regret / other reply". Replies are matched to the enquiry by mail thread (else the customer's address within 45 days). It runs in the background with the 15-minute mail check; keep this page open to make it go faster.</p>
       <div class="toolbar" style="flex-wrap:wrap;gap:8px"><label class="small">From <input type="date" id="hF" value="${esc(r ? String(r.date_from).slice(0, 10) : '2026-01-01')}"></label>
@@ -4669,7 +4670,7 @@ async function adminHist() {
         ${r && !r.done ? `<button class="btn sec" id="hP">${r.paused ? '▶ Resume' : '⏸ Pause'}</button>` : ''}
         <button class="btn" id="hX" ${k['in:enquiry'] ? '' : 'disabled'}>⬇ Download Excel</button></div>
       ${r ? `<div style="margin:10px 0 4px;height:10px;background:#EEF2F6;border-radius:5px;overflow:hidden"><div style="width:${pct}%;height:100%;background:${r.done ? '#1E9E6A' : '#01578C'}"></div></div>
-      <div class="small">${r.done ? `✅ Finished ${fdt(r.finished_at)}` : r.paused ? '⏸ Paused' : `Reading… up to <b>${fdt(r.cursor_at)}</b> (${pct}%)`} · ${num(r.seen).toLocaleString('en-IN')} mails read, ${num(r.checked).toLocaleString('en-IN')} checked by Claude${HRUN ? ' · <b>running from this page</b>' : ''}
+      <div class="small">${r.done ? `✅ Finished ${fdt(r.finished_at)}` : r.paused ? '⏸ Paused' : `Reading… <b>${pct}%</b> done${lanes.length ? ` · ${lanes.filter(l => l.done).length} of ${lanes.length} parts finished, ${lanes.filter(l => l.busy).length} reading now` : ''}`} · ${num(r.seen).toLocaleString('en-IN')} mails read, ${num(r.checked).toLocaleString('en-IN')} checked by Claude${HRUN ? ' · <b>running from this page</b>' : ''}
         ${r.error ? `<div class="err small">Last error: ${esc(r.error)}</div>` : ''}</div>
       <div class="kpis" style="margin-top:10px">
         <div class="kpi"><div class="l">Customer enquiries (mails)</div><div class="v">${(k['in:enquiry'] || 0).toLocaleString('en-IN')}</div><div class="s">received mails sorted as enquiry</div></div>
@@ -4682,10 +4683,16 @@ async function adminHist() {
     $('#hX').onclick = () => histExcel().catch(e => toast(e.message));
   };
   const refresh = async () => draw(await api('/api/crm', { action: 'hist_status' }));
-  const loop = async () => {   // keeps the scan going while this page is open
+  const loop = async () => {   // keeps the scan going while this page is open: 4 parts read side by side
     if (HRUN) return refresh(); HRUN = true;
-    try { for (;;) { if (ADtab !== 'hist' || !$('#hX')) break; const d = await api('/api/crm', { action: 'hist_run' }); if (ADtab === 'hist' && $('#adb')) draw(d); if (!d.run || d.run.done || d.run.paused || (d.tick?.idle && !d.tick?.busy)) break; if (d.tick?.error || d.tick?.busy) await new Promise(s => setTimeout(s, 20000)); } }
-    catch (e) { toast(e.message); } finally { HRUN = false; if (ADtab === 'hist' && $('#hX')) refresh(); }
+    const worker = async n => { await new Promise(s => setTimeout(s, n * 3000));
+      for (let busy = 0; ;) { if (ADtab !== 'hist' || !$('#hX')) break;
+        let d; try { d = await api('/api/crm', { action: 'hist_run' }); } catch (e) { await new Promise(s => setTimeout(s, 15000)); continue; }
+        if (ADtab === 'hist' && $('#adb')) draw(d);
+        if (!d.run || d.run.done || d.run.paused || (d.tick?.idle && !d.tick?.busy)) break;
+        if (d.tick?.busy) { if (++busy > 6) break; await new Promise(s => setTimeout(s, 30000)); } else busy = 0;
+        if (d.tick?.error) await new Promise(s => setTimeout(s, 20000)); } };
+    try { await Promise.all([0, 1, 2, 3].map(worker)); } finally { HRUN = false; if (ADtab === 'hist' && $('#hX')) refresh(); }
   };
   $('#adb').innerHTML = '<div class="empty">Loading…</div>';
   const d = await api('/api/crm', { action: 'hist_status' }); draw(d);

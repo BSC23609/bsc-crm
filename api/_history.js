@@ -31,14 +31,28 @@ export async function histSchema(sql) {
       id INT PRIMARY KEY DEFAULT 1, mailbox TEXT, date_from TEXT, date_to TEXT, cursor_at TIMESTAMPTZ, done BOOLEAN NOT NULL DEFAULT false, paused BOOLEAN NOT NULL DEFAULT false,
       seen INT NOT NULL DEFAULT 0, checked INT NOT NULL DEFAULT 0, started_at TIMESTAMPTZ, finished_at TIMESTAMPTZ, last_run TIMESTAMPTZ, error TEXT, started_by TEXT)`;
   await sql`ALTER TABLE crm_mail_hist_run ADD COLUMN IF NOT EXISTS lock_until TIMESTAMPTZ`;
+  // the period is read in parallel parts ("lanes"), each with its own cursor and lock
+  await sql`CREATE TABLE IF NOT EXISTS crm_mail_hist_lane (lane INT PRIMARY KEY, t_from TIMESTAMPTZ NOT NULL, t_to TIMESTAMPTZ NOT NULL, cursor_at TIMESTAMPTZ NOT NULL,
+      done BOOLEAN NOT NULL DEFAULT false, lock_until TIMESTAMPTZ, seen INT NOT NULL DEFAULT 0)`;
 }
 
+const LANES = 6;
+async function makeLanes(sql, fromIso, toIso) {
+  const a = Math.floor(new Date(fromIso).getTime() / 1000) * 1000, b = new Date(toIso).getTime(), step = Math.max(1000, Math.ceil((b - a) / LANES / 1000) * 1000);
+  await sql`DELETE FROM crm_mail_hist_lane`;
+  for (let i = 0; i < LANES; i++) {
+    const f = new Date(a + i * step), t = new Date(Math.min(b, a + (i + 1) * step) - (i < LANES - 1 ? 1000 : 0));
+    if (f.getTime() > b) break;
+    await sql`INSERT INTO crm_mail_hist_lane (lane, t_from, t_to, cursor_at) VALUES (${i}, ${f.toISOString()}, ${t.toISOString()}, ${f.toISOString()})`;
+  }
+}
 export async function histStart(sql, { from, to, by }) {
   await histSchema(sql);
   await sql`INSERT INTO crm_mail_hist_run (id, mailbox, date_from, date_to, cursor_at, done, paused, seen, checked, started_at, finished_at, last_run, error, started_by)
     VALUES (1, ${BOX()}, ${from}, ${to}, ${from + 'T00:00:00+05:30'}, false, false, 0, 0, now(), null, null, null, ${by})
     ON CONFLICT (id) DO UPDATE SET mailbox = EXCLUDED.mailbox, date_from = EXCLUDED.date_from, date_to = EXCLUDED.date_to, cursor_at = EXCLUDED.cursor_at,
       done = false, paused = false, seen = 0, checked = 0, started_at = now(), finished_at = null, last_run = null, error = null, started_by = EXCLUDED.started_by`;
+  await makeLanes(sql, from + 'T00:00:00+05:30', to + 'T23:59:59+05:30');
 }
 
 async function verdict(m, dir, body, files) {
@@ -82,23 +96,29 @@ export async function histTick({ budgetMs = 200000 } = {}) {
   const sql = getSql(), t0 = Date.now(); await histSchema(sql);
   const [run] = await sql`SELECT * FROM crm_mail_hist_run WHERE id = 1`;
   if (!run || run.done || run.paused) return { idle: true, done: !!run?.done, paused: !!run?.paused };
-  // one runner at a time (the 15-minute job and an open Admin page would otherwise read the same mails twice)
-  const [got] = await sql`UPDATE crm_mail_hist_run SET lock_until = now() + ${Math.ceil(budgetMs / 1000) + 90} * interval '1 second'
-    WHERE id = 1 AND (lock_until IS NULL OR lock_until < now()) RETURNING id`;
-  if (!got) return { busy: true };
-  try { return await tickBody(sql, run, budgetMs, t0); } finally { await sql`UPDATE crm_mail_hist_run SET lock_until = null WHERE id = 1`.catch(() => null); }
+  // a run started before lanes existed: split what is left of it into lanes
+  const [nl] = await sql`SELECT COUNT(*)::int AS n FROM crm_mail_hist_lane`;
+  if (!nl.n) await makeLanes(sql, new Date(run.cursor_at).toISOString(), new Date(String(run.date_to).slice(0, 10) + 'T23:59:59+05:30').toISOString()).catch(() => null);
+  // take a free lane (each lane is read by one runner at a time)
+  const [lane] = await sql`UPDATE crm_mail_hist_lane SET lock_until = now() + ${Math.ceil(budgetMs / 1000) + 90} * interval '1 second'
+    WHERE lane = (SELECT lane FROM crm_mail_hist_lane WHERE NOT done AND (lock_until IS NULL OR lock_until < now()) ORDER BY lane LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`;
+  if (!lane) {
+    const [left] = await sql`SELECT COUNT(*)::int AS n FROM crm_mail_hist_lane WHERE NOT done`;
+    if (!left.n) { await sql`UPDATE crm_mail_hist_run SET done = true, finished_at = COALESCE(finished_at, now()) WHERE id = 1`; return { idle: true, done: true }; }
+    return { busy: true };
+  }
+  try { return await tickBody(sql, run, lane, budgetMs, t0); } finally { await sql`UPDATE crm_mail_hist_lane SET lock_until = null WHERE lane = ${lane.lane}`.catch(() => null); }
 }
-async function tickBody(sql, run0, budgetMs, t0) {
-  const [run] = await sql`SELECT * FROM crm_mail_hist_run WHERE id = 1`;   // fresh cursor, after the lock
-  const box = run.mailbox, end = new Date(String(run.date_to).slice(0, 10) + 'T23:59:59+05:30'), staff = await signerNames(sql);
-  let cursor = new Date(run.cursor_at), checked = 0;
+async function tickBody(sql, run, lane, budgetMs, t0) {
+  const box = run.mailbox, end = new Date(lane.t_to), staff = await signerNames(sql);
+  let cursor = new Date(lane.cursor_at), checked = 0;
   try {
     while (Date.now() - t0 < budgetMs) {
       const url = `/users/${encodeURIComponent(box)}/messages?$filter=receivedDateTime ge ${cursor.toISOString()} and receivedDateTime le ${end.toISOString()}&$orderby=receivedDateTime asc&$top=80`
         + `&$select=id,internetMessageId,conversationId,subject,from,toRecipients,receivedDateTime,sentDateTime,hasAttachments,bodyPreview,uniqueBody`;
       const page = await graph(url, { Prefer: 'outlook.body-content-type="text"' });
       const list = page.value || [];
-      if (!list.length) { await sql`UPDATE crm_mail_hist_run SET done = true, finished_at = now(), cursor_at = ${end.toISOString()} WHERE id = 1`; break; }
+      if (!list.length) { await sql`UPDATE crm_mail_hist_lane SET done = true, cursor_at = ${end.toISOString()} WHERE lane = ${lane.lane}`; break; }
       const have = new Set((await sql`SELECT msg_id FROM crm_mail_hist WHERE msg_id = ANY(${list.map(m => m.internetMessageId || m.id)})`).map(r => r.msg_id));
       const todo = [];
       for (const m of list) {
@@ -131,9 +151,10 @@ async function tickBody(sql, run0, budgetMs, t0) {
       const lastAt = new Date(list[list.length - 1].receivedDateTime);
       // move on; when a whole page shares one second, step past it
       cursor = lastAt > cursor ? lastAt : new Date(cursor.getTime() + 1000);
-      await sql`UPDATE crm_mail_hist_run SET cursor_at = ${cursor.toISOString()}, seen = seen + ${todo.length}, checked = checked + ${checked}, last_run = now(), error = null WHERE id = 1`;
+      await sql`UPDATE crm_mail_hist_lane SET cursor_at = ${cursor.toISOString()}, seen = seen + ${todo.length} WHERE lane = ${lane.lane}`;
+      await sql`UPDATE crm_mail_hist_run SET seen = seen + ${todo.length}, checked = checked + ${checked}, last_run = now(), error = null WHERE id = 1`;
       checked = 0;
-      if (list.length < 80) { await sql`UPDATE crm_mail_hist_run SET done = true, finished_at = now() WHERE id = 1`; break; }
+      if (list.length < 80) { await sql`UPDATE crm_mail_hist_lane SET done = true WHERE lane = ${lane.lane}`; break; }
     }
   } catch (e) {
     await sql`UPDATE crm_mail_hist_run SET error = ${String(e.message || e).slice(0, 300)}, last_run = now() WHERE id = 1`;
@@ -146,7 +167,14 @@ export async function histStatus(sql) {
   await histSchema(sql);
   const [run] = await sql`SELECT * FROM crm_mail_hist_run WHERE id = 1`;
   const kinds = await sql`SELECT dir, kind, COUNT(*)::int AS n FROM crm_mail_hist GROUP BY dir, kind ORDER BY dir, kind`;
-  return { run: run || null, kinds };
+  const lanes = await sql`SELECT lane, t_from, t_to, cursor_at, done, seen, (lock_until > now()) AS busy FROM crm_mail_hist_lane ORDER BY lane`;
+  let pct = run?.done ? 100 : 0;
+  if (run && !run.done && lanes.length) {
+    const a = new Date(String(run.date_from).slice(0, 10) + 'T00:00:00+05:30').getTime(), b = new Date(String(run.date_to).slice(0, 10) + 'T23:59:59+05:30').getTime(), l0 = new Date(lanes[0].t_from).getTime();
+    const doneMs = (l0 - a) + lanes.reduce((x, l) => x + (l.done ? new Date(l.t_to) - new Date(l.t_from) : new Date(l.cursor_at) - new Date(l.t_from)), 0);
+    pct = Math.max(0, Math.min(99, Math.round(100 * doneMs / (b - a))));
+  }
+  return { run: run || null, kinds, lanes, pct };
 }
 
 // the enquiry list: one row per enquiry thread, with what we sent back
