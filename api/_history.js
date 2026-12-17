@@ -11,6 +11,8 @@ const env = (...n) => { for (const k of n) if (process.env[k]) return process.en
 const OWN = ['bharatsteels.in', 'metfraa.com', 'crayonroofings.com', 'thebharatsteelgroup.com', 'vestrics.com', 'g2steel.in'];
 const dom = e => String(e || '').toLowerCase().split('@')[1] || '';
 const own = e => { const d = dom(e); return OWN.some(o => d === o || d.endsWith('.' + o)); };
+// text safe for Postgres: no NUL bytes, no half emoji (lone surrogates)
+const safe = (v, n) => { const t = clean(String(v ?? '').replace(/\u0000/g, '').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, ''), n); return t ? t.replace(/[\uD800-\uDBFF]$/, '') : t; };
 const BOX = () => (env('MAIL_MAILBOX') || 'info@bharatsteels.in').toLowerCase();
 
 // quick filters before Claude (cheap): mails that clearly are not enquiries / quotations are not sent to Claude
@@ -141,11 +143,11 @@ async function tickBody(sql, run, lane, budgetMs, t0) {
             if (x.keep) { v = await verdict(m, x.dir, body, files); checked++; }
           }
           const kind = x.keep ? (v?.kind || 'unsorted') : 'skipped';
-          await sql`INSERT INTO crm_mail_hist (msg_id, graph_id, conv_id, dir, at, from_addr, from_name, to_addrs, subject, preview, files, kind, customer, items, reason, signer, checked)
-            VALUES (${x.mid}, ${m.id}, ${m.conversationId || null}, ${x.dir}, ${m.receivedDateTime || m.sentDateTime}, ${x.from}, ${clean(m.from?.emailAddress?.name || '', 160) || null},
-              ${x.to.join(', ')}, ${clean(m.subject, 300)}, ${clean(body, 500)}, ${files.join(', ') || null}, ${kind}, ${clean(v?.customer || '', 200) || null},
-              ${clean(v?.items || '', 400) || null}, ${clean(v?.reason || '', 300) || null}, ${x.dir === 'out' && v && v.kind !== 'other' ? signer(body, staff) : null}, ${!!v})
-            ON CONFLICT (msg_id) DO NOTHING`;
+          try { await sql`INSERT INTO crm_mail_hist (msg_id, graph_id, conv_id, dir, at, from_addr, from_name, to_addrs, subject, preview, files, kind, customer, items, reason, signer, checked)
+            VALUES (${safe(x.mid, 500)}, ${m.id}, ${m.conversationId || null}, ${x.dir}, ${m.receivedDateTime || m.sentDateTime}, ${safe(x.from, 300)}, ${safe(m.from?.emailAddress?.name || '', 160) || null},
+              ${safe(x.to.join(', '), 2000)}, ${safe(m.subject, 300)}, ${safe(body, 500)}, ${safe(files.join(', '), 1000) || null}, ${kind}, ${safe(v?.customer || '', 200) || null},
+              ${safe(v?.items || '', 400) || null}, ${safe(v?.reason || '', 300) || null}, ${x.dir === 'out' && v && v.kind !== 'other' ? signer(body, staff) : null}, ${!!v})
+            ON CONFLICT (msg_id) DO NOTHING`; } catch (err) { console.error('mail history row', x.mid, err.message); }
         }));
       }
       const lastAt = new Date(list[list.length - 1].receivedDateTime);
