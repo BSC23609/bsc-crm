@@ -6,6 +6,7 @@ import { route, send, getSql, query, readBody, loadConfig, clientIp } from './_l
 import { handleWati, handleWeb, handleGads } from './_leads.js';
 import { runMailSync } from './_mail.js';
 import { runOutsideScan } from './_outside.js';
+import { histTick } from './_history.js';
 import { runReminders } from './_reminders.js';
 import { quotePdfFor } from './_quotes.js';
 import { quotePdf } from './_quote_pdf.js';
@@ -127,6 +128,8 @@ export default route(async (req, res) => {
     // then staff Sent Items for quotations sent straight from Outlook (Admin → Outside quotes)
     // campaign emails waiting to go out (about 28 a minute): sent alongside, in the background
     waitUntil((async () => { const sq = getSql(); await campSchema(sq); return campTick(sq, 230000); })().catch(e => console.error('campaign tick', e)));
+    // Admin → Mail history: a one-time scan of a past period, a slice each run until it is done (nothing to do once finished)
+    waitUntil(histTick({ budgetMs: 170000 }).catch(e => console.error('mail history', e)));
     const run = runMailSync({ budgetMs: 200000, who: 'schedule' }).then(async r => { try { r.outside = await runOutsideScan({ budgetMs: 60000 }); } catch (e) { r.outside = { error: e.message }; } return r; });
     if (query(req).get('wait')) return send(res, 200, { ...(await run), reminders: rem });
     waitUntil(run.catch(() => {}));

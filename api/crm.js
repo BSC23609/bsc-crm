@@ -6,6 +6,7 @@ let tripReady = null, campReady = null;
 // Activities & follow-ups, leads pipeline, dashboard.
 import { claudeMessages } from './_ai.js';
 import { runOutsideScan, markOutsideQuoted } from './_outside.js';
+import { histStart, histTick, histStatus, histReport } from './_history.js';
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES, isBroker, isBrokerKey, brokerOwner } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendCustomerRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
@@ -418,6 +419,19 @@ export default route(async (req, res) => {
     return send(res, 200, { ok: true });
   }
   /* ---------- Quotations sent outside the CRM (admin only) ---------- */
+  /* ---------- Mail history (admin): one-time scan of info@ for a past period → enquiries quoted / regretted by mail ---------- */
+  if (['hist_status', 'hist_start', 'hist_run', 'hist_pause', 'hist_report'].includes(b.action)) {
+    if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
+    if (b.action === 'hist_start') {
+      const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+      if (!ok(b.from) || !ok(b.to) || b.from > b.to) throw fail(400, 'Pick a valid From and To date');
+      await histStart(sql, { from: b.from, to: b.to, by: me.email }); await audit(me.email, 'hist_start', { from: b.from, to: b.to });
+    }
+    if (b.action === 'hist_pause') await sql`UPDATE crm_mail_hist_run SET paused = ${!!b.paused} WHERE id = 1`;
+    if (b.action === 'hist_run') return send(res, 200, { tick: await histTick({ budgetMs: 80000 }), ...(await histStatus(sql)) });
+    if (b.action === 'hist_report') return send(res, 200, await histReport(sql));
+    return send(res, 200, await histStatus(sql));
+  }
   if (b.action === 'outside_list') {
     if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
     // default: from 1 Dec 2026, when the team started using the CRM (OUTSIDE_FROM to change)

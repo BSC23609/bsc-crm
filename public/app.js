@@ -3522,8 +3522,9 @@ async function viewAdmin() {
   loading();
   const [u, c] = await Promise.all([api('/api/users', { action: 'list' }), api('/api/users', { action: 'config' })]);
   const cfg = c.config, slpOpts = u.slps.map(s => [s.slp_code, `${s.slp_name || 'Code ' + s.slp_code} (${s.customers})`]);
-  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['web', 'Website & Google Ads'], ['quote', 'Quotation'], ['weights', 'SAP item weights'], ['dlog', 'Delivery log'], ['outside', 'Quotes outside CRM'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
+  $('#main').innerHTML = `<h1 class="pg">Admin</h1><div class="tabs">${[['users', 'Users'], ['settings', 'Settings'], ['wati', 'WATI (WhatsApp)'], ['web', 'Website & Google Ads'], ['quote', 'Quotation'], ['weights', 'SAP item weights'], ['dlog', 'Delivery log'], ['outside', 'Quotes outside CRM'], ['hist', 'Mail history'], ['log', 'Activity log']].map(([k, l]) => `<button data-ad="${k}" class="${ADtab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adb"></div>`;
   $$('[data-ad]').forEach(b => b.onclick = () => { ADtab = b.dataset.ad; viewAdmin(); });
+  if (ADtab === 'hist') return adminHist();
   if (ADtab === 'outside') {   // quotations staff sent straight from Outlook instead of through the CRM (found in their Sent Items)
     const F = S.oqF || (S.oqF = { from: '', to: '', staff: '', show: 'open' });
     const load = async () => {
@@ -4651,4 +4652,81 @@ function funnelDraw(el, rows) {
     <p class="small muted" style="margin:8px 0 0;text-align:center">Converted = order received or sales order in SAP · Lost = rejected after a quotation · Regret = closed without a quotation. Point at Regret or Lost (ⓘ) to see the reasons · click a box to list those enquiries.</p>`
     : '<p class="small muted" style="margin:0">No enquiries for this choice in the period.</p>';
   [...el.querySelectorAll('[data-fst]')].forEach(b => b.onclick = e => { if (e.target.closest('.fpop')) return; const sel = $('#mSt'); if (!sel) return; sel.value = b.dataset.fst; sel.dispatchEvent(new Event('change')); $('#mL')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+}
+
+/* Admin → Mail history: one-time scan of info@ for a past period → how many enquiries came by mail and how many were quoted / regretted */
+let HRUN = false;
+async function adminHist() {
+  const draw = d => {
+    const r = d.run, k = {}; (d.kinds || []).forEach(x => { k[x.dir + ':' + x.kind] = x.n; });
+    const span = r ? (new Date(String(r.date_to).slice(0, 10) + 'T23:59:59+05:30') - new Date(String(r.date_from).slice(0, 10) + 'T00:00:00+05:30')) : 1;
+    const pct = r ? (r.done ? 100 : Math.max(0, Math.min(99, Math.round(100 * (new Date(r.cursor_at) - new Date(String(r.date_from).slice(0, 10) + 'T00:00:00+05:30')) / span)))) : 0;
+    $('#adb').innerHTML = `<div class="card"><h2 style="margin:0 0 6px">Mail history <small class="muted">info@ only</small></h2>
+      <p class="small muted" style="margin:0 0 10px">Reads every mail in info@bharatsteels.in for the period once: received mails are sorted "customer enquiry or not", sent mails "quotation / regret / other reply". Replies are matched to the enquiry by mail thread (else the customer's address within 45 days). It runs in the background with the 15-minute mail check; keep this page open to make it go faster.</p>
+      <div class="toolbar" style="flex-wrap:wrap;gap:8px"><label class="small">From <input type="date" id="hF" value="${esc(r ? String(r.date_from).slice(0, 10) : '2026-01-01')}"></label>
+        <label class="small">To <input type="date" id="hT" value="${esc(r ? String(r.date_to).slice(0, 10) : '2026-12-05')}"></label>
+        <button class="btn sec" id="hGo">${r ? 'Start again for these dates' : 'Start scan'}</button><span class="sp"></span>
+        ${r && !r.done ? `<button class="btn sec" id="hP">${r.paused ? '▶ Resume' : '⏸ Pause'}</button>` : ''}
+        <button class="btn" id="hX" ${k['in:enquiry'] ? '' : 'disabled'}>⬇ Download Excel</button></div>
+      ${r ? `<div style="margin:10px 0 4px;height:10px;background:#EEF2F6;border-radius:5px;overflow:hidden"><div style="width:${pct}%;height:100%;background:${r.done ? '#1E9E6A' : '#01578C'}"></div></div>
+      <div class="small">${r.done ? `✅ Finished ${fdt(r.finished_at)}` : r.paused ? '⏸ Paused' : `Reading… up to <b>${fdt(r.cursor_at)}</b> (${pct}%)`} · ${num(r.seen).toLocaleString('en-IN')} mails read, ${num(r.checked).toLocaleString('en-IN')} checked by Claude${HRUN ? ' · <b>running from this page</b>' : ''}
+        ${r.error ? `<div class="err small">Last error: ${esc(r.error)}</div>` : ''}</div>
+      <div class="kpis" style="margin-top:10px">
+        <div class="kpi"><div class="l">Customer enquiries (mails)</div><div class="v">${(k['in:enquiry'] || 0).toLocaleString('en-IN')}</div><div class="s">received mails sorted as enquiry</div></div>
+        <div class="kpi"><div class="l">Quotation mails sent</div><div class="v">${(k['out:quotation'] || 0).toLocaleString('en-IN')}</div></div>
+        <div class="kpi"><div class="l">Regret mails sent</div><div class="v">${(k['out:regret'] || 0).toLocaleString('en-IN')}</div></div>
+        <div class="kpi"><div class="l">Other replies</div><div class="v">${(k['out:reply'] || 0).toLocaleString('en-IN')}</div></div></div>
+      <p class="small muted" style="margin:6px 0 0">Counts here are mails; the Excel counts enquiries (a thread with several mails counts once) and what was sent back for each.</p>` : ''}</div>`;
+    $('#hGo').onclick = async () => { if (r && !confirm('Start again? What was read so far stays; the scan restarts from the From date (mails already read are not read twice).')) return; await api('/api/crm', { action: 'hist_start', from: $('#hF').value, to: $('#hT').value }); loop(); };
+    if ($('#hP')) $('#hP').onclick = async () => { await api('/api/crm', { action: 'hist_pause', paused: !r.paused }); refresh(); };
+    $('#hX').onclick = () => histExcel().catch(e => toast(e.message));
+  };
+  const refresh = async () => draw(await api('/api/crm', { action: 'hist_status' }));
+  const loop = async () => {   // keeps the scan going while this page is open
+    if (HRUN) return refresh(); HRUN = true;
+    try { for (;;) { if (ADtab !== 'hist' || !$('#hX')) break; const d = await api('/api/crm', { action: 'hist_run' }); if (ADtab === 'hist' && $('#adb')) draw(d); if (!d.run || d.run.done || d.run.paused || d.tick?.idle) break; if (d.tick?.error) await new Promise(s => setTimeout(s, 20000)); } }
+    catch (e) { toast(e.message); } finally { HRUN = false; if (ADtab === 'hist' && $('#hX')) refresh(); }
+  };
+  $('#adb').innerHTML = '<div class="empty">Loading…</div>';
+  const d = await api('/api/crm', { action: 'hist_status' }); draw(d);
+  if (d.run && !d.run.done && !d.run.paused) loop();
+}
+async function histExcel() {
+  toast('Building the Excel…');
+  const d = await api('/api/crm', { action: 'hist_report' });
+  const e = d.enquiries, r = d.run, X = await excel(), wb = new X.Workbook();
+  const NAVY = 'FF0A2B66', BLUE = 'FF01578C', LIGHT = 'FFF4F6F8';
+  const head = (ws, row, cols) => { const hr = ws.getRow(row); cols.forEach((c, i) => { const cell = hr.getCell(i + 1); cell.value = c; cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } }; cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }; }); hr.height = 30; };
+  const ist = t => t ? new Date(new Date(t).getTime() + 330 * 6e4) : null, mkey = t => ist(t).toISOString().slice(0, 7);
+  const title = `info@bharatsteels.in — mail enquiries ${fdate(String(r.date_from).slice(0, 10))} to ${fdate(String(r.date_to).slice(0, 10))}${r.done ? '' : ' (scan not finished — partial)'}`;
+  // Summary by month
+  const s = wb.addWorksheet('Summary', { views: [{ state: 'frozen', ySplit: 3 }] });
+  s.mergeCells(1, 1, 1, 8); s.getCell(1, 1).value = title; s.getCell(1, 1).font = { bold: true, size: 13, color: { argb: NAVY } }; s.getRow(1).height = 22;
+  s.mergeCells(2, 1, 2, 8); s.getCell(2, 1).value = 'Read from the mails themselves (sorted by Claude); a thread with several mails counts as one enquiry. Quoted % = quoted ÷ enquiries.'; s.getCell(2, 1).font = { italic: true, size: 9, color: { argb: 'FF667085' } };
+  head(s, 3, ['Month', 'Enquiries', 'Quoted', 'Regret', 'Replied, no quote', 'No reply found', 'Quoted %', 'Regret %']);
+  const months = [...new Set(e.map(x => mkey(x.at)))].sort();
+  months.forEach((m, i) => { const L = e.filter(x => mkey(x.at) === m), rr = 4 + i, c = o => L.filter(x => x.outcome === o).length;
+    const row = s.getRow(rr); row.values = [new Date(m + '-01T00:00:00Z'), L.length, c('Quoted'), c('Regret'), c('Replied, no quote'), c('No reply found'), { formula: `IF(B${rr}=0,"",C${rr}/B${rr})` }, { formula: `IF(B${rr}=0,"",D${rr}/B${rr})` }];
+    row.getCell(1).numFmt = 'mmm yyyy'; row.getCell(7).numFmt = '0%'; row.getCell(8).numFmt = '0%';
+    if (i % 2) for (let j = 1; j <= 8; j++) row.getCell(j).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT } }; });
+  const tr = 4 + months.length, t = s.getRow(tr);
+  t.values = ['Total', ...['B', 'C', 'D', 'E', 'F'].map(c => ({ formula: `SUM(${c}4:${c}${tr - 1})` })), { formula: `IF(B${tr}=0,"",C${tr}/B${tr})` }, { formula: `IF(B${tr}=0,"",D${tr}/B${tr})` }];
+  for (let j = 1; j <= 8; j++) { const c = t.getCell(j); c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: BLUE } }; }
+  t.getCell(7).numFmt = '0%'; t.getCell(8).numFmt = '0%';
+  [12, 11, 10, 10, 14, 14, 10, 10].forEach((w, i) => { s.getColumn(i + 1).width = w; });
+  if (months.length) s.addConditionalFormatting({ ref: `G4:G${tr - 1}`, rules: [{ type: 'dataBar', cfvo: [{ type: 'num', value: 0 }, { type: 'num', value: 1 }], color: { argb: 'FF1E9E6A' } }] });
+  // Enquiry log
+  const w = wb.addWorksheet('Enquiry log', { views: [{ state: 'frozen', ySplit: 1 }] });
+  const cols = [['S.No', 6], ['Received', 17], ['Customer', 30], ['From (mail)', 28], ['Subject', 40], ['Items asked', 36], ['Outcome', 16], ['Quoted on', 17], ['Quoted by', 18], ['Regret on', 17], ['Regret by', 18], ['Regret reason', 30], ['Replied on', 17]];
+  head(w, 1, cols.map(c => c[0])); cols.forEach((c, i) => { w.getColumn(i + 1).width = c[1]; });
+  const OC = { Quoted: 'FFDFF3E6', Regret: 'FFF2E3E1', 'Replied, no quote': 'FFFFF4DE', 'No reply found': 'FFEEF2F6' };
+  e.forEach((x, i) => { const row = w.getRow(2 + i);
+    row.values = [i + 1, ist(x.at), x.customer || x.from_name || '', x.from_addr || '', x.subject || '', x.items || '', x.outcome, ist(x.quote_at), x.quote_by || '', ist(x.regret_at), x.regret_by || '', x.regret_reason || '', ist(x.reply_at)];
+    [2, 8, 10, 13].forEach(j => { row.getCell(j).numFmt = 'dd-mmm-yyyy hh:mm'; });
+    row.getCell(7).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: OC[x.outcome] } }; row.getCell(7).font = { bold: true }; });
+  w.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
+  const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  a.download = `info-mail-enquiries-${String(r.date_from).slice(0, 10)}-to-${String(r.date_to).slice(0, 10)}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
