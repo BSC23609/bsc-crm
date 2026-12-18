@@ -31,6 +31,7 @@ const isPortal = d => PORTALS.some(o => d === o || d.endsWith('.' + o));
 
 /* ---------------- Microsoft Graph ---------------- */
 let tok = null;
+export async function graphToken() { return token(); }
 async function token() {
   if (tok && tok.exp > Date.now() + 60000) return tok.value;
   const g = G();

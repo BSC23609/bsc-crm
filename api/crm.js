@@ -7,6 +7,8 @@ let tripReady = null, campReady = null;
 import { claudeMessages } from './_ai.js';
 import { runOutsideScan, markOutsideQuoted } from './_outside.js';
 import { histStart, histTick, histStatus, histReport, histSales } from './_history.js';
+import { exportRegister, registerStatus, buildRegister } from './_register.js';
+import { waitUntil as regWait } from '@vercel/functions';
 import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES, isBroker, isBrokerKey, brokerOwner } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendCustomerRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
@@ -87,6 +89,18 @@ export default route(async (req, res) => {
   const me = await needUser(req, { broker: true });
   const b = await readBody(req);
   const sql = getSql();
+  // Enquiry Register (OneDrive Excel): rewrite it shortly after any enquiry / quotation change (at most once a minute; the 15-minute job catches the rest)
+  const act = String(b.action || '');
+  if (/^(enq_|quote_|lead_forward|mail_enq|mail_regret|mail_reread|mail_quote_draft|mail_po|outside_enq_quoted)/.test(act) && !/(_get|_list|_files|_master|_ocr|_calc|_sap_items|_file_add)$/.test(act)) {
+    try { regWait(new Promise(r => res.once('finish', r)).then(() => new Promise(r => setTimeout(r, 1500))).then(() => exportRegister({ minGapMs: 45000 })).catch(e => console.error('register', e))); } catch { /* local dev */ }
+  }
+  /* ---------- Enquiry Register (admin): status, write now, download ---------- */
+  if (['register_status', 'register_export', 'register_download'].includes(act)) {
+    if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
+    if (act === 'register_export') return send(res, 200, { result: await exportRegister({ force: true }), status: await registerStatus(sql) });
+    if (act === 'register_download') { const { buffer, rows } = await buildRegister(sql); return send(res, 200, { rows, b64: buffer.toString('base64') }); }
+    return send(res, 200, await registerStatus(sql));
+  }
   // Field-visit trips (fuel km) — not for "own leads only" accounts
   if (String(b.action || '').startsWith('trip_') && !isBroker(me)) {
     tripReady ||= tripSchema(sql).catch(e => { tripReady = null; throw e; }); await tripReady;
