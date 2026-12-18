@@ -8,6 +8,15 @@ import { keywordSort, pickOwner } from './_leads.js';
 import { sendEnquiryAssigned } from './_notify.js';
 
 const UNITS = ['MT', 'Kg', 'Nos', 'Sheets', 'Coils', 'Mtr'];
+// a mail subject as a request key: its RFQ / PR / indent numbers (e.g. ARYRFQ/002179/2026) and the plain subject words
+export function subjKey(subject) {
+  const t = String(subject || '');
+  if (!t.trim()) return null;
+  const refs = [...new Set((t.toUpperCase().match(/[A-Z0-9]+(?:[\/][A-Z0-9]+)+/g) || []).filter(r => /\d/.test(r) && r.length >= 6 && !/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(r)))];
+  const text = t.toLowerCase().replace(/^\s*((re|fw|fwd|reminder|gentle reminder|rfq reminder mail|rfq details|urgent)\s*[:\-–]\s*)+/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  return { refs, text };
+}
+export const sameRequest = (a, b) => !!(a && b) && (a.refs.length && b.refs.length ? a.refs.some(r => b.refs.includes(r)) : !!a.text && a.text === b.text);
 const d10 = col => `right(regexp_replace(coalesce(${col}, ''), '\\D', '', 'g'), 10)`;
 
 // a mail, possibly forwarded by a B2B portal (IndiaMART, BildMart, TradeIndia…): IndiaMART has its own source, the rest are Email "via <portal>"
@@ -125,15 +134,32 @@ export async function autoEnquiry(sql, cfg, x) {
   const stamp = x.at ? new Date(x.at) : new Date();
   const stampTxt = new Date(stamp.getTime() + 5.5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
 
-  // already an open enquiry for this customer contact? add to it
+  // already an open enquiry for this customer contact? add to it — for mails only when it is the SAME request (Dec 2026):
+  // same RFQ / PR number or same subject (a reminder, reply or revision). A new RFQ from the same company (another plant or buyer)
+  // with its own items is its own enquiry — before this, every Ramco plant's RFQ piled into one enquiry and items past 40 were lost.
+  const mailKey = subjKey(x.subject);
   let open = null;
-  if (x.party_id) [open] = await sql`SELECT e.id, e.ref, e.items, e.remarks FROM crm_mail_party p JOIN crm_enquiries e ON e.id = p.enquiry_id
+  if (x.kind === 'mail' && mailKey) {   // first: the customer's open enquiry for this very request (same RFQ no / subject), wherever it is
+    const dom = (email || '').split('@')[1] || '', co = clean(x.company, 200).toLowerCase();
+    const cands = await sql`SELECT id, ref, items, remarks, mail_subjects, source_detail FROM crm_enquiries WHERE status IN ('received', 'quoted') AND broker IS NULL
+        AND created_at > now() - interval '120 days' AND ((${dom} <> '' AND lower(split_part(email, '@', 2)) = ${dom}) OR (${x.card_code || ''} <> '' AND card_code = ${x.card_code || ''})
+          OR (${co} <> '' AND lower(company) = ${co})) ORDER BY id DESC LIMIT 30`;
+    open = cands.find(o => [...(o.mail_subjects || []), subjKey((String(o.source_detail || '').match(/Mail: (.*)$/) || [])[1] || '')].some(k => sameRequest(k, mailKey))) || null;
+    if (open && x.broker) open = null;
+  }
+  if (!open && x.party_id) [open] = await sql`SELECT e.id, e.ref, e.items, e.remarks FROM crm_mail_party p JOIN crm_enquiries e ON e.id = p.enquiry_id
       WHERE p.id = ${x.party_id} AND e.status IN ('received', 'quoted')`;
   if (!open && x.lead_id) [open] = await sql`SELECT id, ref, items, remarks FROM crm_enquiries WHERE lead_id = ${x.lead_id} AND status IN ('received', 'quoted') ORDER BY id DESC LIMIT 1`;
   if (!open && (phone || email)) {
     const p10 = (phone || '').replace(/\D/g, '').slice(-10);
     [open] = await sql.query(`SELECT id, ref, items, remarks FROM crm_enquiries WHERE status IN ('received', 'quoted') AND created_at > now() - interval '30 days'
       AND (($1 <> '' AND ${d10('phone')} = $1) OR ($2 <> '' AND lower(email) = $2)) ORDER BY id DESC LIMIT 1`, [p10, email || '']);
+  }
+  if (open && x.kind === 'mail' && x.subject) {
+    const realItems = (x.items || []).some(i => !/to be confirmed/i.test(i.product || ''));
+    const [o] = await sql`SELECT mail_subjects, source_detail FROM crm_enquiries WHERE id = ${open.id}`;
+    const keys = [...(o?.mail_subjects || []), subjKey((String(o?.source_detail || '').match(/Mail: (.*)$/) || [])[1] || '')].filter(k => k && (k.refs.length || k.text));
+    if (realItems && !keys.some(k => sameRequest(k, mailKey))) open = null;   // a new request with its own items → its own enquiry
   }
   if (open && x.broker !== undefined) {   // a broker's enquiry is never added to a BSC one (and the other way round)
     const [o] = await sql`SELECT broker FROM crm_enquiries WHERE id = ${open.id}`;
@@ -146,10 +172,11 @@ export async function autoEnquiry(sql, cfg, x) {
     const seen = new Set((open.items || []).map(i => `${i.product}|${i.size}`.toLowerCase()));
     const add = (x.items || []).filter(i => !/to be confirmed/i.test(i.product) && !seen.has(`${i.product}|${i.size}`.toLowerCase()));
     // drop placeholders, and raw JSON text saved as an item by an earlier cut-off mail read
-    const merged = [...(open.items || []).filter(i => !(add.length && (/to be confirmed/i.test(i.product) || /^\s*\[?\s*\{\s*"/.test(String(i.product || ''))))), ...add].slice(0, 40);
+    const merged = [...(open.items || []).filter(i => !(add.length && (/to be confirmed/i.test(i.product) || /^\s*\[?\s*\{\s*"/.test(String(i.product || ''))))), ...add].slice(0, 150);
     const note = remarks ? `${open.remarks ? open.remarks + '\n\n' : ''}[${stampTxt} · ${x.source}] ${remarks}`.slice(-3800) : open.remarks;
     await sql`UPDATE crm_enquiries SET items = ${JSON.stringify(merged)}::jsonb, total_qty = ${totalMt(merged) || null}, remarks = ${note},
-        phone = COALESCE(phone, ${phone}), email = COALESCE(email, ${email}), lead_id = COALESCE(lead_id, ${x.lead_id || null}), updated_at = now() WHERE id = ${open.id}`;
+        phone = COALESCE(phone, ${phone}), email = COALESCE(email, ${email}), lead_id = COALESCE(lead_id, ${x.lead_id || null}),
+        mail_subjects = CASE WHEN ${mailKey ? JSON.stringify(mailKey) : null}::jsonb IS NULL THEN mail_subjects ELSE mail_subjects || ${mailKey ? JSON.stringify(mailKey) : null}::jsonb END, updated_at = now() WHERE id = ${open.id}`;
     if (x.party_id) await sql`UPDATE crm_mail_party SET enquiry_id = ${open.id} WHERE id = ${x.party_id}`;
     if (x.lead_id) await sql`UPDATE crm_leads SET last_inbound_at = now() WHERE id = ${x.lead_id}`.catch(() => null);
     return { id: open.id, ref: open.ref, created: false };
@@ -171,12 +198,12 @@ export async function autoEnquiry(sql, cfg, x) {
     ref = await nextRef(sql, attempt);
     try {
       [{ id }] = await sql`INSERT INTO crm_enquiries (ref, enq_date, company, contact, designation, phone, email, gstin, address, city, state, pincode, source, source_detail,
-          items, total_qty, remarks, status, owner_email, card_code, sap_status, match_basis, suggest_code, lead_id, created_by, stage_log)
+          items, total_qty, remarks, status, owner_email, card_code, sap_status, match_basis, suggest_code, lead_id, created_by, stage_log, mail_subjects)
         VALUES (${ref}, ${enqDate}, ${company}, ${clean(x.contact, 120) || null}, ${clean(x.designation, 100) || null}, ${phone}, ${email}, ${clean(x.gstin, 15).toUpperCase() || null},
           ${clean(x.address, 400) || null}, ${clean(x.city, 80) || null}, ${clean(x.state, 60) || null}, ${(String(x.pincode || '').match(/[1-9][0-9]{5}/) || [null])[0]},
           ${x.source}, ${clean(x.source_detail, 160) || null}, ${JSON.stringify(items)}::jsonb, ${totalMt(items) || null}, ${remarks}, 'received', ${owner},
           ${card}, ${card ? 'existing' : chk.status}, ${chk.basis || null}, ${chk.code || chk.suggest || null}, ${x.lead_id || null}, ${x.by || 'auto'},
-          ${JSON.stringify([{ status: 'received', at: stamp.toISOString(), by: x.by || 'auto' }])}::jsonb) RETURNING id`;
+          ${JSON.stringify([{ status: 'received', at: stamp.toISOString(), by: x.by || 'auto' }])}::jsonb, ${JSON.stringify(mailKey ? [mailKey] : [])}::jsonb) RETURNING id`;
     } catch (e) { if (!/duplicate key/.test(e.message)) throw e; }
   }
   if (!id) return null;

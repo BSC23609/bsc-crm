@@ -379,7 +379,7 @@ async function handle(sql, M, m, stats, opt = {}) {
   // (added to the customer's open enquiry / quote when there is one, else a new enquiry for Varsha, as every info@ mail)
   if (category === 'customer_enquiry' || category === 'customer_order') {
     try {
-      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', ...mailSource(sh.via_portal, base.subject), ...(bk ? { broker: bk.k, owner: await brokerOwner(sql), source_detail: `Via ${String(bk.code || 'VB').toUpperCase().replace(/^BSC-/, '')} (${bk.name || 'VB'})` } : {}),
+      const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', subject: base.subject, ...mailSource(sh.via_portal, base.subject), ...(bk ? { broker: bk.k, owner: await brokerOwner(sql), source_detail: `Via ${String(bk.code || 'VB').toUpperCase().replace(/^BSC-/, '')} (${bk.name || 'VB'})` } : {}),
         company: sh.company, contact: sh.contact, designation: sh.designation, phone: sh.mobile || sh.phone, email: sh.email, gstin: sh.gstin, address: sh.address, city: sh.city,
         state: sh.state, pincode: sh.pincode, card_code: card, items: toItems(sh.products), remarks: [x.summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n'),
         at: base.at, by: 'MAIL', notify: Date.now() - new Date(base.at).getTime() < 2 * 864e5 });

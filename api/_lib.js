@@ -458,6 +458,7 @@ export function ensureSchema() {
       created_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`;
     await sql`CREATE INDEX IF NOT EXISTS crm_enq_owner ON crm_enquiries(owner_email, status)`;
+    await sql`ALTER TABLE crm_enquiries ADD COLUMN IF NOT EXISTS mail_subjects JSONB NOT NULL DEFAULT '[]'::jsonb`;   // request keys of the mails in this enquiry (same-request merging)
     // Stages: received -> quoted | rejected (reason) -> order_received -> bp_created (set automatically when the customer appears in SAP)
     await sql`ALTER TABLE crm_enquiries ADD COLUMN IF NOT EXISTS stage_log JSONB NOT NULL DEFAULT '[]'`;
     await sql`ALTER TABLE crm_enquiries ADD COLUMN IF NOT EXISTS reject_note TEXT`;

@@ -24,7 +24,7 @@ import { runMailSync, mailStatus, mailReady, sapCheck, mailFiles, rereadMail, fr
 import { get as blobGet } from '@vercel/blob';
 import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
-import { autoEnquiry, toItems, enqSource, mailSource, ensureLead, channelOwner } from './_autoenq.js';
+import { autoEnquiry, toItems, enqSource, mailSource, ensureLead, channelOwner, subjKey, sameRequest } from './_autoenq.js';
 import { searchItems, matchItems, itemByCode, itemsByCode, priceOf, sapWeight, SURE, stockSearch, STOCK_TYPES } from './_items.js';
 import { del as blobDel } from '@vercel/blob';
 import { blobReady, blobMode, blobAccess } from './_blob.js';
@@ -1648,6 +1648,41 @@ export default route(async (req, res) => {
     await audit(me.email, 'enq_save', { id, ref, status, owner });
     return send(res, 200, { ok: true, id, ref, sap: chk, notified: notes, lead: leadNote });
   }
+  // one-off (admin): split an enquiry that collected several different mail requests (before the same-request rule, Dec 2026):
+  // the enquiry keeps the items of its own first mail; every other request (other RFQ no / subject) becomes its own enquiry from what was read from that mail
+  if (b.action === 'enq_split') {
+    if (!isAdmin(me)) throw fail(403, 'Admins only');
+    const [e] = await sql`SELECT * FROM crm_enquiries WHERE id = ${Number(b.id) || 0}`;
+    if (!e) throw fail(404, 'No such enquiry');
+    const cfg = await loadConfig(), dom = String(e.email || '').toLowerCase().split('@')[1] || '';
+    const parties = (await sql`SELECT id FROM crm_mail_party WHERE enquiry_id = ${e.id} OR (${e.card_code || ''} <> '' AND card_code = ${e.card_code || ''})
+        OR (${dom} <> '' AND lower(split_part(email, '@', 2)) = ${dom})`).map(r => r.id);
+    const mails = parties.length ? await sql`SELECT m.id, m.party_id, m.received_at, m.subject, m.extracted, m.from_email, p.company, p.contact, p.designation, p.mobile, p.phone, p.email,
+        p.gstin, p.address, p.city, p.state, p.pincode, p.card_code, p.via_portal FROM crm_mail m JOIN crm_mail_party p ON p.id = m.party_id
+        WHERE m.party_id = ANY(${parties}) AND m.category IN ('customer_enquiry', 'customer_order') AND m.received_at >= ${e.created_at}::timestamptz - interval '1 day'
+        ORDER BY m.received_at` : [];
+    const ownKey = subjKey((String(e.source_detail || '').match(/Mail: (.*)$/) || [])[1] || '');
+    const ownMails = mails.filter(m => ownKey && sameRequest(ownKey, subjKey(m.subject))), others = mails.filter(m => !ownMails.includes(m));
+    const key = i => `${i.product}|${i.size}`.toLowerCase();
+    const ownItems = ownMails.flatMap(m => toItems((m.extracted || {}).products || []));
+    const otherKeys = new Set(others.flatMap(m => toItems((m.extracted || {}).products || [])).map(key));
+    const keep = ownItems.length ? [...new Map(ownItems.map(i => [key(i), i])).values()] : (e.items || []).filter(i => !otherKeys.has(key(i)));
+    if (!b.go) return send(res, 200, { preview: true, ref: e.ref, own: ownMails.map(m => m.subject), keep: keep.length, was: (e.items || []).length,
+      split: others.map(m => ({ at: m.received_at, from: m.from_email, subject: m.subject, items: toItems((m.extracted || {}).products || []).length })) });
+    await sql`UPDATE crm_enquiries SET items = ${JSON.stringify(keep)}::jsonb, mail_subjects = ${JSON.stringify(ownKey ? [ownKey] : [])}::jsonb, updated_at = now() WHERE id = ${e.id}`;
+    await sql`UPDATE crm_mail_party SET enquiry_id = NULL WHERE enquiry_id = ${e.id}`;
+    const made = [];
+    for (const m of others) {
+      const x = m.extracted || {};
+      const r = await autoEnquiry(sql, cfg, { party_id: m.party_id, kind: 'mail', subject: m.subject, ...mailSource(m.via_portal, m.subject), company: m.company, contact: m.contact,
+        designation: m.designation, phone: m.mobile || m.phone, email: m.from_email || m.email, gstin: m.gstin, address: m.address, city: m.city, state: m.state, pincode: m.pincode,
+        card_code: m.card_code, items: toItems(x.products || []), at: m.received_at, by: 'MAIL', notify: false, owner: e.owner_email || undefined,
+        remarks: [x.summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n') });
+      made.push({ subject: m.subject, ref: r?.ref, created: r?.created });
+    }
+    await audit(me.email, 'enq_split', { id: e.id, made: made.length });
+    return send(res, 200, { ok: true, ref: e.ref, kept: keep.length, made });
+  }
   if (b.action === 'enq_import') {   // one-off: record past mail / website / Google Ads / WhatsApp enquiries that came before auto-recording
     if (!isAdmin(me)) throw fail(403, 'Admins only');
     const days = Math.min(365, Math.max(1, Number(b.days) || 30)), t0 = Date.now(), cfg = await loadConfig();
@@ -1667,7 +1702,7 @@ export default route(async (req, res) => {
     for (const m of mails) {
       if (Date.now() - t0 > 90000) { out.more = true; break; }
       const x = m.extracted || {};
-      const r = await autoEnquiry(sql, cfg, { party_id: m.party_id, ...mailSource(m.via_portal, m.subject),
+      const r = await autoEnquiry(sql, cfg, { party_id: m.party_id, kind: 'mail', subject: m.subject, ...mailSource(m.via_portal, m.subject),
         company: m.company, contact: m.contact, designation: m.designation, phone: m.mobile || m.phone, email: m.email, gstin: m.gstin, address: m.address, city: m.city,
         state: m.state, pincode: m.pincode, card_code: m.card_code, items: toItems(x.products || m.products), at: m.received_at, by: 'import',
         remarks: [x.summary || m.last_summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n') }).catch(() => null);
