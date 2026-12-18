@@ -2,7 +2,13 @@ import { arStatementPdf } from './_ar_pdf.js';
 import crypto from 'node:crypto';
 import { tripsApi, tripSchema } from './_trips.js';
 import { campaignsApi, campSchema } from './_campaigns.js';
-let tripReady = null, campReady = null;
+let tripReady = null, campReady = null, qnReady = null;
+// notes on a quotation (what was discussed with the customer) — kept per quotation family (base_ref), so revisions share them
+const qnSchema = sql => (qnReady ||= (async () => {
+  await sql`CREATE TABLE IF NOT EXISTS crm_quote_notes (id SERIAL PRIMARY KEY, base_ref TEXT NOT NULL, quote_id INT, how TEXT, note TEXT NOT NULL,
+    created_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+  await sql`CREATE INDEX IF NOT EXISTS crm_quote_notes_b ON crm_quote_notes(base_ref, id)`;
+})().catch(e => { qnReady = null; throw e; }));
 // Activities & follow-ups, leads pipeline, dashboard.
 import { claudeMessages } from './_ai.js';
 import { runOutsideScan, markOutsideQuoted } from './_outside.js';
@@ -765,10 +771,13 @@ export default route(async (req, res) => {
     return send(res, 200, { from, to, rows, so: so[0] });
   }
   if (b.action === 'quote_list') {
+    await qnSchema(sql);
     const rows = await sql`SELECT q.id, q.ref, q.base_ref, q.rev, q.doc_type, q.token, q.enquiry_id, e.ref AS enquiry_ref, q.card_code, q.company, q.contact, q.city, q.quote_date, q.valid_until,
         q.status, q.total::float AS total, q.subtotal::float AS subtotal, q.total_qty::float AS total_qty, q.owner_email, q.sent_at, q.decided_at, q.reject_reason,
         q.viewed_at, COALESCE(q.data_viewed, 0) AS views, q.sent_log, q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at,
-        (SELECT COALESCE(a.follow_up_ts, a.follow_up_at::timestamptz) FROM crm_activities a WHERE a.quote_id = q.id AND NOT a.done ORDER BY a.id DESC LIMIT 1) AS fu_at
+        (SELECT COALESCE(a.follow_up_ts, a.follow_up_at::timestamptz) FROM crm_activities a WHERE a.quote_id = q.id AND NOT a.done ORDER BY a.id DESC LIMIT 1) AS fu_at,
+        (SELECT COUNT(*)::int FROM crm_quote_notes n WHERE n.base_ref = q.base_ref) AS n_notes,
+        (SELECT json_build_object('note', n.note, 'how', n.how, 'by', n.created_by, 'at', n.created_at) FROM crm_quote_notes n WHERE n.base_ref = q.base_ref ORDER BY n.id DESC LIMIT 1) AS last_note
       FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id
       WHERE ${bk}::text IS NULL OR e.broker = ${bk} OR EXISTS (SELECT 1 FROM crm_leads l WHERE l.id = q.lead_id AND l.broker = ${bk})
       ORDER BY q.created_at DESC LIMIT 3000`;
@@ -811,6 +820,26 @@ export default route(async (req, res) => {
         VALUES (${q.card_code}, ${q.lead_id}, ${q.enquiry_id}, ${q.id}, 'call', ${subject}, ${cleanMulti(b.note, 500) || null}, ${d}, ${ts.toISOString()}, ${owner}, ${me.email})`;
     await audit(me.email, 'quote_followup', { id: q.id, ref: q.ref, at: ts.toISOString(), owner });
     return send(res, 200, { ok: true, at: ts.toISOString(), owner, rescheduled: !!open });
+  }
+  if (['quote_notes', 'quote_note_add', 'quote_note_del'].includes(b.action)) {
+    await qnSchema(sql);
+    const [q] = await sql`SELECT id, ref, base_ref FROM crm_quotes WHERE id = ${Number(b.id)}`;
+    if (!q) throw fail(404, 'Quotation not found');
+    const base = q.base_ref || q.ref;
+    if (b.action === 'quote_note_add') {
+      if (!canEdit(me)) throw fail(403, 'Read-only access');
+      const note = cleanMulti(b.note, 2000); if (!note) throw fail(400, 'Write the note');
+      await sql`INSERT INTO crm_quote_notes (base_ref, quote_id, how, note, created_by) VALUES (${base}, ${q.id}, ${clean(b.how, 40) || null}, ${note}, ${me.email || me.key})`;
+    }
+    if (b.action === 'quote_note_del') {
+      const [n] = await sql`SELECT created_by FROM crm_quote_notes WHERE id = ${Number(b.note_id)} AND base_ref = ${base}`;
+      if (!n) throw fail(404, 'Note not found');
+      if (!isAdmin(me) && n.created_by !== (me.email || me.key)) throw fail(403, 'Only the person who wrote it (or an admin) can delete a note');
+      await sql`DELETE FROM crm_quote_notes WHERE id = ${Number(b.note_id)}`;
+    }
+    const notes = await sql`SELECT n.id, n.how, n.note, n.created_by, n.created_at, cq.ref AS quote_ref FROM crm_quote_notes n LEFT JOIN crm_quotes cq ON cq.id = n.quote_id
+      WHERE n.base_ref = ${base} ORDER BY n.id DESC`;
+    return send(res, 200, { ref: q.ref, notes });
   }
   /* ---------- Lead validation: the online-leads owner forwards a new online lead (→ enquiry) or marks it spam / not BSC ---------- */
   if (['lead_forward', 'lead_keep', 'lead_spam', 'lead_notbsc', 'lead_restore', 'lead_regret'].includes(b.action)) {

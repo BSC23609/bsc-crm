@@ -1898,7 +1898,7 @@ async function viewQuotes() {
     // quotations hidden by the Status / Owner filters (e.g. "Handled by" set to another salesperson, or already accepted / revised)
     const hid = d.rows.filter(r => !shown.includes(r) && (!q || norm([r.ref, r.enquiry_ref, r.company, r.contact, r.city, (r.lines || []).map(l => l.description + ' ' + (l.item_code || '')).join(' ')].join(' ')).includes(q)));
     const hidNote = hid.length && (q || QF.owner) ? `<div class="banner small" style="margin-bottom:8px">${hid.length} more quotation${hid.length === 1 ? '' : 's'}${q ? ' matching your search' : ''} ${hid.length === 1 ? 'is' : 'are'} hidden by the ${[QF.stage !== 'all' ? 'Status' : '', QF.owner ? 'Owner (' + esc(staffName(QF.owner)) + ')' : ''].filter(Boolean).join(' / ')} filter${hid.length <= 3 ? ` — ${hid.slice(0, 3).map(r => `<b>${esc(r.ref)}</b> ${esc(r.company)} (${QT_L[r.status] || r.status}, ${esc(staffName(r.owner_email))})`).join('; ')}` : ''}. <a href="#" id="qAllF">Show all</a></div>` : '';
-    $('#qt').innerHTML = hidNote + (shown.length ? `<div class="tw"><table><tr><th>Date</th><th>Quotation</th><th>Company</th><th>Items</th><th class="r">Qty (MT)</th><th class="r">Total (incl. GST)</th><th>Owner</th><th>Status</th><th>Valid until</th><th></th></tr>
+    $('#qt').innerHTML = hidNote + (shown.length ? `<div class="tw"><table><tr><th>Date</th><th>Quotation</th><th>Company</th><th>Items</th><th class="r">Qty (MT)</th><th class="r">Total (incl. GST)</th><th>Owner</th><th>Status</th><th>Valid until</th><th>Notes</th><th></th></tr>
       ${shown.map(r => { const a = age(r); const exp = r.status === 'sent' && r.valid_until && d10(r.valid_until) < today(); return `<tr class="click" data-qid="${r.id}">
         <td class="nowrap">${fdate(r.quote_date)}${r.status === 'sent' && a !== null ? `<div class="small ${a > 7 ? 'err' : 'muted'}">sent ${a}d ago</div>` : ''}${(r.sent_log || []).length ? `<div><a href="#" class="small" data-qlog="${r.id}" title="Send log — WhatsApp and email">📨 ${r.sent_log.length} send${r.sent_log.length > 1 ? 's' : ''}${r.sent_log.some(x => !x.ok) ? ' ⚠️' : ''}</a></div>` : ''}</td>
         <td class="nowrap"><b>${esc(r.ref)}</b>${r.doc_type === 'proforma' ? ' <span class="chip info" title="Proforma Invoice">PI</span>' : ''}${r.enquiry_ref ? `<div class="small muted">${esc(r.enquiry_ref)}</div>` : ''}
@@ -1908,6 +1908,8 @@ async function viewQuotes() {
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
         <td>${canEdit() && ['sent', 'expired', 'accepted', 'rejected'].includes(r.status) ? `<button class="chip ${QT_C[r.status]}" data-qconv="${r.id}" title="Click to mark converted / not converted" style="cursor:pointer;border:1px solid currentColor">${r.status === 'accepted' ? '✓ Converted' : r.status === 'rejected' ? '✗ Not converted' : (QT_L[r.status] || r.status) + ' · Converted? ▾'}</button>` : `<span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>`}${r.so_num ? `<div class="small" title="${esc(r.so_match || '')}" style="color:var(--ok)">✓ SAP SO ${esc(r.so_num)} · ${inrShort(r.so_total)}</div>` : ''}${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}${r.fu_at ? `<div class="small ${new Date(r.fu_at) < new Date() ? 'err' : ''}" title="Follow-up">📅 ${fdt(r.fu_at)}</div>` : ''}</td>
         <td class="nowrap small ${exp ? 'err' : ''}">${fdate(r.valid_until)}</td>
+        <td class="small" style="max-width:220px">${r.last_note ? `<div style="white-space:pre-wrap;max-height:3.9em;overflow:hidden" title="${esc(r.last_note.note)}">${r.last_note.how ? `<b>${esc(r.last_note.how)}:</b> ` : ''}${esc(r.last_note.note)}</div><div class="muted">${esc(staffName(r.last_note.by) || '')} · ${fdt(r.last_note.at)}</div>` : ''}
+          <button class="btn sm sec" data-qnote="${r.id}" style="margin-top:3px" title="What you spoke with the customer">📝 ${r.n_notes ? `Notes (${r.n_notes})` : canEdit() ? 'Add note' : 'Notes'}</button></td>
         <td>${canEdit() && ['sent', 'accepted'].includes(r.status) ? `<button class="btn sm sec" data-qfu="${r.id}" title="Set the date and time to follow up — the quote owner gets a WhatsApp reminder" style="margin-bottom:4px">📅 ${r.fu_at ? 'Follow-up' : 'Fix Follow-up'}</button><br>` : ''}${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
       : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`);
     if ($('#qAllF')) $('#qAllF').onclick = e => { e.preventDefault(); $('#qs').value = 'all'; $('#qo').value = ''; draw(); };
@@ -1918,6 +1920,7 @@ async function viewQuotes() {
       try { await api('/api/crm', { action: 'quote_delete', id: +b.dataset.qdel }); toast(`${b.dataset.ref} deleted`); route(); } catch (err) { toast(err.message, 5000); }
     });
     $$('[data-qfu]').forEach(b => b.onclick = () => quoteFuModal(+b.dataset.qfu));
+    $$('[data-qnote]').forEach(b => b.onclick = e => { e.stopPropagation(); quoteNotesModal(+b.dataset.qnote, () => viewQuotes()); });
     $$('[data-qview]').forEach(b => b.onclick = e => { e.stopPropagation(); quoteViewModal(+b.dataset.qview); });
     $$('[data-qdl]').forEach(b => b.onclick = e => e.stopPropagation());
     $$('[data-qtx]').forEach(b => b.onclick = async e => { e.stopPropagation(); const g = await api('/api/crm', { action: 'quote_get', id: +b.dataset.qtx }); const q = g.quote || g;
@@ -4343,6 +4346,34 @@ async function campaignView(id) {
     ws.getRow(1).eachCell(x => { x.font = { bold: true, color: { argb: 'FFFFFFFF' } }; x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0A2B66' } }; }); ws.views = [{ state: 'frozen', ySplit: 1 }];
     ws.eachRow((row, i) => { if (i > 1 && row.getCell(12).value) row.eachCell(x => x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2F0D9' } }); });
     const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `Campaign - ${c.name.replace(/[^\w -]+/g, '')}.xlsx`; a.click();
+  };
+}
+// Notes on a quotation: what was spoken with the customer (call, WhatsApp, visit …); shared by all revisions of the quotation
+async function quoteNotesModal(id, done) {
+  let d = await api('/api/crm', { action: 'quote_notes', id }), changed = false;
+  const HOW = ['Call', 'WhatsApp', 'Email', 'Visit', 'Meeting', 'Other'];
+  const paint = () => {
+    $('#qnL').innerHTML = d.notes.length ? d.notes.map(n => `<div style="border-bottom:1px solid #EEF2F6;padding:8px 0">
+        <div class="small muted">${n.how ? `<span class="chip info">${esc(n.how)}</span> ` : ''}${esc(staffName(n.created_by) || n.created_by || '')} · ${fdt(n.created_at)}${n.quote_ref && n.quote_ref !== d.ref ? ' · on ' + esc(n.quote_ref) : ''}
+          ${isAdmin() || n.created_by === S.me.email || n.created_by === S.me.key ? ` · <a href="#" data-qnd="${n.id}">delete</a>` : ''}</div>
+        <div style="white-space:pre-wrap;margin-top:3px">${esc(n.note)}</div></div>`).join('') : '<p class="small muted">No notes yet.</p>';
+    $$('[data-qnd]').forEach(a => a.onclick = async e => { e.preventDefault(); if (!confirm('Delete this note?')) return;
+      d = await api('/api/crm', { action: 'quote_note_del', id, note_id: +a.dataset.qnd }); changed = true; paint(); });
+  };
+  modal(`<h2>Notes — ${esc(d.ref)}</h2>
+    ${canEdit() ? `<div class="fg"><div class="f" style="max-width:160px"><label>How</label><select id="qnH">${opts(HOW, 'Call', null)}</select></div></div>
+      <div class="f"><label>What was discussed with the customer</label><textarea id="qnT" rows="4" maxlength="2000" placeholder="e.g. Spoke to Mr. Kumar — asked for ₹500/MT less on ISMC 150, will confirm by Friday"></textarea></div>
+      <div class="err" id="qnE"></div><div class="acts" style="margin-top:0"><span class="sp"></span><button class="btn" id="qnS">Save note</button></div>` : ''}
+    <div id="qnL"></div>
+    <div class="acts"><span class="sp"></span><button class="btn sec" id="qnC">Close</button></div>`);
+  paint();
+  $('#qnC').onclick = () => { closeModal(); if (changed && done) done(); };
+  if ($('#qnS')) $('#qnS').onclick = async () => {
+    const note = $('#qnT').value.trim(); if (!note) { $('#qnE').textContent = 'Write the note'; return; }
+    $('#qnS').disabled = true;
+    try { d = await api('/api/crm', { action: 'quote_note_add', id, how: $('#qnH').value, note }); changed = true; $('#qnT').value = ''; $('#qnE').textContent = ''; paint(); }
+    catch (e) { $('#qnE').textContent = e.message; }
+    $('#qnS').disabled = false;
   };
 }
 async function visitModal(v, done) {
