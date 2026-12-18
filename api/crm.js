@@ -1662,12 +1662,14 @@ export default route(async (req, res) => {
         WHERE m.party_id = ANY(${parties}) AND m.category IN ('customer_enquiry', 'customer_order') AND m.received_at >= ${e.created_at}::timestamptz - interval '1 day'
         ORDER BY m.received_at` : [];
     const ownKey = subjKey((String(e.source_detail || '').match(/Mail: (.*)$/) || [])[1] || '');
-    const ownMails = mails.filter(m => ownKey && sameRequest(ownKey, subjKey(m.subject))), others = mails.filter(m => !ownMails.includes(m));
+    const chaser = m => /purchase order reminder|po reminder|overdue/i.test(m.subject || '');   // reminders on POs already placed: not a new request
+    const ownMails = mails.filter(m => ownKey && sameRequest(ownKey, subjKey(m.subject))), skipped = mails.filter(m => !ownMails.includes(m) && chaser(m));
+    const others = mails.filter(m => !ownMails.includes(m) && !skipped.includes(m));
     const key = i => `${i.product}|${i.size}`.toLowerCase();
     const ownItems = ownMails.flatMap(m => toItems((m.extracted || {}).products || []));
-    const otherKeys = new Set(others.flatMap(m => toItems((m.extracted || {}).products || [])).map(key));
-    const keep = ownItems.length ? [...new Map(ownItems.map(i => [key(i), i])).values()] : (e.items || []).filter(i => !otherKeys.has(key(i)));
-    if (!b.go) return send(res, 200, { preview: true, ref: e.ref, own: ownMails.map(m => m.subject), keep: keep.length, was: (e.items || []).length,
+    const otherKeys = new Set([...others, ...skipped].flatMap(m => toItems((m.extracted || {}).products || [])).map(key));
+    const keep = [...new Map([...ownItems, ...(e.items || []).filter(i => !otherKeys.has(key(i)))].map(i => [key(i), i])).values()];
+    if (!b.go) return send(res, 200, { preview: true, ref: e.ref, own: ownMails.map(m => m.subject), keep: keep.length, keepItems: keep.map(i => `${i.product} ${i.size || ''} ${i.qty || ''}${i.unit || ''}`), skipped: skipped.map(m => m.subject), was: (e.items || []).length,
       split: others.map(m => ({ at: m.received_at, from: m.from_email, subject: m.subject, items: toItems((m.extracted || {}).products || []).length })) });
     await sql`UPDATE crm_enquiries SET items = ${JSON.stringify(keep)}::jsonb, mail_subjects = ${JSON.stringify(ownKey ? [ownKey] : [])}::jsonb, updated_at = now() WHERE id = ${e.id}`;
     await sql`UPDATE crm_mail_party SET enquiry_id = NULL WHERE enquiry_id = ${e.id}`;
