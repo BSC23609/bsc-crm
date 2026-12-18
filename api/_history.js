@@ -216,3 +216,43 @@ export async function histReport(sql) {
     regret_at: e.regret?.at || null, regret_by: e.regret?.signer || null, regret_reason: e.regret?.reason || null,
     reply_at: e.reply?.at || null, reply_by: e.reply?.signer || null })) };
 }
+
+// Sales from the mail enquiries (Dec 2026): each enquiry (repeats from the same sender + subject within 7 days = one) is linked to its SAP customer
+// by sender email / company domain / name, then to SAP sales orders and invoices of that customer dated 0–60 days after it.
+// Each order / invoice is counted once, against the latest enquiry before it from that customer.
+export async function histSales(sql, { from = '2026-01-01', to = '2026-12-31', days = 60 } = {}) {
+  const { loadMatcher, matchSap } = await import('./_mail.js');
+  const rep = await histReport(sql), M = await loadMatcher(sql);
+  const ist = t => new Date(new Date(t).getTime() + 330 * 6e4).toISOString();
+  const norm = s => String(s || '').toLowerCase().replace(/^\s*((re|fw|fwd|reminder|gentle reminder)\s*[:\-]\s*)+/g, '').replace(/\s+/g, ' ').trim();
+  const OC = { Quoted: 'Q', Regret: 'R', 'Replied, no quote': 'P', 'No reply found': 'N' }, RANK = { Q: 4, R: 3, P: 2, N: 1 };
+  const enq = [], last = {};
+  for (const x of rep.enquiries) {
+    const d = ist(x.at).slice(0, 10); if (d < from || d > to) continue;
+    const k = x.from_addr + '|' + norm(x.subject), g = last[k], t = new Date(x.at).getTime();
+    if (g && t - g.lastT < 7 * 864e5) { g.lastT = t; g.n++; const oc = OC[x.outcome]; if (RANK[oc] > RANK[g.oc]) { g.oc = oc; g.src = x; } continue; }
+    const ng = { lastT: t, n: 1, oc: OC[x.outcome], src: x, first: x }; enq.push(ng); last[k] = ng;
+  }
+  const dom = e => String(e || '').toLowerCase().split('@')[1] || '';
+  for (const g of enq) {
+    const m = matchSap(M, { emails: [String(g.first.from_addr || '').toLowerCase()], domain: dom(g.first.from_addr), company: g.first.customer || g.first.from_name || '' });
+    g.code = m?.status === 'existing' ? m.code : null; g.basis = m?.status === 'existing' ? m.basis : null;
+  }
+  const codes = [...new Set(enq.map(g => g.code).filter(Boolean))];
+  const inv = codes.length ? await sql`SELECT card_code, doc_date::text AS d, data->>'DocNum' AS num, (COALESCE((data->>'DocTotal')::numeric, 0) - COALESCE((data->>'VatSum')::numeric, 0))::float AS v,
+      COALESCE((data->>'Qty')::numeric, 0)::float AS q FROM crm_sap WHERE section = 'invoices' AND COALESCE(data->>'CANCELED', 'N') <> 'Y' AND card_code = ANY(${codes}) AND doc_date >= ${from}` : [];
+  const sos = codes.length ? await sql`SELECT card_code, doc_date::text AS d, doc_num AS num, total::float AS v, COALESCE(qty, 0)::float AS q FROM crm_sap_so
+      WHERE NOT canceled AND card_code = ANY(${codes}) AND doc_date >= ${from}` : [];
+  const [span] = await sql`SELECT (SELECT MIN(doc_date)::text FROM crm_sap WHERE section = 'invoices') AS inv_from, (SELECT MAX(doc_date)::text FROM crm_sap WHERE section = 'invoices') AS inv_to,
+      (SELECT MIN(doc_date)::text FROM crm_sap_so) AS so_from, (SELECT MAX(doc_date)::text FROM crm_sap_so) AS so_to`;
+  const byCode = new Map(); for (const g of enq) if (g.code) { if (!byCode.has(g.code)) byCode.set(g.code, []); byCode.get(g.code).push(g); }
+  for (const g of enq) Object.assign(g, { so_n: 0, so_v: 0, so_q: 0, inv_n: 0, inv_v: 0, inv_q: 0, so_nums: [], inv_nums: [] });
+  const attach = (docs, k) => { for (const r of docs) {
+    const L = byCode.get(r.card_code); if (!L) continue; const t = new Date(r.d + 'T23:59:59+05:30').getTime();
+    const g = L.filter(x => new Date(x.first.at).getTime() <= t && t - new Date(x.first.at).getTime() <= days * 864e5).pop(); if (!g) continue;
+    g[k + '_n']++; g[k + '_v'] += r.v || 0; g[k + '_q'] += r.q || 0; g[k + '_nums'].push(r.num); } };
+  attach(sos, 'so'); attach(inv, 'inv');
+  return { span, days, from, to, enquiries: enq.map(g => ({ at: g.first.at, customer: g.first.customer || g.first.from_name || '', from_addr: g.first.from_addr, subject: g.first.subject, items: g.first.items,
+    outcome: g.oc, repeats: g.n, card_code: g.code, sap_name: g.code ? M.byCode.get(g.code) || '' : '', basis: g.basis,
+    so_n: g.so_n, so_v: Math.round(g.so_v), so_q: Math.round(g.so_q * 1000) / 1000, so_nums: g.so_nums.join(', '), inv_n: g.inv_n, inv_v: Math.round(g.inv_v), inv_q: Math.round(g.inv_q * 1000) / 1000, inv_nums: g.inv_nums.join(', ') })) };
+}
