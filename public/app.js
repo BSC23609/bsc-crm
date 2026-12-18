@@ -963,14 +963,14 @@ function mailList(mails) {
     <td class="small">${(m.attachments || []).map(a => `${a.read ? '📄' : '📎'} ${esc(a.name)}`).join('<br>') || '—'}</td></tr>`).join('')}</table>`;
 }
 // Mail enquiry → quotation (lines matched to the SAP item master) or a regret mail
-async function quoteFromMail(id, again) {
+async function quoteFromMail(id, again, mailId) {
   modal(`<h2>Reading the mail…</h2><p class="muted">Claude is reading the customer's latest mail, its PDF / photo attachments and any photos pasted in the mail, and matching each item to the SAP item master. This can take up to a minute.</p><div class="empty">⏳</div>`);
   try {
-    const r = await api('/api/crm', { action: 'mail_quote_draft', id, again: !!again });
+    const r = await api('/api/crm', { action: 'mail_quote_draft', id, again: !!again, mail_id: mailId || null });
     if (r.existing) {
       closeModal();
-      if (confirm(`${r.existing.ref} (${QT_L[r.existing.status] || r.existing.status}) was already made from this mail.\n\nOK = open ${r.existing.ref}\nCancel = make a new quotation`)) return openQuote(r.existing.id);
-      return quoteFromMail(id, true);
+      if (confirm(`${r.existing.ref} (${QT_L[r.existing.status] || r.existing.status}) was already made for this request.\n\nOK = open ${r.existing.ref}\nCancel = make a new quotation`)) return openQuote(r.existing.id);
+      return quoteFromMail(id, true, mailId);
     }
     const fs = r.draft._files || [];
     quoteEditor(r.draft);
@@ -996,8 +996,11 @@ function spamModal(id, m = {}, done) {
     catch (e) { $('#spErr').textContent = e.message; }
   };
 }
-async function regretModal(id, done) {
-  const { party: p, mails } = await api('/api/crm', { action: 'mail_party', id });
+async function regretModal(id, done, mailId) {
+  const { party: p, mails: all } = await api('/api/crm', { action: 'mail_party', id });
+  // the mail picked in the list first: the regret answers that request (reply in its thread, its items in the message)
+  const pick = mailId && all.find(m => String(m.id) === String(mailId)), mails = pick ? [pick, ...all.filter(m => m !== pick)] : all;
+  if (pick && asList(pick.products).length) p.products = pick.products;
   const rs = S.meta.rejectReasons || ['Product not available', 'Grade / size not available', 'Other'];
   const req = prodText(p.products);
   const subj = mails[0] && mails[0].subject ? (/^re:/i.test(mails[0].subject) ? mails[0].subject : 'Re: ' + mails[0].subject) : 'Your enquiry – Bharat Steel (Chennai) Pvt. Ltd.';
@@ -1065,10 +1068,10 @@ function itemListTxt({ ref, cust, items }) {
 }
 const mailActs = p => `${p.quote_id ? `<div class="small"><a href="#" data-oq="${p.quote_id}">📄 ${esc(p.quote_ref || 'Quotation')}</a> <span class="muted">${esc(QT_L[p.quote_status] || '')}</span></div>` : ''}
   ${p.regret ? `<div class="small" style="color:var(--bad)" title="${esc(`${p.regret.reason}${p.regret.note ? ' – ' + p.regret.note : ''} · ${p.regret.by_name || p.regret.by || ''}`)}">🙏 Regret sent ${fdate(p.regret.at)}</div>` : ''}
-  ${canEdit() && p.sap_status !== 'ignored' ? `<div style="margin-top:4px"><button class="btn sm" data-mq="${p.id}">📄 Quotation</button><button class="btn sm sec" data-mtx="${p.id}" title="Download the item list (no rates) as .txt — to get rates before the quotation">⤓ Items</button><button class="btn sm sec" data-mr="${p.id}">🙏 Regret</button></div>` : ''}`;
+  ${canEdit() && p.sap_status !== 'ignored' ? `<div style="margin-top:4px"><button class="btn sm" data-mq="${p.id}"${p.mail ? ` data-mm="${esc(p.mail)}"` : ''}>📄 Quotation</button><button class="btn sm sec" data-mtx="${p.id}"${p.mail ? ` data-mm="${esc(p.mail)}"` : ''} title="Download the item list (no rates) as .txt — to get rates before the quotation">⤓ Items</button><button class="btn sm sec" data-mr="${p.id}"${p.mail ? ` data-mm="${esc(p.mail)}"` : ''}>🙏 Regret</button></div>` : ''}`;
 // item list (.txt) from the customer's mail: the products of this mail row if it has them, else everything asked by that customer
 const bindMailTxt = () => $$('#mBody [data-mtx]').forEach(b => b.onclick = async e => { e.stopPropagation(); const pid = +b.dataset.mtx;
-      const m = (MF.rows || []).find(x => x.party_id === pid && asList(x.products).length);
+      const m = (b.dataset.mm && (MF.rows || []).find(x => String(x.id) === b.dataset.mm && asList(x.products).length)) || (MF.rows || []).find(x => x.party_id === pid && asList(x.products).length);
       const p = m ? null : (await api('/api/crm', { action: 'mail_party', id: pid })).party || {};
       const src = m || p;
       itemListTxt({ ref: src.enquiry_ref, cust: src.sap_name || src.company || src.from_name, items: asList(src.products).map(x => ({ name: x.item, grade: x.grade, size: x.size, qty: x.qty, unit: x.unit })) }); });
@@ -1142,9 +1145,9 @@ async function viewMail() {
         <td class="acts-col">${mailActs(p)}</td></tr>`).join('')}</table></div>`
       : `<div class="card empty">${P.length ? 'Nothing here.' : 'No customer mails yet. They appear here after the first mail check.'}</div>`;
     $$('[data-party]').forEach(r => r.onclick = e => { if (!e.target.closest('a,button')) partyModal(+r.dataset.party, viewMail); });
-    $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq));
+    $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq, false, b.dataset.mm));
     bindMailTxt();
-    $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail));
+    $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail, b.dataset.mm));
     $$('#mBody [data-oq]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.oq); });
   };
   // Enquiries: every enquiry mail, new or existing customer, newest first
@@ -1163,12 +1166,12 @@ async function viewMail() {
           ${att(m).length ? `<div class="muted">${att(m).map(n => `📎 ${esc(n)}`).join(' ')}</div>` : ''}</td>
         <td>${sapOf(m)}</td>
         <td class="small">${m.enquiry_ref ? `<div>📋 ${esc(m.enquiry_ref)} · ${esc(ENQ_L[m.enquiry_status] || m.enquiry_status || '')}</div>` : ''}${m.lead_id ? `<div><a href="#/leads?id=${m.lead_id}">Lead</a></div>` : ''}</td>
-        <td class="acts-col">${m.party_id ? mailActs({ ...m, id: m.party_id }) : ''}${canEdit() ? `<div style="margin-top:4px"><button class="btn sm sec" data-ms="${esc(m.id)}" title="Not a real enquiry: move it to Spam (and stop mails from this sender)">🚫 Spam</button></div>` : ''}</td></tr>`).join('')}</table></div>`
+        <td class="acts-col">${m.party_id ? mailActs({ ...m, id: m.party_id, mail: m.id }) : ''}${canEdit() ? `<div style="margin-top:4px"><button class="btn sm sec" data-ms="${esc(m.id)}" title="Not a real enquiry: move it to Spam (and stop mails from this sender)">🚫 Spam</button></div>` : ''}</td></tr>`).join('')}</table></div>`
       : `<div class="card empty">${MF.q ? 'No enquiry mail matches your search.' : 'No enquiry mails yet.'}</div>`;
     $$('#mBody [data-party]').forEach(t => t.onclick = e => { if (!e.target.closest('a,button')) partyModal(+t.dataset.party, viewMail); });
-    $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq));
+    $$('#mBody [data-mq]').forEach(b => b.onclick = () => quoteFromMail(+b.dataset.mq, false, b.dataset.mm));
     bindMailTxt();
-    $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail));
+    $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail, b.dataset.mm));
     $$('#mBody [data-ms]').forEach(b => b.onclick = e => { e.stopPropagation(); spamModal(b.dataset.ms, r.rows.find(x => String(x.id) === b.dataset.ms), viewMail); });
     $$('#mBody [data-oq]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.oq); });
   };

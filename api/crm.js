@@ -90,6 +90,25 @@ async function quoteLead(sql, me, quoteId) {
 
 // products from a mail: normally a list, but one product can come as a single object or text
 const asList = v => Array.isArray(v) ? v : v && typeof v === 'object' ? [v] : typeof v === 'string' && v.trim() ? [{ item: v }] : [];
+// The enquiry a customer's mail belongs to: same company (mail domain / SAP code) and the same request (RFQ no / subject).
+// One company can have many open requests at once (Ramco: every plant and buyer sends its own RFQ), so the company alone is not enough.
+async function enqForMails(sql, mails) {
+  const doms = [...new Set(mails.map(m => String(m.from_email || '').toLowerCase().split('@')[1]).filter(Boolean))];
+  const codes = [...new Set(mails.map(m => m.card_code || m.p_card_code).filter(Boolean))];
+  if (!doms.length && !codes.length) return new Map();
+  const cands = await sql`SELECT id, ref, status, email, card_code, source_detail, mail_subjects, created_at FROM crm_enquiries
+    WHERE (lower(split_part(email, '@', 2)) = ANY(${doms}) OR card_code = ANY(${codes})) AND created_at > now() - interval '200 days' ORDER BY id DESC`;
+  const keysOf = e => [...(Array.isArray(e.mail_subjects) ? e.mail_subjects : []), subjKey((String(e.source_detail || '').match(/Mail: (.*)$/) || [])[1] || '')].filter(Boolean);
+  const out = new Map();
+  for (const m of mails) {
+    const k = subjKey(m.subject), dom = String(m.from_email || '').toLowerCase().split('@')[1] || '', code = m.card_code || m.p_card_code || '';
+    if (!k) continue;
+    const e = cands.find(e => (dom && String(e.email || '').toLowerCase().endsWith('@' + dom) || code && e.card_code === code) && keysOf(e).some(x => sameRequest(k, x)));
+    if (e) out.set(String(m.id), e);
+  }
+  return out;
+}
+
 export default route(async (req, res) => {
   if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
   const me = await needUser(req, { broker: true });
@@ -562,6 +581,17 @@ export default route(async (req, res) => {
         LEFT JOIN crm_enquiries e ON e.id = p.enquiry_id LEFT JOIN crm_quotes qt ON qt.id = p.quote_id
       WHERE m.category = ${cat} AND COALESCE(p.sap_status, '') <> 'ignored' AND (${q} = '' OR m.from_email ILIKE ${'%' + q + '%'} OR m.subject ILIKE ${'%' + q + '%'} OR p.company ILIKE ${'%' + q + '%'} OR c.name ILIKE ${'%' + q + '%'})
       ORDER BY m.received_at DESC LIMIT 500`;
+    // each mail row shows its own enquiry / quotation (not just the company's latest one)
+    const em = await enqForMails(sql, rows.map(r => ({ id: r.id, from_email: r.from_email, subject: r.subject, card_code: r.card_code })));
+    const ids = rows.map(r => String(r.id)), eids = [...new Set([...em.values()].map(e => e.id))];
+    const qs = rows.length ? await sql`SELECT id, ref, status, mail_id, enquiry_id FROM crm_quotes WHERE mail_id = ANY(${ids}) OR enquiry_id = ANY(${eids}) ORDER BY id DESC` : [];
+    for (const r of rows) {
+      const e = em.get(String(r.id));
+      if (e) { r.enquiry_id = e.id; r.enquiry_ref = e.ref; r.enquiry_status = e.status; }
+      const q = qs.find(q => q.mail_id === String(r.id)) || (e && qs.find(q => q.enquiry_id === e.id));
+      if (q) { r.quote_id = q.id; r.quote_ref = q.ref; r.quote_status = q.status; }
+      else if (r.quote_id && e) { r.quote_id = null; r.quote_ref = null; r.quote_status = null; }   // the company's quotation is for another of its requests
+    }
     return send(res, 200, { rows });
   }
   /* ---------------- spam ---------------- */
@@ -1256,13 +1286,21 @@ export default route(async (req, res) => {
     if (!p) throw fail(404, 'Not found');
     const cfg = await loadConfig();
     // only the customer's latest mail counts: its items, and the quotation is sent back as a reply to it (older mails are ignored)
-    const [cur] = await sql`SELECT id, graph_id, mailbox, extracted, has_attachments, attachments FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
-    if (p.quote_id && !b.again) {
+    // the mail picked in the list (each mail is its own request); from the company window: its latest mail
+    let [cur] = b.mail_id ? await sql`SELECT id, graph_id, mailbox, extracted, has_attachments, attachments, subject, from_email, card_code FROM crm_mail WHERE id = ${String(b.mail_id)} AND party_id = ${p.id}` : [];
+    if (!cur) [cur] = await sql`SELECT id, graph_id, mailbox, extracted, has_attachments, attachments, subject, from_email, card_code FROM crm_mail WHERE party_id = ${p.id} AND status <> 'error' ORDER BY received_at DESC LIMIT 1`;
+    const myEnq = cur ? (await enqForMails(sql, [{ ...cur, p_card_code: p.card_code }])).get(String(cur.id)) || null : null;
+    if (cur && !b.again) {
+      const [q] = await sql`SELECT id, ref, status, mail_id FROM crm_quotes WHERE mail_id = ${cur.id} OR (${myEnq?.id || 0} > 0 AND enquiry_id = ${myEnq?.id || 0} AND status <> 'superseded') ORDER BY (mail_id = ${cur.id}) DESC, id DESC LIMIT 1`;
+      if (q) return send(res, 200, { existing: q });
+    }
+    if (!cur && p.quote_id && !b.again) {
       const [q] = await sql`SELECT id, ref, status, mail_id FROM crm_quotes WHERE id = ${p.quote_id}`;
       if (q && (!cur || !q.mail_id || q.mail_id === cur.id)) return send(res, 200, { existing: q });   // a newer mail since → new quotation
     }
     const products = cur ? asList(cur.extracted?.products).map(x => ({ item: clean(x.item, 80), grade: clean(x.grade, 40), size: clean(x.size, 80), qty: clean(x.qty, 20), unit: clean(x.unit, 12) })).filter(x => x.item) : asList(p.products);
-    let d = p.enquiry_id ? await draftFromEnquiry(sql, cfg, p.enquiry_id) : null;   // customer details from the enquiry; its items may hold older mails too
+    const enqId = myEnq ? myEnq.id : (b.mail_id ? null : p.enquiry_id);
+    let d = enqId ? await draftFromEnquiry(sql, cfg, enqId) : null;   // customer details from the enquiry; its items may hold older mails too
     {
       let sapC = null;
       if (p.card_code) [sapC] = await sql`SELECT card_code, name, gstin, city, state, phone, email FROM crm_customers WHERE card_code = ${p.card_code}`;
@@ -1324,7 +1362,11 @@ export default route(async (req, res) => {
       if (!mail.ok) return send(res, 400, { error: mail.message });
     }
     // enquiry pipeline: mark the linked enquiry rejected, or open one already rejected so the regret is counted
-    let enq = p.enquiry_id;
+    // (the enquiry of the mail picked — one company can have several requests open)
+    const [rm] = b.reply_to ? await sql`SELECT id, subject, from_email, card_code, extracted FROM crm_mail WHERE id = ${String(b.reply_to)} AND party_id = ${p.id}` : [];
+    const rmEnq = rm ? (await enqForMails(sql, [{ ...rm, p_card_code: p.card_code }])).get(String(rm.id)) : null;
+    if (rm && asList(rm.extracted?.products).length) p.products = rm.extracted.products;
+    let enq = rmEnq ? rmEnq.id : (rm ? null : p.enquiry_id);
     if (enq) {
       await sql`UPDATE crm_enquiries SET status = 'rejected', lost_reason = ${reason}, reject_note = ${note}, updated_at = now(),
         stage_log = stage_log || ${JSON.stringify([{ status: 'rejected', at: new Date().toISOString(), by: me.email, regret: true }])}::jsonb WHERE id = ${enq} AND status IN ('received', 'quoted')`;
