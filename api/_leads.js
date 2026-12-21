@@ -278,6 +278,19 @@ export async function handleWati(payload, { test = false, replayId = null } = {}
     if (r && (st === 'failed' || (rank[st] ?? 0) > (rank[r.status] ?? 0)))
       await sql`UPDATE crm_msg_log SET status = ${st}, status_at = now(), ok = ${st !== 'failed'},
         detail = CASE WHEN ${st === 'failed'} THEN ${String(p.failedDetail || p.failedReason || p.statusString || 'failed').slice(0, 300)} ELSE detail END WHERE id = ${r.id}`;
+    // a quotation's WhatsApp that WATI accepted but WhatsApp later refused: mark it failed in that quotation's send log too
+    if (st === 'failed' && wa) await (async () => {
+      const k = String(wa).slice(-10), why = String(p.failedDetail || p.failedReason || p.statusString || 'failed').slice(0, 200);
+      const qs = await sql`SELECT id, sent_log FROM crm_quotes WHERE sent_at > now() - interval '3 days' ORDER BY sent_at DESC LIMIT 60`;
+      for (const q of qs) {
+        const L = Array.isArray(q.sent_log) ? q.sent_log : [];
+        let i = -1; L.forEach((x, j) => { if (x.via === 'whatsapp' && x.ok && String(x.to || '').replace(/\D/g, '').slice(-10) === k && Date.now() - new Date(x.at) < 3 * 864e5) i = j; });
+        if (i < 0) continue;
+        L[i] = { ...L[i], ok: false, wati_failed: true, message: `WhatsApp FAILED to +91${k} — ${why}` };
+        await sql`UPDATE crm_quotes SET sent_log = ${JSON.stringify(L)}::jsonb WHERE id = ${q.id}`;
+        break;
+      }
+    })().catch(e => console.error('quote wa status', e));
     const cn = await campaignStatus(sql, ids, wa, st).catch(() => 0);
     return { result: r ? `delivery status ${st}` : cn ? `campaign message ${st}` : `status ${st} (message not in the log)`, logged: false };
   }
