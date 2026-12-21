@@ -22,7 +22,7 @@ import { gstLookup, gstPoll, gstFromPaste } from './_gst.js';
 import { readGstCert } from './_gstcert.js';
 import { runMailSync, mailStatus, mailReady, sapCheck, mailFiles, rereadMail, freshGraphId, markSpam, spamSweep } from './_mail.js';
 import { get as blobGet } from '@vercel/blob';
-import { contactToLead, parseTarget, targetText, COMPANY_L } from './_leads.js';
+import { contactToLead, parseTarget, targetText, COMPANY_L, forwardToMetfraa } from './_leads.js';
 import { sendEnquiryAssigned, sendPlainEmail } from './_notify.js';
 import { autoEnquiry, toItems, enqSource, mailSource, ensureLead, channelOwner, subjKey, sameRequest } from './_autoenq.js';
 import { searchItems, matchItems, itemByCode, itemsByCode, priceOf, sapWeight, SURE, stockSearch, STOCK_TYPES } from './_items.js';
@@ -904,6 +904,11 @@ export default route(async (req, res) => {
       if (l.phone) await sql`UPDATE crm_wa_contacts SET status = ${which}, how = ${to === 'spam' ? 'spam' : 'hand'}, decided_by = 'hand', decided_at = now()
           WHERE right(regexp_replace(phone, '\\D', '', 'g'), 10) = right(regexp_replace(${l.phone}, '\\D', '', 'g'), 10)`.catch(() => null);
       await log(to, { company: which }); await audit(me.email, 'lead_' + to, { id: l.id, company: l.company });
+      if (which === 'metfraa') {   // hand the PEB lead to the Metfraa Portal CRM
+        const srcMap = { whatsapp: 'WhatsApp', web: 'Website', gads: 'Google Ads', mail: 'Email' };
+        await forwardToMetfraa({ name: l.contact || l.company, phone: l.phone, email: l.email,
+          text: l.notes, source: srcMap[l.channel] || 'WhatsApp', campaign: l.source || null });
+      }
       return send(res, 200, { ok: true });
     }
     if (b.action === 'lead_keep') {   // genuine, but not an enquiry yet → stays a lead on the Leads screen, for the validator herself or another salesperson (no follow-up set)

@@ -26,6 +26,34 @@ const d10 = col => `right(regexp_replace(coalesce(${col}, ''), '\\D', '', 'g'), 
 const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const COMPANY_L = { bsc: 'Bharat Steel', metfraa: 'Metfraa', crayon: 'Crayon', not_lead: 'Not a lead', pending: 'To sort' };
 
+// Forward a Metfraa-sorted lead to the Metfraa Portal CRM intake door
+// (app.metfraa.com/crm/api/intake). Fire-and-forget: a failure here must never
+// break BSC lead handling. Needs METFRAA_INTAKE_URL + METFRAA_INTAKE_TOKEN in env.
+export async function forwardToMetfraa(x) {
+  const url = (process.env.METFRAA_INTAKE_URL || '').trim();
+  const token = (process.env.METFRAA_INTAKE_TOKEN || '').trim();
+  if (!url || !token) return { ok: false, skipped: 'not configured' };
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Intake-Token': token },
+      body: JSON.stringify({
+        token,
+        source: x.source || 'WhatsApp',
+        campaign: x.campaign || null,
+        contact_name: x.name || null,
+        phone: x.phone || null,
+        email: x.email || null,
+        message: x.text || null,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    return { ok: r.ok, status: r.status };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
 export function waPhone(waId) {
   const d = String(waId || '').replace(/\D/g, '');
   if (d.length === 12 && d.startsWith('91')) return d.slice(2);
@@ -359,6 +387,10 @@ export async function handleWati(payload, { test = false, replayId = null } = {}
   if (s.pending) { await sql`UPDATE crm_wa_contacts SET note = ${s.note} WHERE phone = ${phone}`; return done(`to sort: ${s.note} — waiting for more messages or for someone to pick the company on the Leads screen`); }
   await sql`UPDATE crm_wa_contacts SET status = ${s.company}, category = ${s.category}, how = ${s.how}, note = ${s.note}, decided_by = 'auto', decided_at = now() WHERE phone = ${phone}`;
   const label = targetText(s, cfg);
+  if (s.company === 'metfraa') {   // PEB enquiry on the shared number → send to the Metfraa Portal CRM
+    const fwd = await forwardToMetfraa({ name: c.name, phone, text: c.conv, source: 'WhatsApp', campaign: c.src || c.ad || null });
+    return done(`Metfraa chat (${s.how}${s.note ? ': ' + s.note : ''}) — ${fwd.ok ? 'sent to Metfraa CRM' : 'not a BSC lead'}`);
+  }
   if (s.company !== 'bsc') return done(`${label} chat (${s.how}${s.note ? ': ' + s.note : ''}) — not a BSC lead`);
   const r = await contactToLead(sql, cfg, { ...c, category: s.category });
   if (r.duplicate && !r.id) return done('duplicate lead (same number arrived twice at once)');
