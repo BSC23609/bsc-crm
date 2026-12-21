@@ -94,8 +94,8 @@ export function quotePdf(cfg, q, { ownerName = '', ownerMobile = '' } = {}) {
       line(x, boxTop + boxH - 25, x + w, boxTop + boxH - 25, 0.3);
     };
     const billAddr = [q.address, [q.city, q.pincode].filter(Boolean).join('-')];
-    party(L, c1 - L, 'Billing Address :', (q.company || '').toUpperCase(), billAddr, q.gstin, q.state);
-    party(c1, c2 - c1, 'Shipping address', (sh ? sh.name || q.company : q.company || '').toUpperCase(), sh ? [sh.address] : billAddr, sh ? sh.gstin : q.gstin, sh ? sh.state : q.state);
+    party(L, c1 - L, 'Bill-to Address :', (q.company || '').toUpperCase(), billAddr, q.gstin, q.state);
+    party(c1, c2 - c1, 'Ship-to Address :', (sh ? sh.name || q.company : q.company || '').toUpperCase(), sh ? [sh.address, [sh.city, sh.pincode].filter(Boolean).join('-')] : billAddr, sh ? sh.gstin : q.gstin, sh ? sh.state : q.state);
     const kv = [['Number', q.ref], ['Date', dmyS(q.quote_date)], ['Validity', dmyS(q.valid_until)], ['Mobile No', ownerMobile], ['Contact Person', (ownerName || '').toUpperCase()]];
     kv.forEach(([k, v], i) => { const yy = boxTop + 8 + i * 16; txt(k, c2 + 6, yy, { s: 8 }); txt(`:  ${v || ''}`, c2 + 80, yy, { s: 8, w: R - c2 - 84 }); });
     y = boxTop + boxH;

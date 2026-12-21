@@ -140,7 +140,7 @@ export async function saveQuote(sql, cfg, me, b) {
   // shipping address, PO / LC no, remark and the per-quote commercial terms (printed like the SAP quotation)
   const x = b.extra || {}, sh = x.ship || {};
   const extra = {
-    ship: sh.same === false ? { same: false, name: clean(sh.name, 200), address: cleanMulti(sh.address, 400), gstin: clean(sh.gstin, 15).toUpperCase(), state: clean(sh.state, 60) } : { same: true },
+    ship: sh.same === false ? { same: false, name: clean(sh.name, 200), address: cleanMulti(sh.address, 400), city: clean(sh.city, 80), pincode: clean(sh.pincode, 6), gstin: clean(sh.gstin, 15).toUpperCase(), state: clean(sh.state, 60) } : { same: true },
     po_no: clean(x.po_no, 60), lc_no: clean(x.lc_no, 60), handler: clean(x.handler, 160), remark: cleanMulti(x.remark, 300),
     make: clean(x.make, 120), transport: clean(x.transport, 200), handling: clean(x.handling, 200), ...(Number(x.v) >= 2 ? { v: 2 } : {})
   };

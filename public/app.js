@@ -2219,7 +2219,7 @@ function quoteEditor(q0) {
       <div class="f"><label>Contact person</label><input id="qP" value="${esc(q.contact || '')}"></div>
       <div class="f"><label>Mobile (WhatsApp)</label><input id="qM" value="${esc(q.phone || '')}" maxlength="13"></div>
       <div class="f"><label>Email</label><input id="qE" value="${esc(q.email || '')}"></div>
-      <div class="f" style="grid-column:span 2"><label>Address</label><input id="qA" value="${esc(q.address || '')}"></div>
+      <div class="f" style="grid-column:span 2"><label>Bill-to address</label><input id="qA" value="${esc(q.address || '')}"></div>
       <div class="f"><label>City</label><input id="qCi" value="${esc(q.city || '')}"></div>
       <div class="f"><label>State</label><input id="qSt" value="${esc(q.state || '')}" placeholder="Tamil Nadu"></div>
       <div class="f"><label>Pincode</label><input id="qPi" value="${esc(q.pincode || '')}" maxlength="6"></div>
@@ -2227,6 +2227,15 @@ function quoteEditor(q0) {
       <div class="f"><label>Quotation date</label><input id="qD" type="date" value="${esc(d10(q.quote_date) || today())}"></div>
       <div class="f"><label>Valid until</label><input id="qV" type="date" value="${esc(d10(q.valid_until) || '')}"></div>
     </div>
+    <div style="margin:-4px 0 12px;padding:8px 10px;background:#F4F6F8;border-radius:8px">
+      <label class="small b" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="qShS" ${q.extra.ship.same !== false ? 'checked' : ''}> Ship-to address same as Bill-to address <span class="muted" style="font-weight:400">— untick to enter a different delivery address</span></label>
+      <div id="qShB" class="fg" style="margin-top:8px;${q.extra.ship.same !== false ? 'display:none' : ''}">
+        <div class="f" style="grid-column:span 2"><label>Ship-to name</label><input id="qShN" value="${esc(q.extra.ship.name || '')}" placeholder="Leave blank to use the customer name"></div>
+        <div class="f"><label>Ship-to GSTIN</label><input id="qShG" value="${esc(q.extra.ship.gstin || '')}" maxlength="15" style="text-transform:uppercase"></div>
+        <div class="f" style="grid-column:span 3"><label>Ship-to address *</label><input id="qShA" value="${esc(q.extra.ship.address || '')}" placeholder="Site / godown address"></div>
+        <div class="f"><label>City</label><input id="qShC" value="${esc(q.extra.ship.city || '')}"></div>
+        <div class="f"><label>State</label><input id="qShSt" value="${esc(q.extra.ship.state || '')}" placeholder="Tamil Nadu"></div>
+        <div class="f"><label>Pincode</label><input id="qShP" value="${esc(q.extra.ship.pincode || '')}" maxlength="6"></div></div></div>
     <div class="tw" style="overflow:visible;max-height:none"><table class="irow qlines"><tr><th>#</th><th>Item (SAP item master)</th><th>Free text</th><th>Form</th><th class="r">Nos</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate (₹)</th><th class="r">Disc %</th><th class="r">Amount</th><th></th></tr>
       <tbody id="qL">${q.lines.map(lineRow).join('')}</tbody></table></div>
     ${ed ? `<div class="row" style="gap:8px;align-items:center;margin-top:6px"><button class="btn sm" id="qAdd">+ Add item</button><button class="btn sm sec" id="qTxt" title="Download the item list (no rates) as a .txt file — to get rates before making the quotation">⤓ Item list (.txt)</button><span class="small muted">🗑 removes an item · ⧉ copies it into a new line below${q.rev ? ` · this is revision R${q.rev} — change, add or remove items, then save or send` : ''}</span></div>` : ''}
@@ -2246,12 +2255,6 @@ function quoteEditor(q0) {
           const list = all.some(x => x.email === cur) ? all : [{ email: cur, name: cur }, ...all];
           return list.map(x => `<option value="${esc(x.email)}" ${x.email === cur ? 'selected' : ''}>${esc(x.name || x.email)}</option>`).join(''); })()}</select></div>
         <div class="f" style="grid-column:1/-1"><label>Remark (printed in the box under the items, e.g. "Transport")</label><input id="qRm" value="${esc(q.extra.remark || '')}"></div>
-        <div class="f" style="grid-column:1/-1"><label><input type="checkbox" id="qShS" ${q.extra.ship.same !== false ? 'checked' : ''}> Shipping address same as billing</label>
-          <div id="qShB" class="fg" style="${q.extra.ship.same !== false ? 'display:none' : ''}">
-            <div class="f" style="grid-column:span 2"><label>Ship to (name)</label><input id="qShN" value="${esc(q.extra.ship.name || '')}"></div>
-            <div class="f"><label>GSTIN</label><input id="qShG" value="${esc(q.extra.ship.gstin || '')}" maxlength="15" style="text-transform:uppercase"></div>
-            <div class="f" style="grid-column:span 2"><label>Address</label><textarea id="qShA" rows="2">${esc(q.extra.ship.address || '')}</textarea></div>
-            <div class="f"><label>State</label><input id="qShSt" value="${esc(q.extra.ship.state || '')}" placeholder="Tamil Nadu"></div></div></div>
         <div class="f" style="grid-column:1/-1"><label>Other notes (printed under "Others" in the terms)</label><textarea id="qN" rows="2">${esc(q.notes || '')}</textarea></div>
         <input type="hidden" id="qT" value="${esc(q.terms || '')}"><input type="hidden" id="qDl" value="${esc(q.delivery || '')}">
       </div>
@@ -2281,7 +2284,7 @@ function quoteEditor(q0) {
     charges: $$('#qCh tr').map(tr => { const basis = tr.querySelector('[data-c="basis"]').value, v = tr.querySelector('[data-c="val"]').value;
       return basis === 'mt' ? { label: tr.querySelector('[data-c="label"]').value.trim(), basis, rate: v } : { label: tr.querySelector('[data-c="label"]').value.trim(), basis, amount: v }; }),
     extra: { v: 2, transport: $('#qTr').value, make: $('#qMk').value, handling: $('#qHa').value, po_no: $('#qPo').value, lc_no: $('#qLc').value, handler: $('#qHd').value, remark: $('#qRm').value,
-      ship: $('#qShS').checked ? { same: true } : { same: false, name: $('#qShN').value, address: $('#qShA').value, gstin: $('#qShG').value.toUpperCase(), state: $('#qShSt').value } } });
+      ship: $('#qShS').checked ? { same: true } : { same: false, name: $('#qShN').value, address: $('#qShA').value, city: $('#qShC').value, pincode: $('#qShP').value, gstin: $('#qShG').value.toUpperCase(), state: $('#qShSt').value } } });
   // Quantity: a comma or a dot is the decimal point — 7,700 and 7.700 both mean 7.7 MT (never 7700).
   // Rate / Nos / Disc: commas are thousands separators (66,000 = 66000).
   const NUMF = ['qty', 'rate', 'nos', 'disc'];
@@ -2434,6 +2437,7 @@ function quoteEditor(q0) {
 
   const save = async () => {
     readLines(); Object.assign(q, readTop()); $('#qErr').textContent = '';
+    if (!$('#qShS').checked && !$('#qShA').value.trim()) { $('#qShA').focus(); throw new Error('Enter the Ship-to address, or tick "Ship-to address same as Bill-to address"'); }
     const ask = q.lines.map((l, k) => askUnit(l) ? k + 1 : 0).filter(Boolean);
     if (ask.length) { redraw(false); throw new Error(`Line ${ask.join(', ')}: choose Kg or MT for the quantity first`); }
     const big = bigQty();
