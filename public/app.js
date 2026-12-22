@@ -328,6 +328,7 @@ async function start() {
   route();
   refreshBadges();
   restoreDraft();
+  restoreViewAfterReload();
 }
 function changePwModal() {
   modal(`<h2>Change password</h2><div class="f"><label>Current password</label><input id="mOld" type="password"></div>
@@ -389,16 +390,44 @@ const APP_V = ((document.querySelector('script[src*="app.js?v="]') || {}).src ||
 const AUTO_VIEWS = ['', 'visits', 'leads', 'enq', 'quotes', 'mail', 'followups', 'leadteam', 'kyc', 'feedback'];
 const busy = () => !!$('#modalRoot').children.length || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
 let newVersion = false, lastAct = Date.now();
-['keydown', 'mousedown', 'input', 'touchstart'].forEach(ev => document.addEventListener(ev, () => { lastAct = Date.now(); }, true));
+['keydown', 'mousedown', 'input', 'touchstart', 'wheel'].forEach(ev => document.addEventListener(ev, () => { lastAct = Date.now(); }, { capture: true, passive: true }));
 // A new version is out: reload by itself. Unsaved work in an open quotation / enquiry / lead window is kept as a draft
 // (in this browser) and the window opens again after the reload with everything typed. Waits until nobody has typed for 15 s.
 const DRAFT_KEY = 'crmDraft';
+// What the person has on screen (search boxes, filters, dates, ticks, open sections, scroll) — kept across the background
+// refresh of a list and across a reload for an app update, so they never have to search again for what they were viewing.
+function snapView() {
+  const main = $('#main'); if (!main) return null;
+  const f = [...main.querySelectorAll('input[id], select[id], textarea[id]')].filter(el => !['file', 'password', 'button', 'submit'].includes(el.type))
+    .map(el => [el.id, el.type === 'checkbox' || el.type === 'radio' ? !!el.checked : el.value]);
+  const det = [...main.querySelectorAll('details')].map(d => d.open);
+  return { hash: location.hash, f, det, y: window.scrollY, focus: document.activeElement?.closest?.('#main') ? document.activeElement.id || '' : '' };
+}
+function restoreView(v) {
+  if (!v || v.hash !== location.hash) return;
+  const changed = [];
+  for (const [id, val] of v.f || []) {
+    const el = document.getElementById(id); if (!el || !el.closest('#main')) continue;
+    if (el.type === 'checkbox' || el.type === 'radio') { if (el.checked !== val) { el.checked = val; changed.push(el); } }
+    else if (el.value !== val && (el.tagName !== 'SELECT' || [...el.options].some(o => o.value === val))) { el.value = val; changed.push(el); }
+  }
+  changed.forEach(el => { el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); });
+  const det = [...$('#main').querySelectorAll('details')]; (v.det || []).forEach((o, i) => { if (det[i] && o) det[i].open = true; });
+  if (v.focus) { const el = document.getElementById(v.focus); if (el) { el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch {} } }
+  requestAnimationFrame(() => window.scrollTo(0, v.y || 0));
+}
+function reloadKeepingView() { try { sessionStorage.setItem('crmView', JSON.stringify({ ...snapView(), at: Date.now() })); } catch {} location.reload(); }
+function restoreViewAfterReload() {
+  let v; try { v = JSON.parse(sessionStorage.getItem('crmView') || 'null'); sessionStorage.removeItem('crmView'); } catch { return; }
+  if (!v || Date.now() - v.at > 10 * 60e3) return;
+  let n = 0; const t = setInterval(() => { if ($('#main')?.children.length && !/^Loading…$/.test(($('#main').innerText || '').trim())) { clearInterval(t); restoreView(v); } else if (++n > 40) clearInterval(t); }, 250);
+}
 function applyUpdate() {
-  if (Date.now() - lastAct < 15000) return false;
+  if (Date.now() - lastAct < 60000) return false;
   // a window (quotation, enquiry, lead, visit …) is open: never refresh under it — however long it stays open.
   // The update waits until the window is saved or closed; the bar on top says so.
   if ($('#modalRoot').children.length) { saveDraft(); return false; }
-  location.reload(); return true;
+  reloadKeepingView(); return true;
 }
 // The open quotation / enquiry / lead window is kept in this browser while it is being typed in (every few seconds,
 // and the moment the page is hidden, refreshed or closed), so a refresh — by hand, by the phone, or by an app update —
@@ -460,10 +489,12 @@ async function refreshList() {
   if (!S.me || busy() || S.me.role === 'broker') return;
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?'); const p0 = path.split('/')[0];
   if (!AUTO_VIEWS.includes(p0) || new URLSearchParams(qs || '').get('id')) return;
-  const y = window.scrollY; S.quiet = true;
-  try { await (ROUTES[p0] || viewDash)(...path.split('/').slice(1).map(decodeURIComponent)); refreshBadges(); } catch { /* keep what is on screen */ }
+  // someone using the screen right now (typed, clicked or scrolled in the last 3 minutes, or in a search box): leave it alone —
+  // only the counters refresh; the list catches up once they pause
+  if (Date.now() - lastAct < 180000 || document.activeElement?.closest?.('#main')) { refreshBadges(); return; }
+  const v = snapView(); S.quiet = true;
+  try { await (ROUTES[p0] || viewDash)(...path.split('/').slice(1).map(decodeURIComponent)); refreshBadges(); restoreView(v); } catch { /* keep what is on screen */ }
   finally { S.quiet = false; }
-  window.scrollTo(0, y);
 }
 let _lastList = Date.now();
 setInterval(() => { if (!document.hidden) { _lastList = Date.now(); refreshList(); } }, 120000);
@@ -477,7 +508,7 @@ async function onResume() {
   navigator.serviceWorker?.getRegistration?.().then(r => r && r.update()).catch(() => {});
   if (await checkVersion()) {
     const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && Date.now() - lastAct < 15000;
-    if (!typing && !$('#modalRoot').children.length) { location.reload(); return; }   // nothing open: safe to refresh now
+    if (!typing && !$('#modalRoot').children.length) { reloadKeepingView(); return; }   // nothing open: safe to refresh now
     if (!applyUpdate()) showUpdBar();
     return;
   }
