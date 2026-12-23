@@ -3633,7 +3633,7 @@ async function viewAdmin() {
   }
   if (ADtab === 'dlog') {   // every WhatsApp / email the CRM sent, with delivery status from WATI and bounce reports
     let f = { q: '', via: '', status: '', group: S.dlGroup || 'lead' };
-    const DG = [['lead', 'Lead → Enquiry'], ['fu', 'Follow-ups'], ['quote', 'Quotations / Proforma'], ['kyc', 'Ledger forms'], ['ar', 'Receivables'], ['fb', 'Feedback'], ['other', 'Other'], ['', 'All']];
+    const DG = [['lead', 'Lead → Enquiry'], ['regret', 'Regrets'], ['fu', 'Follow-ups'], ['quote', 'Quotations / Proforma'], ['kyc', 'Ledger forms'], ['ar', 'Receivables'], ['fb', 'Feedback'], ['other', 'Other'], ['', 'All']];
     const ST = { sent: ['Sent', ''], delivered: ['✓✓ Delivered', 'ok'], read: ['✓✓ Read', 'ok'], replied: ['↩ Replied', 'ok'], failed: ['✕ Failed', 'bad'], bounced: ['✕ Bounced', 'bad'] };
     const load = async () => {
       const d = await api('/api/crm', { action: 'delivery_log', ...f });

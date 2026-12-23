@@ -640,7 +640,8 @@ export default route(async (req, res) => {
 
 
   // Delivery log tabs: which kind of message each log row is (kind is the label written by logMsg; emails fall back on their subject)
-  const MSG_GRP = `CASE WHEN kind IN ('Lead transfer / alert', 'Enquiry transfer / assigned', 'Enquiry regret', 'Lead / enquiry') THEN 'lead'
+  const MSG_GRP = `CASE WHEN kind IN ('Enquiry regret', 'Regret alert (staff)', 'Regret to customer') OR (via = 'email' AND subject ~* 'regret') THEN 'regret'
+      WHEN kind IN ('Lead transfer / alert', 'Enquiry transfer / assigned', 'Lead / enquiry') THEN 'lead'
       WHEN kind = 'Follow-up reminder' THEN 'fu'
       WHEN kind IN ('Quotation / Proforma', 'Quotation') OR (via = 'email' AND subject ~* '(quotation|proforma|QT-[0-9]{2}-|PI-[0-9]{2}-)') THEN 'quote'
       WHEN kind = 'Ledger form' OR (via = 'email' AND subject ~* 'ledger') THEN 'kyc'
@@ -651,7 +652,7 @@ export default route(async (req, res) => {
   /* ---------- WhatsApp / email: setup status, test send, log (Ledger forms, Receivables, Feedback) ---------- */
   if (b.action === 'delivery_log') {   // every WhatsApp / email the CRM sent, with its delivery status; b.group = one tab (see MSG_GRP)
     const q = clean(b.q, 80), via = ['whatsapp', 'email'].includes(b.via) ? b.via : null, st = clean(b.status, 20) || null;
-    const grp = ['lead', 'fu', 'quote', 'kyc', 'ar', 'fb', 'other'].includes(b.group) ? b.group : null;
+    const grp = ['lead', 'regret', 'fu', 'quote', 'kyc', 'ar', 'fb', 'other'].includes(b.group) ? b.group : null;
     const MOB = `right(regexp_replace(u.mobile, '\\D', '', 'g'), 10) = right(regexp_replace(l.to_addr, '\\D', '', 'g'), 10) AND length(regexp_replace(COALESCE(u.mobile, ''), '\\D', '', 'g')) >= 10`;
     const rows = await sql.query(`SELECT id, at, via, kind, to_addr, subject, ok, status, status_at, detail, ${MSG_GRP} AS grp,
         (SELECT u.name FROM crm_users u WHERE l.via = 'whatsapp' AND ${MOB} LIMIT 1) AS staff
@@ -1685,7 +1686,7 @@ export default route(async (req, res) => {
         const reason = [v.lost, v.reject_note].filter(Boolean).join(' – ') || 'not given';
         let r = u?.mobile ? await sendEnquiryRegret(u.mobile, { name: (u.name || '').split(' ')[0], ref, company, reason, by: me.name || me.email }) : { ok: false, message: 'no mobile number' };
         if (!r.ok && u?.email) {
-          const m = await sendPlainEmail({ to: u.email, subject: `Enquiry ${ref} regretted – ${company}`,
+          const m = await sendPlainEmail({ kind: "Regret alert (staff)", to: u.email, subject: `Enquiry ${ref} regretted – ${company}`,
             text: `Hi ${(u.name || '').split(' ')[0] || 'there'},\n\nEnquiry ${ref} from ${company} (${details}) that you passed on has been regretted by ${me.name || me.email}.\nReason: ${reason}\n\nOpen it: ${appUrl()}/#/enq\n\n– BSC CRM` });
           if (m.ok) r = { ok: true, message: 'by email (WhatsApp: ' + String(r.message || '').slice(0, 80) + ')' };
         }

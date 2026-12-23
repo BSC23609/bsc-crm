@@ -258,7 +258,7 @@ async function fitParams(template, params) {
 }
 // Delivery log (Dec 2026): every WhatsApp template and email the CRM sends. WhatsApp rows are moved on to delivered / read / failed by
 // WATI's status webhook; email rows to "bounced" when an Undeliverable report comes back to the mailbox (see _mail.js).
-const KIND = { crm_quote: 'Quotation / Proforma', crm_ar: 'Payment reminder', crm_kyc: 'Ledger form', crm_fb: 'Feedback', crm_regret: 'Enquiry regret', crm_lead: 'Lead transfer / alert', crm_enq: 'Enquiry transfer / assigned', crm_fu: 'Follow-up reminder', crm_otp: 'Login code', crm: 'Other' };
+const KIND = { crm_quote: 'Quotation / Proforma', crm_ar: 'Payment reminder', crm_kyc: 'Ledger form', crm_fb: 'Feedback', crm_regret: 'Regret alert (staff)', crm_regretc: 'Regret to customer', crm_lead: 'Lead transfer / alert', crm_enq: 'Enquiry transfer / assigned', crm_fu: 'Follow-up reminder', crm_otp: 'Login code', crm: 'Other' };
 export async function logMsg(r) {
   try {
     await getSql()`INSERT INTO crm_msg_log (via, kind, to_addr, subject, ok, status, status_at, detail, ext_id)
@@ -402,7 +402,7 @@ async function mailer0(m) {
 }
 // Regret / any plain staff-written mail to a customer, from the info@ mailbox
 // thread: { id (internetMessageId), graph_id } of the customer's mail — the regret then goes as a reply in that same mail thread
-export async function sendPlainEmail({ to, cc, subject, text, replyTo, thread, kind = 'Enquiry regret' }) {
+export async function sendPlainEmail({ to, cc, subject, text, replyTo, thread, kind = 'Regret to customer' }) {
   if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   if (!list.length) return { ok: false, message: 'No valid email address' };
@@ -576,7 +576,7 @@ export async function sendEnquiryAssigned(phone, f) {
 //   bsc_enquiry_regret   : Hi {{name}}, enquiry {{ref}} from {{company}} that you passed on has been regretted. Reason: {{reason}}. By {{by}}.
 // Regret to the CUSTOMER on WhatsApp (template bsc_customer_regret: {{name}} {{ref}} {{reason}})
 export async function sendCustomerRegret(phone, f) {
-  return watiTemplate(phone, await tplName('custregret'), { name: f.name || 'Sir / Madam', ref: f.ref || 'your enquiry', reason: f.reason || 'the material is not available with us at present' }, 'crm_regret');
+  return watiTemplate(phone, await tplName('custregret'), { name: f.name || 'Sir / Madam', ref: f.ref || 'your enquiry', reason: f.reason || 'the material is not available with us at present' }, 'crm_regretc');
 }
 export async function sendEnquiryRegret(phone, f) {
   return watiTemplate(phone, await tplName('regret'),
