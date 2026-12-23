@@ -340,12 +340,20 @@ async function graphReply(graphId, m, fromBox = null) {
   const tok = await graphToken();
   const box = encodeURIComponent(fromBox || env('MAIL_MAILBOX') || env('SMTP_FROM', 'info@bharatsteels.in'));
   const H = { Authorization: 'Bearer ' + tok, 'content-type': 'application/json' };
-  let r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(graphId)}/createReply`, { method: 'POST', headers: H, body: '{}', signal: AbortSignal.timeout(30000) });
+  // Reply ALL: everyone the customer had on their mail (To and Cc) stays copied — the customer's colleagues, a consultant, our own staff
+  let r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(graphId)}/createReplyAll`, { method: 'POST', headers: H, body: '{}', signal: AbortSignal.timeout(30000) });
   if (!r.ok) throw await gFail(r, 'reply');
   const draft = await r.json();
+  const me = decodeURIComponent(box).toLowerCase(), addr = x => String(x?.emailAddress?.address || x || '').trim().toLowerCase();
+  const to = gList(m.to), toSet = new Set(to.map(addr));
+  const seen = new Set([...toSet, me, String(env('MAIL_MAILBOX') || env('SMTP_FROM', 'info@bharatsteels.in')).toLowerCase()]), cc = [];
+  for (const x of [...gList(m.cc), ...(draft.toRecipients || []), ...(draft.ccRecipients || [])]) {
+    const a = addr(x); if (!a || seen.has(a) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a)) continue;
+    seen.add(a); cc.push({ emailAddress: { address: a, ...(x?.emailAddress?.name ? { name: x.emailAddress.name } : {}) } });
+  }
   const quoted = draft.body?.contentType === 'html' ? draft.body.content : `<pre>${esc(draft.body?.content || '')}</pre>`;
   r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(draft.id)}`, { method: 'PATCH', headers: H, signal: AbortSignal.timeout(30000),
-    body: JSON.stringify({ toRecipients: gList(m.to), ccRecipients: gList(m.cc), ...(m.subject ? { subject: m.subject } : {}), body: { contentType: 'HTML', content: m.html + '<br>' + quoted } }) });
+    body: JSON.stringify({ toRecipients: to, ccRecipients: cc.slice(0, 30), ...(m.subject ? { subject: m.subject } : {}), body: { contentType: 'HTML', content: m.html + '<br>' + quoted } }) });
   if (!r.ok) throw await gFail(r, 'reply');
   for (const a of m.attachments || []) {
     r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(draft.id)}/attachments`, { method: 'POST', headers: H, signal: AbortSignal.timeout(30000),
@@ -355,7 +363,9 @@ async function graphReply(graphId, m, fromBox = null) {
   }
   r = await fetch(`https://graph.microsoft.com/v1.0/users/${box}/messages/${encodeURIComponent(draft.id)}/send`, { method: 'POST', headers: H, signal: AbortSignal.timeout(30000) });
   if (!(r.status === 202 || r.ok)) throw await gFail(r, 'send');
+  return cc.slice(0, 30).map(addr);
 }
+const ccNote = c => c && c.length ? ` (cc: ${c.join(', ')})` : '';
 export async function graphSend(m) {
   await graphToken();
   const list = v => (Array.isArray(v) ? v : String(v || '').split(/[;,]+/)).map(x => typeof x === 'string' ? x.trim() : x?.address).filter(Boolean).map(address => ({ emailAddress: { address } }));
@@ -416,7 +426,7 @@ async function sendThreaded0({ list, ccl = [], subject, text, html, replyTo, thr
     // If that is refused, it still goes from info@ in the same thread, with that mailbox copied and set as the reply-to address.
     if (fromBox && graphReady()) {
       try {
-        if (thread?.graph_id) { await graphReply(thread.graph_id, { to: list, cc: ccl, subject, html, attachments }, fromBox); return { ok: true, threaded: true, message: `Replied from ${fromBox} in the same mail thread to ${list.join(', ')}` }; }
+        if (thread?.graph_id) { const c = await graphReply(thread.graph_id, { to: list, cc: ccl, subject, html, attachments }, fromBox); return { ok: true, threaded: true, message: `Replied from ${fromBox} in the same mail thread to ${list.join(', ')}${ccNote(c)}` }; }
         await graphSend({ box: fromBox, to: list, cc: ccl, subject, html, text, attachments });
         return { ok: true, threaded: false, message: `Email sent from ${fromBox} to ${list.join(', ')}` };
       } catch (e) { gErr = e; }
@@ -428,7 +438,7 @@ async function sendThreaded0({ list, ccl = [], subject, text, html, replyTo, thr
       return { ok: true, threaded: !!thread?.id, message: `Sent from ${from} (could not send from ${fromBox}${gErr ? ': ' + String(gErr.message).slice(0, 120) : ' — Microsoft 365 sending is not set up'}), ${fromBox} copied, to ${list.join(', ')}` };
     }
     if (thread?.graph_id && graphReady()) {
-      try { await graphReply(thread.graph_id, { to: list, cc: ccl, subject, html, attachments }); return { ok: true, threaded: true, message: 'Replied in the same mail thread to ' + list.join(', ') }; }
+      try { const c = await graphReply(thread.graph_id, { to: list, cc: ccl, subject, html, attachments }); return { ok: true, threaded: true, message: 'Replied in the same mail thread to ' + list.join(', ') + ccNote(c) }; }
       catch (e) { gErr = e; }
     }
     // SMTP (or Graph sendMail) with In-Reply-To / References, so the customer's mail app still files it in the same thread
