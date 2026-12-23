@@ -4593,10 +4593,11 @@ try { Object.assign(SK, JSON.parse(sessionStorage.getItem('crmStock') || '{}'));
 const skSave = () => { try { sessionStorage.setItem('crmStock', JSON.stringify(SK)); } catch { /* ignore */ } };
 const DIM_L = { angle: ['Thick', 'Leg A', 'Leg B'], channel: ['Thick', 'Depth', 'Flange'], beam: ['Thick', 'Depth', 'Flange'], tmt: ['Dia', '—', '—'], round: ['Dia', '—', '—'], 'bright bar': ['Dia', '—', '—'] };
 const qn = v => v == null ? '—' : (Math.round(v * 1000) / 1000).toLocaleString('en-IN');
-async function viewStock() {
+async function viewStock() { return SM.tab && SM.tab !== 'search' ? viewStockMis() : viewStockSearch(); }
+async function viewStockSearch() {
   const first = await api('/api/crm', { action: 'stock_search' });
   const types = first.types || [];
-  $('#main').innerHTML = `<div class="toolbar"><h1 style="margin:0">Stock-Check</h1><span class="sp"></span><span class="small muted" id="skAsOf"></span></div>
+  $('#main').innerHTML = `<div class="toolbar"><h1 style="margin:0">Stock-Check</h1><span class="sp"></span><span class="small muted" id="skAsOf"></span></div>${stockTabs()}
     <div class="card"><div class="toolbar" style="margin:0;flex-wrap:wrap;gap:8px;align-items:flex-end">
       <div class="f" style="flex:2 1 240px;margin:0"><label>Product details</label><input id="skQ" placeholder="e.g. HR plate 10mm E350, ISMB 200, TMT 12" value="${esc(SK.q)}"></div>
       <div class="f" style="flex:1 1 130px;margin:0"><label>Product type</label><select id="skT"><option value="">Any</option>${types.map(t => `<option value="${esc(t)}" ${t === SK.type ? 'selected' : ''}>${esc(t.replace(/\b\w/g, c => c.toUpperCase()))}</option>`).join('')}</select></div>
@@ -4652,8 +4653,196 @@ async function viewStock() {
   $('#skClr').onclick = () => { $('#skQ').value = ''; $('#skT').value = ''; ['skDt', 'skDw', 'skDl'].forEach(id => $('#' + id).value = ''); dimLabel(); search(); };
   $('#skNone').onclick = () => { SK.picked = []; skSave(); loadRes(); drawSug(); };
   $('#skRef').onclick = () => loadRes();
+  bindStockTabs();
   dimLabel(); drawSug(); loadRes(); if (SK.q || SK.type || SK.t || SK.w || SK.l) search();
 }
+
+/* ---------- Stock-Check sub-tabs: the MIS portal's coil / plate / structural / TMT stock (same SAP files, refreshed every 15 min) ---------- */
+const SK_TABS = [['search', 'Search & rates'], ['pivot', 'Coil Stock (T×W×L)'], ['coils', 'Coil Stock'], ['plates', 'Plate Stock'], ['struct', 'Structural Stock'], ['tmt', 'TMT Stock']];
+const SM = { tab: 'search', loc: '', meas: 'onhand', allW: false, sel: null, q: '', age: '', wh: '', grp: false, cf: {}, grade: '', brand: '', type: '', only: true };
+try { Object.assign(SM, JSON.parse(sessionStorage.getItem('crmStockMis') || '{}')); } catch { /* ignore */ }
+const smSave = () => { try { sessionStorage.setItem('crmStockMis', JSON.stringify(SM)); } catch { /* ignore */ } };
+const stockTabs = () => `<div class="tabs">${SK_TABS.map(([k, l]) => `<button data-skt="${k}" class="${SM.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+const bindStockTabs = () => $$('[data-skt]').forEach(b => b.onclick = () => { SM.tab = b.dataset.skt; SM.sel = null; smSave(); viewStock(); });
+const f1 = v => (Math.round(num(v) * 10) / 10).toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const f3 = v => num(v).toLocaleString('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+const MEAS = { onhand: 'On hand', booked: 'Booked', incoming: 'Incoming', avail: 'Available' };
+const gradeBucket = g => { const G = String(g || '').toUpperCase();
+  if (/IS3502|IS10748/.test(G)) return 'IS3502 / IS10748'; if (/E550|HSFQ550/.test(G)) return 'E550'; if (/E450|HSFQ450/.test(G)) return 'E450';
+  if (G.includes('E350')) return 'E350'; if (G.includes('E250') || G.trim().startsWith('IS2062')) return 'E250'; return null; };
+const gradeExcl = g => { const G = String(g || '').toUpperCase(); return ['FE550D', 'FE500D', 'SEQR', 'EQR', 'WIR'].some(t => G.includes(t)) || G === 'IS1309'; };
+const secType = n => { const s = String(n || '').toUpperCase(); return /ANGLE/.test(s) ? 'Angle' : /CHANNEL/.test(s) ? 'Channel' : /JOIST|BEAM|NPB|WPB|\bUC\b|\bUB\b|\bHEB\b|\bISMB\b/.test(s) ? 'Beam' : /FLAT/.test(s) ? 'Flat' : /ROUND|SQUARE/.test(s) ? 'Round / Square' : 'Other'; };
+const secSize = n => (String(n || '').match(/\d+(?:\.\d+)?\s*[xX×]\s*\d+(?:\.\d+)?(?:\s*[xX×]\s*\d+(?:\.\d+)?)?/) || [''])[0].replace(/\s+/g, '').toUpperCase();
+const secKey = n => (secSize(n).match(/\d+(?:\.\d+)?/g) || []).map(Number);
+const tmtDia = n => num((String(n || '').match(/(\d+(?:\.\d+)?)\s*MM/i) || [])[1]);
+const locOk = r => !SM.loc || r.loc === SM.loc;
+let _smData = null;
+async function viewStockMis() {
+  const main = $('#main');
+  main.innerHTML = `<div class="toolbar"><h1 style="margin:0">Stock-Check</h1><span class="sp"></span><span class="small muted" id="smAsOf"></span>
+      <button class="btn sm sec" id="smRef" title="Load the latest SAP stock now">↻ Refresh</button></div>${stockTabs()}<div id="smBody"><div class="empty">Loading SAP stock…</div></div>`;
+  bindStockTabs();
+  $('#smRef').onclick = async () => { _smData = await api('/api/crm', { action: 'stock_mis', fresh: 1 }); draw(); };
+  if (!_smData || Date.now() - (_smData._t || 0) > 5 * 60e3) { _smData = await api('/api/crm', { action: 'stock_mis' }); _smData._t = Date.now(); }
+  const D = _smData;
+  const draw = () => {
+    $('#smAsOf').innerHTML = D.as_of ? `SAP stock as of ${fdt(D.as_of)}${Date.now() - new Date(D.as_of) > 2 * 3600e3 ? ' <span class="chip bad">old</span>' : ''}` : '';
+    ({ pivot: drawPivot, coils: drawCoils, plates: drawPlates, struct: drawStruct, tmt: drawTmt })[SM.tab]?.();
+  };
+  const locSel = () => `<label class="small">Location <select id="smLoc">${opts([['', 'All Chennai + Salem'], ['Chennai', 'Chennai'], ['Salem', 'Salem']], SM.loc, null)}</select></label>`;
+  const bindLoc = re => { $('#smLoc').onchange = e => { SM.loc = e.target.value; SM.sel = null; smSave(); re(); }; };
+  const xl = (file, sheet, cols, rows, title) => downloadXlsx(`${file}-${today()}.xlsx`, sheet, cols, rows, `Bharat Steel (Chennai) Pvt. Ltd. — ${title}${SM.loc ? ' · ' + SM.loc : ''} · SAP stock as of ${D.as_of ? fdt(D.as_of) : ''}`);
+
+  // 1. Coil stock as a Thickness × Width table per grade (like the MIS coil pivot); click a number for the coils behind it
+  function drawPivot() {
+    const meas = SM.meas, rs = D.stock.filter(r => (/COIL/i.test(r.name) || ['38', '22', '07'].includes(r.wh)) && locOk(r));
+    const STDW = new Set([1250, 1500, 2000, 2500]);
+    let html = '', grand = 0, cnt = 0;
+    for (const gr of ['E250', 'E350', 'E450', 'E550', 'IS3502 / IS10748']) {
+      const items = rs.filter(r => !gradeExcl(r.grade) && gradeBucket(r.grade) === gr && r.t && r.w && (SM.allW || STDW.has(r.w)) && num(r[meas]) > 0);
+      if (!items.length) continue;
+      const data = {}, Ws = new Set(), Ts = new Set(), colT = {};
+      items.forEach(r => { (data[r.t] ??= {})[r.w] = (data[r.t][r.w] || 0) + num(r[meas]); Ts.add(r.t); Ws.add(r.w); colT[r.w] = (colT[r.w] || 0) + num(r[meas]); });
+      const ts = [...Ts].sort((a, b) => a - b), ws = [...Ws].sort((a, b) => a - b), gt = Object.values(colT).reduce((a, b) => a + b, 0);
+      grand += gt; cnt += items.length;
+      html += `<div class="card" style="margin:0;flex:0 0 auto;max-width:100%"><div class="toolbar" style="margin:0 0 6px"><b>${esc(gr)}</b><span class="sp"></span><span class="small b">${f1(gt)} MT · ${items.length} items</span></div>
+        <div class="tw mscroll"><table class="small" style="font-variant-numeric:tabular-nums"><tr><th>T \\ W</th>${ws.map(w => `<th class="r">${w}</th>`).join('')}<th class="r">Grand total</th></tr>
+        ${ts.map(t => `<tr><td class="r b">${t}</td>${ws.map(w => { const v = data[t][w] || 0, on = SM.sel && SM.sel.g === gr && SM.sel.t === t && SM.sel.w === w;
+          return `<td class="r" ${v ? `data-pg="${esc(gr)}" data-pt="${t}" data-pw="${w}" style="cursor:pointer;${on ? 'background:#DCE7F5;font-weight:700' : ''}" title="Show the coils"` : ''}>${v ? f1(v) : ''}</td>`; }).join('')}
+          <td class="r b">${f1(ws.reduce((a, w) => a + (data[t][w] || 0), 0))}</td></tr>`).join('')}
+        <tr style="background:#EEF2F6;font-weight:700"><td>Grand total</td>${ws.map(w => `<td class="r">${f1(colT[w] || 0)}</td>`).join('')}<td class="r">${f1(gt)}</td></tr></table></div></div>`;
+    }
+    $('#smBody').innerHTML = `<div class="toolbar" style="flex-wrap:wrap;gap:10px">${locSel()}
+        <label class="small">Measure <select id="smMeas">${opts(Object.entries(MEAS), SM.meas, null)}</select></label>
+        <label class="small"><input type="checkbox" id="smAllW" ${SM.allW ? 'checked' : ''}> all widths (incl. slit)</label><span class="sp"></span>
+        <span class="small b">${cnt} items · ${f1(grand)} MT ${MEAS[meas].toLowerCase()}</span></div>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start">${html || '<div class="empty">No coil stock for this filter.</div>'}</div>
+      <div id="smDrill"></div>
+      <p class="small muted">Thickness (rows) × width (columns), in MT. Grades grouped: E250 (incl. IS2062), E350, E450, E550, IS3502/IS10748. TMT, job-work and un-graded coils are left out. Coils have no fixed length (L) — they are cut to length on order.</p>`;
+    bindLoc(drawPivot);
+    $('#smMeas').onchange = e => { SM.meas = e.target.value; smSave(); drawPivot(); };
+    $('#smAllW').onchange = e => { SM.allW = e.target.checked; smSave(); drawPivot(); };
+    $$('[data-pg]').forEach(td => td.onclick = () => { SM.sel = { g: td.dataset.pg, t: +td.dataset.pt, w: +td.dataset.pw }; smSave(); drawPivot(); $('#smDrill').scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+    if (SM.sel) {
+      const { g, t, w } = SM.sel;
+      const items = rs.filter(r => !gradeExcl(r.grade) && gradeBucket(r.grade) === g && r.t === t && r.w === w && num(r[meas]) > 0).sort((a, b) => b[meas] - a[meas]);
+      const by = {}; D.coils.filter(c => locOk(c) && !gradeExcl(c.grade) && gradeBucket(c.grade) === g && c.t === t && c.w === w).forEach(c => (by[c.code + '|' + c.wh] ??= []).push(c));
+      const rows = []; items.forEach(r => { const b = (by[r.code + '|' + r.wh] || []).sort((a, x) => String(a.grpo_date).localeCompare(String(x.grpo_date)));
+        if (b.length) b.forEach((c, i) => rows.push({ r, first: !i, mt: c.mt, batch: c.coil || c.batch, grpo: c.grpo_date, bin: c.bin })); else rows.push({ r, first: true, mt: r.onhand, batch: '', grpo: '', bin: '' }); });
+      $('#smDrill').innerHTML = `<div class="card"><div class="toolbar" style="margin:0 0 6px"><h2 style="margin:0">${esc(g)} · ${t} × ${w}</h2><span class="sp"></span><span class="small b">${rows.length} coils · ${f1(rows.reduce((a, x) => a + num(x.mt), 0))} MT</span><button class="btn sm sec" id="smDx">✕</button></div>
+        <div class="tw mscroll"><table class="small"><tr><th>Item</th><th>Brand</th><th>Grade</th><th class="r">WH</th><th class="r">Coil MT</th><th class="r">Item on hand</th><th class="r">Booked</th><th class="r">Available</th><th>Coil / batch no</th><th>Bin</th><th>GRPO date</th></tr>
+        ${rows.map(x => `<tr><td>${esc(x.r.name)}<div class="muted">${esc(x.r.code)}</div></td><td><span class="chip">${esc(x.r.brand)}</span></td><td class="muted">${esc(x.r.grade)}</td><td class="r">${esc(x.r.wh)}</td>
+          <td class="r b">${f3(x.mt)}</td><td class="r">${x.first ? f3(x.r.onhand) : ''}</td><td class="r">${x.first ? f3(x.r.booked) : ''}</td><td class="r" style="color:${x.r.avail > 0 ? 'var(--ok)' : '#B42318'}">${x.first ? f3(x.r.avail) : ''}</td>
+          <td class="nowrap">${esc(x.batch || '—')}</td><td class="small muted">${esc(x.bin || '')}</td><td class="nowrap">${x.grpo ? fdate(x.grpo) : '—'}</td></tr>`).join('')}</table></div></div>`;
+      $('#smDx').onclick = () => { SM.sel = null; smSave(); drawPivot(); };
+    }
+  }
+
+  // 2. Every physical coil (batch, coil no, bin, GRPO, age) with column filters
+  function drawCoils() {
+    const whs = [...new Set(D.coils.map(c => c.wh))].sort();
+    $('#smBody').innerHTML = `<div class="toolbar" style="flex-wrap:wrap;gap:10px"><input type="search" id="smQ" placeholder="Search item / batch / coil no / bin…" value="${esc(SM.q)}" style="flex:1 1 260px">
+        <label class="small">Warehouse <select id="smWh"><option value="">All warehouses</option>${whs.map(w => `<option ${w === SM.wh ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label>
+        <label class="small">Age <select id="smAge">${opts([['', 'Any'], ['30', '30+ days'], ['60', '60+ days'], ['90', '90+ days'], ['180', '180+ days'], ['365', '1 year +']], SM.age, null)}</select></label>
+        <label class="small"><input type="checkbox" id="smGrp" ${SM.grp ? 'checked' : ''}> group by item</label>
+        <button class="btn sm sec" id="smX">⤓ Excel</button><span class="small b" id="smCnt"></span></div><div class="card" style="padding:0"><div class="tw mscroll" style="max-height:70vh;overflow:auto" id="smT"></div></div>`;
+    const COLS = [['name', 'Item'], ['grade', 'Grade'], ['wh', 'WH', 1], ['t', 'T', 1, 1], ['w', 'W', 1, 1], ['batch', 'Batch'], ['coil', 'Coil no'], ['bin', 'Bin'], ['grpo', 'GRPO', 1], ['age', 'Age (d)', 1, 1], ['mt', 'MT', 1, 1]];
+    const rows = () => { const q = norm(SM.q), am = num(SM.age), cf = SM.cf || {};
+      return D.coils.filter(r => (!SM.wh || r.wh === SM.wh) && (!q || norm([r.name, r.batch, r.coil, r.bin].join(' ')).includes(q)) && (!am || (r.age != null && r.age >= am))
+        && COLS.every(([k]) => !cf[k] || norm(String(r[k] ?? '')).includes(norm(cf[k])))).sort((a, b) => (b.age || 0) - (a.age || 0)); };
+    const body = () => {
+      const rs = rows(), tot = rs.reduce((a, r) => a + r.mt, 0);
+      $('#smCnt').textContent = `${rs.length} coils · ${f3(tot)} MT`;
+      if (SM.grp) {
+        const m = {}; rs.forEach(r => { const o = m[r.name] ??= { q: 0, n: 0, age: 0 }; o.q += r.mt; o.n++; o.age = Math.max(o.age, r.age || 0); });
+        $('#smT').innerHTML = `<table class="small"><tr><th>Item</th><th class="r">Coils</th><th class="r">MT</th><th class="r">Oldest (days)</th></tr>${Object.entries(m).sort((a, b) => b[1].q - a[1].q).map(([nme, o]) => `<tr><td class="b">${esc(nme)}</td><td class="r">${o.n}</td><td class="r b">${f3(o.q)}</td><td class="r" style="${o.age >= 90 ? 'color:#B42318;font-weight:700' : ''}">${o.age || ''}</td></tr>`).join('')}
+          <tr style="background:#EEF2F6;font-weight:700"><td>Total</td><td class="r">${rs.length}</td><td class="r">${f3(tot)}</td><td></td></tr></table>`;
+        return;
+      }
+      $('#smTb').innerHTML = rs.map(r => `<tr><td class="b">${esc(r.name)}</td><td class="muted">${esc(r.grade)}</td><td class="r">${esc(r.wh)}</td><td class="r">${r.t || ''}</td><td class="r">${r.w || ''}</td><td class="nowrap">${esc(r.batch)}</td>
+        <td class="nowrap">${esc(r.coil)}</td><td class="small muted">${esc(r.bin)}</td><td class="r">${esc(r.grpo)}</td><td class="r" style="${r.age >= 90 ? 'color:#B42318;font-weight:700' : ''}">${r.age ?? ''}</td><td class="r b">${f3(r.mt)}</td></tr>`).join('')
+        + `<tr style="background:#EEF2F6;font-weight:700"><td colspan="10">Total</td><td class="r">${f3(tot)}</td></tr>`;
+    };
+    const frame = () => { if (SM.grp) return body();
+      $('#smT').innerHTML = `<table class="small"><thead><tr>${COLS.map(([, h, n]) => `<th${n ? ' class="r"' : ''}>${h}</th>`).join('')}</tr>
+        <tr>${COLS.map(([k, , , nf]) => `<th>${nf ? '' : `<input data-cf="${k}" value="${esc((SM.cf || {})[k] || '')}" placeholder="filter" style="width:100%;min-width:50px;font-size:12px;padding:2px 5px">`}</th>`).join('')}</tr></thead><tbody id="smTb"></tbody></table>`;
+      $$('[data-cf]').forEach(i => i.oninput = () => { (SM.cf ||= {})[i.dataset.cf] = i.value; smSave(); body(); }); body(); };
+    $('#smQ').oninput = e => { SM.q = e.target.value; smSave(); body(); };
+    $('#smWh').onchange = e => { SM.wh = e.target.value; smSave(); body(); };
+    $('#smAge').onchange = e => { SM.age = e.target.value; smSave(); body(); };
+    $('#smGrp').onchange = e => { SM.grp = e.target.checked; smSave(); frame(); };
+    $('#smX').onclick = () => xl('BSC-coil-stock', 'Coils', [{ h: 'Item code', k: 'code', w: 18 }, { h: 'Item', k: 'name', w: 34 }, { h: 'Brand', k: 'brand', w: 8 }, { h: 'Grade', k: 'grade', w: 14 }, { h: 'WH', k: 'wh', w: 6 },
+      { h: 'T', k: 't', w: 6 }, { h: 'W', k: 'w', w: 7 }, { h: 'Batch', k: 'batch', w: 14 }, { h: 'Coil no', k: 'coil', w: 20 }, { h: 'Bin', k: 'bin', w: 20 }, { h: 'GRPO', k: 'grpo', w: 9 },
+      { h: 'GRPO date', k: 'grpo_date', fmt: 'date', w: 12 }, { h: 'Age (days)', k: 'age', w: 9 }, { h: 'MT', k: 'mt', fmt: 'mt', w: 10 }], rows(), 'Coil stock');
+    frame();
+  }
+
+  // 3. Sheet & plate stock
+  function drawPlates() {
+    const P = D.plates, grades = [...new Set(P.map(r => r.grade).filter(Boolean))].sort(), brands = [...new Set(P.map(r => r.brand))].sort();
+    $('#smBody').innerHTML = `<div class="toolbar" style="flex-wrap:wrap;gap:10px"><input type="search" id="smQ" placeholder="Search item / code / grade / size e.g. 10x1500" value="${esc(SM.q)}" style="flex:1 1 260px">
+        <label class="small">Grade <select id="smG"><option value="">All grades</option>${grades.map(g => `<option ${g === SM.grade ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>
+        <label class="small">Brand <select id="smB"><option value="">All brands</option>${brands.map(g => `<option ${g === SM.brand ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>
+        <button class="btn sm sec" id="smX">⤓ Excel</button><span class="small b" id="smCnt"></span></div><div class="card" style="padding:0"><div class="tw mscroll" style="max-height:70vh;overflow:auto" id="smT"></div></div>`;
+    const rows = () => { const q = norm(SM.q).replace(/\s*[x×]\s*/g, 'x');
+      return P.filter(r => (!SM.grade || r.grade === SM.grade) && (!SM.brand || r.brand === SM.brand) && (!q || norm([r.name, r.code, r.grade].join(' ')).replace(/\s*[x×]\s*/g, 'x').includes(q))).sort((a, b) => b.mt - a.mt); };
+    const body = () => { const rs = rows(), tq = rs.reduce((a, r) => a + r.mt, 0), tn = rs.reduce((a, r) => a + r.nos, 0);
+      $('#smCnt').textContent = `${rs.length} items · ${f3(tq)} MT · ${tn.toLocaleString('en-IN')} nos`;
+      $('#smT').innerHTML = `<table class="small"><tr><th>Item</th><th>Brand</th><th>Grade</th><th class="r">T</th><th class="r">W</th><th class="r">L</th><th class="r">Qty (MT)</th><th class="r">Nos</th></tr>
+        ${rs.map(r => `<tr><td class="b">${esc(r.name)}<div class="muted" style="font-weight:400">${esc(r.code)}</div></td><td><span class="chip">${esc(r.brand)}</span></td><td class="muted">${esc(r.grade)}</td>
+          <td class="r">${r.t || ''}</td><td class="r">${r.w || ''}</td><td class="r">${r.l || ''}</td><td class="r b">${f3(r.mt)}</td><td class="r">${r.nos.toLocaleString('en-IN')}</td></tr>`).join('')}
+        <tr style="background:#EEF2F6;font-weight:700"><td colspan="6">Total</td><td class="r">${f3(tq)}</td><td class="r">${tn.toLocaleString('en-IN')}</td></tr></table>`; };
+    $('#smQ').oninput = e => { SM.q = e.target.value; smSave(); body(); };
+    $('#smG').onchange = e => { SM.grade = e.target.value; smSave(); body(); };
+    $('#smB').onchange = e => { SM.brand = e.target.value; smSave(); body(); };
+    $('#smX').onclick = () => xl('BSC-plate-stock', 'Plates', [{ h: 'Item code', k: 'code', w: 18 }, { h: 'Item', k: 'name', w: 38 }, { h: 'Brand', k: 'brand', w: 8 }, { h: 'Grade', k: 'grade', w: 16 },
+      { h: 'T', k: 't', w: 6 }, { h: 'W', k: 'w', w: 7 }, { h: 'L', k: 'l', w: 8 }, { h: 'Qty (MT)', k: 'mt', fmt: 'mt', w: 11 }, { h: 'Nos', k: 'nos', w: 8 }], rows(), 'Sheet & plate stock');
+    body();
+  }
+
+  // 4 & 5. Structurals and TMT: one row per item, Chennai / Salem on hand, booked, available, incoming
+  function itemTable({ cats, kind }) {
+    const base = D.stock.filter(r => cats.some(c => (r.cat || '').toUpperCase().includes(c)) || (kind === 'tmt' ? /\bTMT\b/i.test(r.name) : false));
+    const agg = {}; base.filter(locOk).forEach(r => { const o = agg[r.code] ??= { code: r.code, name: r.name, brand: r.brand, grade: r.grade, chennai: 0, salem: 0, other: 0, onhand: 0, booked: 0, avail: 0, incoming: 0 };
+      o[r.loc === 'Chennai' ? 'chennai' : r.loc === 'Salem' ? 'salem' : 'other'] += r.onhand; o.onhand += r.onhand; o.booked += r.booked; o.incoming += r.incoming; o.avail += r.avail; });
+    let all = Object.values(agg).map(o => ({ ...o, type: kind === 'tmt' ? (/COIL/i.test(o.name) ? 'Coil' : 'Straight') : secType(o.name), size: kind === 'tmt' ? (tmtDia(o.name) ? tmtDia(o.name) + ' mm' : '') : secSize(o.name) }));
+    const types = [...new Set(all.map(r => r.type))].sort(), brands = [...new Set(all.map(r => r.brand))].sort();
+    $('#smBody').innerHTML = `<div class="toolbar" style="flex-wrap:wrap;gap:10px"><input type="search" id="smQ" placeholder="${kind === 'tmt' ? 'Search item / dia e.g. 12mm / grade' : 'Search item / size e.g. 200x100 / grade'}" value="${esc(SM.q)}" style="flex:1 1 240px">
+        ${locSel()}<label class="small">${kind === 'tmt' ? 'Form' : 'Section'} <select id="smTy"><option value="">All</option>${types.map(g => `<option ${g === SM.type ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>
+        <label class="small">Brand <select id="smB"><option value="">All</option>${brands.map(g => `<option ${g === SM.brand ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>
+        <label class="small"><input type="checkbox" id="smOnly" ${SM.only ? 'checked' : ''}> only items in stock</label>
+        <button class="btn sm sec" id="smX">⤓ Excel</button><span class="small b" id="smCnt"></span></div><div class="card" style="padding:0"><div class="tw mscroll" style="max-height:70vh;overflow:auto" id="smT"></div></div>`;
+    const rows = () => { const q = norm(SM.q).replace(/\s*[x×]\s*/g, 'x');
+      return all.filter(r => (!SM.type || r.type === SM.type) && (!SM.brand || r.brand === SM.brand) && (!SM.only || r.onhand > 0) && (!q || norm([r.name, r.code, r.grade, r.size].join(' ')).replace(/\s*[x×]\s*/g, 'x').includes(q)))
+        .sort((a, b) => kind === 'tmt' ? (tmtDia(a.name) - tmtDia(b.name) || a.name.localeCompare(b.name)) : (a.type.localeCompare(b.type) || (() => { const x = secKey(a.name), y = secKey(b.name); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return a.name.localeCompare(b.name); })())); };
+    const body = () => {
+      const rs = rows(), T = k => rs.reduce((a, r) => a + r[k], 0);
+      $('#smCnt').textContent = `${rs.length} items · ${f3(T('onhand'))} MT on hand`;
+      let last = null;
+      $('#smT').innerHTML = `<table class="small"><tr><th>Item</th><th>${kind === 'tmt' ? 'Dia' : 'Size'}</th><th>Brand</th><th>Grade</th><th class="r">Chennai</th><th class="r">Salem</th><th class="r">On hand</th><th class="r">Booked</th><th class="r">Available</th><th class="r">Incoming</th></tr>
+        ${rs.map(r => { const head = r.type !== last ? (last = r.type, `<tr><td colspan="10" style="background:#F4F6F8;font-weight:700;color:var(--navy)">${esc(r.type)}</td></tr>`) : '';
+          return head + `<tr><td class="b">${esc(r.name)}<div class="muted" style="font-weight:400">${esc(r.code)}</div></td><td class="nowrap">${esc(r.size)}</td><td><span class="chip">${esc(r.brand)}</span></td><td class="muted">${esc(r.grade)}</td>
+            <td class="r">${r.chennai ? f3(r.chennai) : ''}</td><td class="r">${r.salem ? f3(r.salem) : ''}</td><td class="r b">${f3(r.onhand)}</td><td class="r">${r.booked ? f3(r.booked) : ''}</td>
+            <td class="r b" style="color:${r.avail > 0 ? 'var(--ok)' : '#B42318'}">${f3(r.avail)}</td><td class="r muted">${r.incoming ? f3(r.incoming) : ''}</td></tr>`; }).join('')}
+        <tr style="background:#EEF2F6;font-weight:700"><td colspan="4">Total</td><td class="r">${f3(T('chennai'))}</td><td class="r">${f3(T('salem'))}</td><td class="r">${f3(T('onhand'))}</td><td class="r">${f3(T('booked'))}</td><td class="r">${f3(T('avail'))}</td><td class="r">${f3(T('incoming'))}</td></tr></table>
+        <p class="small muted" style="margin:6px 10px">Quantities in MT. Booked = open sales orders in SAP; Available = on hand − booked (negative = more booked than in stock).</p>`;
+    };
+    bindLoc(() => itemTable({ cats, kind }));
+    $('#smQ').oninput = e => { SM.q = e.target.value; smSave(); body(); };
+    $('#smTy').onchange = e => { SM.type = e.target.value; smSave(); body(); };
+    $('#smB').onchange = e => { SM.brand = e.target.value; smSave(); body(); };
+    $('#smOnly').onchange = e => { SM.only = e.target.checked; smSave(); body(); };
+    $('#smX').onclick = () => xl(kind === 'tmt' ? 'BSC-TMT-stock' : 'BSC-structural-stock', kind === 'tmt' ? 'TMT' : 'Structurals', [{ h: kind === 'tmt' ? 'Form' : 'Section', k: 'type', w: 10 },
+      { h: 'Item code', k: 'code', w: 18 }, { h: 'Item', k: 'name', w: 40 }, { h: kind === 'tmt' ? 'Dia' : 'Size', k: 'size', w: 14 }, { h: 'Brand', k: 'brand', w: 8 }, { h: 'Grade', k: 'grade', w: 16 },
+      { h: 'Chennai (MT)', k: 'chennai', fmt: 'mt', w: 12 }, { h: 'Salem (MT)', k: 'salem', fmt: 'mt', w: 12 }, { h: 'On hand (MT)', k: 'onhand', fmt: 'mt', w: 12 },
+      { h: 'Booked (MT)', k: 'booked', fmt: 'mt', w: 12 }, { h: 'Available (MT)', k: 'avail', fmt: 'mt', w: 13 }, { h: 'Incoming (MT)', k: 'incoming', fmt: 'mt', w: 12 }], rows(), kind === 'tmt' ? 'TMT stock' : 'Structural stock');
+    body();
+  }
+  function drawStruct() { itemTable({ cats: ['STRUCTURAL', 'STRL'], kind: 'struct' }); }
+  function drawTmt() { itemTable({ cats: ['TMT'], kind: 'tmt' }); }
+  draw();
+}
+
 
 // Leads → ⬇ Download: company, contact, 10-digit mobile, email of leads added in a date range (optionally only those matching the screen filters)
 const mob10 = p => { const x = String(p || '').replace(/\D/g, ''); return x.length >= 10 ? x.slice(-10) : x; };

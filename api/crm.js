@@ -2,6 +2,7 @@ import { arStatementPdf } from './_ar_pdf.js';
 import crypto from 'node:crypto';
 import { tripsApi, tripSchema } from './_trips.js';
 import { campaignsApi, campSchema } from './_campaigns.js';
+import { stockMis } from './_stockmis.js';
 let tripReady = null, campReady = null, qnReady = null;
 // notes on a quotation (what was discussed with the customer) — kept per quotation family (base_ref), so revisions share them
 const qnSchema = sql => (qnReady ||= (async () => {
@@ -753,6 +754,7 @@ export default route(async (req, res) => {
     const [u] = await sql`SELECT MAX(updated_at) AS at FROM crm_items WHERE in_sap`;
     return send(res, 200, { types: STOCK_TYPES, as_of: u?.at || null, items: await stockSearch({ q: clean(b.q, 120), type: clean(b.type, 20), t: b.t, w: b.w, l: b.l }) });
   }
+  if (b.action === 'stock_mis') return send(res, 200, await stockMis(!!b.fresh));   // coil / plate / structural / TMT stock — the MIS portal's SAP files
   if (b.action === 'stock_check') {
     const codes = (Array.isArray(b.codes) ? b.codes : []).map(c => clean(c, 50)).filter(Boolean).slice(0, 60);
     if (!codes.length) return send(res, 200, { rows: [] });
