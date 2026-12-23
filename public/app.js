@@ -3646,7 +3646,7 @@ async function viewAdmin() {
         <td class="nowrap small">${fdt(r.at)}</td><td>${r.via === 'whatsapp' ? '💬 WhatsApp' : '✉️ Email'}</td><td class="small">${esc(r.kind || '')}</td>
         <td class="small" style="max-width:220px;word-break:break-all">${r.staff ? `<b>${esc(r.staff)}</b> <span class="muted">(staff)</span><br>` : ''}${esc(r.to_addr || '')}</td><td class="small" style="max-width:260px">${esc(r.subject || '')}</td>
         <td class="nowrap"><span class="chip ${(ST[r.status] || ['', ''])[1]}">${esc((ST[r.status] || [r.status])[0])}</span>${r.status_at && r.status !== 'sent' && r.status !== 'failed' ? `<div class="small muted">${fdt(r.status_at)}</div>` : ''}</td>
-        <td class="small err" style="max-width:280px">${esc(r.detail || '')}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Nothing sent yet.</td></tr>');
+        <td class="small ${r.status === 'failed' || r.ok === false ? 'err' : 'muted'}" style="max-width:280px">${esc(r.status === 'sent' && /could not confirm/i.test(r.detail || '') ? 'New contact for WATI — waiting for the Delivered / Read report' : r.detail || '')}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Nothing sent yet.</td></tr>');
     };
     $('#adb').innerHTML = `<div class="card"><h2>Delivery log <span class="small muted">— every WhatsApp and email sent by the CRM</span></h2>
       <div class="tabs" id="dlTabs" style="margin:8px 0"></div>
