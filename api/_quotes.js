@@ -291,6 +291,11 @@ export async function sendQuote(sql, cfg, me, id, opt) {
   const to = { email: emailOk(opt.email) ? String(opt.email).trim() : q.email, phone: mainNums[0] || q.phone };
   const link = `${appUrl()}/q/${q.token}`;
   const out = [];
+  // the same quotation already went to the same address in the last 15 minutes: don't send it again unless the person confirmed ("Send again")
+  const recent = (via, addr) => { if (opt.force) return null; const k = String(addr || '').toLowerCase().replace(/[^a-z0-9@.]/g, '').slice(-40);
+    return (q.sent_log || []).filter(x => x.via === via && x.ok && Date.now() - new Date(x.at) < 15 * 60e3 && String(x.to || '').toLowerCase().replace(/[^a-z0-9@.]/g, '').slice(-40).endsWith(k.slice(-10))).pop(); };
+  const tm = x => new Date(x.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+  if (opt.send_email && to.email && recent('email', to.email)) { const r = recent('email', to.email); out.push({ via: 'email', ok: false, dup: true, message: `Not sent again — already emailed to ${to.email} at ${tm(r)}${r.by_name ? ' by ' + r.by_name : ''}` }); opt = { ...opt, send_email: false }; }
   if (opt.send_email) {
     if (!to.email) out.push({ via: 'email', ok: false, message: 'No email address' });
     else {
@@ -312,10 +317,12 @@ export async function sendQuote(sql, cfg, me, id, opt) {
     const bad = (String(opt.phone || '') + ',' + String(opt.phone2 || '')).split(/[,;/\n]+/).map(x => x.trim()).filter(x => x && !mob(x));
     for (const b of bad) out.push({ via: 'whatsapp', ok: false, to: b, message: `"${b}" is not a valid mobile number` });
     if (!nums.length) out.push({ via: 'whatsapp', ok: false, message: 'No mobile number' });
-    for (const n of nums) { const r = await sendQuoteWhatsApp(n, { name: (q.contact || 'Sir / Madam').split(' ')[0], ref: q.ref, total: q.total, valid: q.valid_until, link, proforma: q.doc_type === 'proforma' });
+    for (const n of nums) { const dup = recent('whatsapp', n);
+      if (dup) { out.push({ via: 'whatsapp', ok: false, dup: true, to: n, message: `Not sent again — already sent on WhatsApp to +91${n.slice(-10)} at ${tm(dup)}${dup.by_name ? ' by ' + dup.by_name : ''}` }); continue; }
+      const r = await sendQuoteWhatsApp(n, { name: (q.contact || 'Sir / Madam').split(' ')[0], ref: q.ref, total: q.total, valid: q.valid_until, link, proforma: q.doc_type === 'proforma' });
       out.push({ via: 'whatsapp', to: n, ...r, message: (nums.length > 1 ? n + ': ' : '') + (r.message || '') }); }
   }
-  const log = out.map(x => ({ via: x.via, ok: x.ok, message: x.message, at: new Date().toISOString(), by: me.email, by_name: me.name || '',
+  const log = out.filter(x => !x.dup).map(x => ({ via: x.via, ok: x.ok, message: x.message, at: new Date().toISOString(), by: me.email, by_name: me.name || '',
     to: x.via === 'email' ? to.email || '' : x.to || to.phone || '', ...(x.via === 'whatsapp' ? { pdf: !!x.pdf } : {}) }));
   const anyOk = out.some(x => x.ok);
   await sql`UPDATE crm_quotes SET sent_log = sent_log || ${JSON.stringify(log)}::jsonb,
