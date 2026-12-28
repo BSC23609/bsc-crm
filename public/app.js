@@ -2569,7 +2569,7 @@ async function quoteViewModal(id, ed = canEdit()) {
 }
 
 // Follow-up on a quotation: date + time (+ note); the quote owner gets a WhatsApp reminder then, and it shows in Follow-ups
-function quoteFuHtml(q, fu, who0 = 'quote owner') {
+function quoteFuHtml(q, fu, who0 = 'quote owner', past = null) {
   const d = fu ? d10(fu.follow_up_at) : new Date(Date.now() + 5.5 * 3600e3 + 2 * 864e5).toISOString().slice(0, 10);
   const t = fu?.follow_up_ts ? new Date(new Date(fu.follow_up_ts).getTime() + 5.5 * 3600e3).toISOString().slice(11, 16) : '11:00';
   const who = M => (S.meta.staff.find(x => x.email === M) || {}).name || M || '—';
@@ -2578,8 +2578,13 @@ function quoteFuHtml(q, fu, who0 = 'quote owner') {
     <div class="toolbar" style="flex-wrap:wrap;gap:6px;margin:0"><input type="date" id="fuD" value="${esc(d)}" min="${today()}"><input type="time" id="fuT" value="${esc(t)}" style="width:110px">
       <input id="fuN" placeholder="Note (optional) — e.g. confirm price / PO" value="${esc(fu?.notes || '')}" style="flex:1;min-width:180px">
       <span class="small muted">to ${esc(who(q.owner_email))}</span>
-      <button class="btn sm" id="fuSet">${fu ? 'Reschedule' : 'Set follow-up'}</button>${fu ? '<button class="btn sm sec" id="fuDone">Mark done</button>' : ''}</div>
-    <div class="small" id="fuMsg"></div></div>`;
+      <button class="btn sm" id="fuSet">${fu ? 'Reschedule' : 'Set follow-up'}</button>${fu ? '<button class="btn sm sec" id="fuDone">Mark done</button>' : ''}${fu && past ? '<button class="btn sm sec" id="fuAdd" title="Add the next follow-up after this one — this one is marked done">＋ Next follow-up</button>' : ''}</div>
+    ${fu && past ? `<div id="fuNx" style="display:none;margin-top:8px;padding-top:8px;border-top:1px dashed #D5DCE4">
+      <div class="small b" style="margin-bottom:6px">＋ Next follow-up <span class="muted" style="font-weight:400">— the one above is marked done and stays in the history</span></div>
+      <div class="toolbar" style="flex-wrap:wrap;gap:6px;margin:0"><input type="date" id="fuND" min="${today()}" value="${esc(new Date(Date.parse(d) + 2 * 864e5).toISOString().slice(0, 10))}"><input type="time" id="fuNT" value="${esc(t)}" style="width:110px">
+        <input id="fuNN" placeholder="Note — e.g. call back after PO approval" style="flex:1;min-width:180px"><button class="btn sm" id="fuNS">Save next follow-up</button><button class="btn sm sec" id="fuNX">Cancel</button></div></div>` : ''}
+    <div class="small" id="fuMsg"></div>
+    ${past && past.length ? `<div class="small" style="margin-top:8px;padding-top:6px;border-top:1px solid #E5EAF0"><div class="muted b" style="margin-bottom:3px">Earlier follow-ups</div>${past.map(p => `<div style="padding:2px 0">✓ ${p.follow_up_ts ? fdt(p.follow_up_ts) : fdate(p.follow_up_at)} · ${esc(who(p.owner_email))}${p.notes ? ` — <span>${esc(p.notes)}</span>` : ''}</div>`).join('')}</div>` : ''}</div>`;
 }
 function bindQuoteFu(q, after, action = 'quote_followup') {
   if (!$('#fuSet')) return;
@@ -2587,11 +2592,17 @@ function bindQuoteFu(q, after, action = 'quote_followup') {
     const r = await api('/api/crm', { action, id: q.id, date: $('#fuD').value, time: $('#fuT').value, note: $('#fuN').value });
     $('#fuMsg').innerHTML = `<span style="color:var(--ok)">✓ Follow-up ${r.rescheduled ? 'moved to' : 'set for'} ${fdt(r.at)} — ${esc((S.meta.staff.find(x => x.email === r.owner) || {}).name || r.owner)} gets a WhatsApp reminder then.</span>`;
     if (after) setTimeout(after, 900); } catch (e) { $('#fuMsg').innerHTML = `<span class="err">${esc(e.message)}</span>`; } };
+  if ($('#fuAdd')) $('#fuAdd').onclick = () => { $('#fuNx').style.display = ''; $('#fuAdd').style.display = 'none'; $('#fuNN').focus(); };
+  if ($('#fuNX')) $('#fuNX').onclick = () => { $('#fuNx').style.display = 'none'; $('#fuAdd').style.display = ''; };
+  if ($('#fuNS')) $('#fuNS').onclick = async () => { $('#fuMsg').innerHTML = ''; $('#fuNS').disabled = true; try {
+    const r = await api('/api/crm', { action, id: q.id, next: true, date: $('#fuND').value, time: $('#fuNT').value, note: $('#fuNN').value });
+    $('#fuMsg').innerHTML = `<span style="color:var(--ok)">✓ Next follow-up set for ${fdt(r.at)} — ${esc((S.meta.staff.find(x => x.email === r.owner) || {}).name || r.owner)} gets a WhatsApp reminder then.</span>`;
+    if (after) setTimeout(after, 900); } catch (e) { $('#fuMsg').innerHTML = `<span class="err">${esc(e.message)}</span>`; $('#fuNS').disabled = false; } };
   if ($('#fuDone')) $('#fuDone').onclick = async () => { await api('/api/crm', { action, id: q.id, done: true }); toast('Follow-up marked done'); if (after) after(); };
 }
 async function quoteFuModal(id) {
   const r = await api('/api/crm', { action: 'quote_get', id }), q = r.quote;
-  modal(`<h2>Follow-up — ${esc(q.ref)}</h2><p class="small muted">${esc(q.company)} · ${inr2(q.total)} · ${esc(QT_L[q.status] || q.status)}</p>${quoteFuHtml(q, r.followup)}
+  modal(`<h2>Follow-up — ${esc(q.ref)}</h2><p class="small muted">${esc(q.company)} · ${inr2(q.total)} · ${esc(QT_L[q.status] || q.status)}</p>${quoteFuHtml(q, r.followup, 'quote owner', r.fu_past || [])}
     <div class="acts"><span class="sp"></span><button class="btn sec" id="fuBack">← Back to quotation</button><button class="btn sec" onclick="closeModal(); route()">Close</button></div>`);
   $('#fuBack').onclick = () => openQuote(id);
   bindQuoteFu(q, () => quoteFuModal(id));

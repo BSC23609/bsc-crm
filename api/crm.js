@@ -842,14 +842,19 @@ export default route(async (req, res) => {
     delete q.token_hidden;
     const [fu] = await sql`SELECT id, follow_up_at, follow_up_ts, subject, notes, owner_email, reminded_at, remind_result FROM crm_activities
       WHERE quote_id = ${q.id} AND NOT done ORDER BY id DESC LIMIT 1`;
-    return send(res, 200, { quote: { ...q, link: `${appUrl()}/q/${q.token}` }, revisions: revs, followup: fu || null, rejectReasons: (await loadConfig()).rejectReasons });
+    const fuPast = await sql`SELECT follow_up_at, follow_up_ts, notes, owner_email FROM crm_activities WHERE quote_id = ${q.id} AND done AND follow_up_at IS NOT NULL ORDER BY COALESCE(follow_up_ts, follow_up_at::timestamptz) DESC, id DESC LIMIT 10`;
+    return send(res, 200, { quote: { ...q, link: `${appUrl()}/q/${q.token}` }, revisions: revs, followup: fu || null, fu_past: fuPast, rejectReasons: (await loadConfig()).rejectReasons });
   }
   // follow-up on a quotation: one open follow-up per quotation (setting it again reschedules); the quote owner gets the WhatsApp reminder at that time
   if (b.action === 'quote_followup') {
     if (!canEdit(me)) throw fail(403, 'Read-only access');
     const [q] = await sql`SELECT id, ref, company, owner_email, created_by, card_code, lead_id, enquiry_id FROM crm_quotes WHERE id = ${Number(b.id)}`;
     if (!q) throw fail(404, 'Quotation not found');
-    const [open] = await sql`SELECT id FROM crm_activities WHERE quote_id = ${q.id} AND NOT done ORDER BY id DESC LIMIT 1`;
+    let [open] = await sql`SELECT id FROM crm_activities WHERE quote_id = ${q.id} AND NOT done ORDER BY id DESC LIMIT 1`;
+    if (b.next && open) {   // "+ Next follow-up": the current one is done (it stays in the history) and a new one is added after it
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.date || ''))) throw fail(400, 'Choose the next follow-up date');
+      await sql`UPDATE crm_activities SET done = true WHERE id = ${open.id}`; open = null;
+    }
     if (b.done) { if (open) await sql`UPDATE crm_activities SET done = true WHERE id = ${open.id}`; return send(res, 200, { ok: true }); }
     const d = String(b.date || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw fail(400, 'Choose the follow-up date');
     const t = /^\d{2}:\d{2}$/.test(String(b.time || '')) ? b.time : '10:00';
