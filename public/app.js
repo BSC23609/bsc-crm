@@ -1561,7 +1561,9 @@ async function viewEnquiries() {
     $('#ecnt').textContent = `${shown.length} enquir${shown.length === 1 ? 'y' : 'ies'}`;
     $('#eT').innerHTML = shown.length ? `<table><tr><th>Ref / date</th><th>Name</th><th>Mobile</th><th>Email</th><th>Requirement</th><th>Medium</th><th>Source</th><th title="The mailbox the enquiry mail came into">Mailbox</th><th>Owner</th><th>Stage</th><th>Next follow-up</th></tr>
       ${shown.map(e => { const od = e.next_follow && new Date(e.next_follow) < new Date(); return `<tr class="click" data-enq="${e.id}">
-        <td class="nowrap"><b>${esc(e.ref)}</b><div class="small muted">${fdate(e.enq_date)}</div></td>
+        <td class="nowrap"><b>${esc(e.ref)}</b><div class="small muted">${fdate(e.enq_date)}</div><div class="small muted" title="${e.mail_at ? 'Time the customer\'s mail reached our inbox' : 'Time the enquiry was entered in the CRM'}">${(() => { const t = e.mail_at || e.created_at; if (!t) return '';
+          const d = new Date(t), tm = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }), same = d.toDateString() === new Date(e.enq_date).toDateString();
+          return (e.mail_at ? '📧 ' : '🕒 ') + (same ? tm : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) + ', ' + tm); })()}</div></td>
         <td><b>${esc(e.company)}</b><div class="small muted">${esc([e.contact, e.city].filter(Boolean).join(' · '))}</div>
           <div class="small">${e.sap_status === 'existing' ? `<span class="chip ok">SAP ${esc(e.card_code)}</span>` : e.sap_status === 'possible' ? `<span class="chip warn">Check SAP: ${esc(e.suggest_code)}</span>` : '<span class="chip info">New customer</span>'}</div></td>
         <td class="small nowrap">${e.phone ? esc(e.phone.replace(/^91(?=\d{10}$)/, '')) : '<span class="muted">—</span>'}${canEdit() && e.phone && e.sap_status !== 'existing' ? `<div><button class="btn sm sec" data-kyc="${e.id}" title="Send the ledger form link to this customer on WhatsApp (WATI)">💬 Ledger form</button></div>` : ''}</td>
