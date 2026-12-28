@@ -382,7 +382,7 @@ async function handle(sql, M, m, stats, opt = {}) {
       const e = await autoEnquiry(sql, await loadConfig(), { party_id: party, kind: 'mail', subject: base.subject, ...mailSource(sh.via_portal, base.subject), ...(bk ? { broker: bk.k, owner: await brokerOwner(sql), source_detail: `Via ${String(bk.code || 'VB').toUpperCase().replace(/^BSC-/, '')} (${bk.name || 'VB'})` } : {}),
         company: sh.company, contact: sh.contact, designation: sh.designation, phone: sh.mobile || sh.phone, email: sh.email, gstin: sh.gstin, address: sh.address, city: sh.city,
         state: sh.state, pincode: sh.pincode, card_code: card, items: toItems(sh.products), remarks: [x.summary, x.action_needed && 'Next: ' + x.action_needed].filter(Boolean).join('\n'),
-        at: base.at, by: 'MAIL', notify: Date.now() - new Date(base.at).getTime() < 2 * 864e5 });
+        at: base.at, by: 'MAIL', order: category === 'customer_order' && (sh.products || []).length > 0, notify: Date.now() - new Date(base.at).getTime() < 2 * 864e5 });
       if (e?.created) stats.enquiries = (stats.enquiries || 0) + 1;
     } catch (err) { stats.enqErrors = (stats.enqErrors || 0) + 1; }
   }

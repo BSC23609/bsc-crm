@@ -174,6 +174,13 @@ export async function autoEnquiry(sql, cfg, x) {
     // drop placeholders, and raw JSON text saved as an item by an earlier cut-off mail read
     const merged = [...(open.items || []).filter(i => !(add.length && (/to be confirmed/i.test(i.product) || /^\s*\[?\s*\{\s*"/.test(String(i.product || ''))))), ...add].slice(0, 150);
     const note = remarks ? `${open.remarks ? open.remarks + '\n\n' : ''}[${stampTxt} · ${x.source}] ${remarks}`.slice(-3800) : open.remarks;
+    if (x.order) {   // a PO mail for a request already open / quoted: the customer has ordered (Dec 2026)
+      const [c] = await sql`SELECT card_code FROM crm_enquiries WHERE id = ${open.id}`;
+      const st = (c?.card_code || x.card_code) ? 'bp_created' : 'order_received';
+      await sql`UPDATE crm_enquiries SET status = ${st}, order_at = COALESCE(order_at, ${stamp.toISOString()}::timestamptz),
+          stage_log = COALESCE(stage_log, '[]'::jsonb) || ${JSON.stringify([{ status: st, at: stamp.toISOString(), by: x.by || 'auto', note: 'PO received by mail' }])}::jsonb
+        WHERE id = ${open.id}`;
+    }
     await sql`UPDATE crm_enquiries SET items = ${JSON.stringify(merged)}::jsonb, total_qty = ${totalMt(merged) || null}, remarks = ${note},
         phone = COALESCE(phone, ${phone}), email = COALESCE(email, ${email}), lead_id = COALESCE(lead_id, ${x.lead_id || null}),
         mail_subjects = CASE WHEN ${mailKey ? JSON.stringify(mailKey) : null}::jsonb IS NULL THEN mail_subjects ELSE mail_subjects || ${mailKey ? JSON.stringify(mailKey) : null}::jsonb END, updated_at = now() WHERE id = ${open.id}`;
@@ -207,6 +214,11 @@ export async function autoEnquiry(sql, cfg, x) {
     } catch (e) { if (!/duplicate key/.test(e.message)) throw e; }
   }
   if (!id) return null;
+  if (x.order) {   // a direct PO mail (Dec 2026): it is an order, not an enquiry — Order received (customer already in SAP → BP created)
+    const st = card ? 'bp_created' : 'order_received';
+    await sql`UPDATE crm_enquiries SET status = ${st}, order_at = ${stamp.toISOString()}::timestamptz,
+        stage_log = stage_log || ${JSON.stringify([{ status: st, at: stamp.toISOString(), by: x.by || 'auto', note: 'PO received by mail' }])}::jsonb WHERE id = ${id}`;
+  }
   if (x.broker) await sql`UPDATE crm_enquiries SET broker = ${x.broker} WHERE id = ${id}`;
   if (x.party_id) await sql`UPDATE crm_mail_party SET enquiry_id = ${id} WHERE id = ${x.party_id}`;
   // and on the Leads screen
