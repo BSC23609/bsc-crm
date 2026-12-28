@@ -1559,7 +1559,7 @@ async function viewEnquiries() {
       && (!EF.owner || e.owner_email === EF.owner) && (!EF.source || e.source === EF.source) && inDr(EF, e.enq_date)
       && (!q || [e.ref, e.company, e.contact, e.phone, e.city, e.gstin, itemsText(e.items), e.sap_name].some(v => norm(v).includes(q))));
     $('#ecnt').textContent = `${shown.length} enquir${shown.length === 1 ? 'y' : 'ies'}`;
-    $('#eT').innerHTML = shown.length ? `<table><tr><th>Ref / date</th><th>Name</th><th>Mobile</th><th>Email</th><th>Requirement</th><th>Medium</th><th>Source</th><th title="The mailbox the enquiry mail came into">Mailbox</th><th>Owner</th><th>Stage</th><th>Next follow-up</th></tr>
+    $('#eT').innerHTML = shown.length ? `<table><tr><th>Ref / date</th><th>Name</th><th>Mobile</th><th>Email</th><th>Requirement</th><th>Medium</th><th>Source</th><th title="The mailbox the enquiry mail came into">Mailbox</th><th>Owner</th><th>Stage</th><th>Notes</th><th>Next follow-up</th></tr>
       ${shown.map(e => { const od = e.next_follow && new Date(e.next_follow) < new Date(); return `<tr class="click" data-enq="${e.id}">
         <td class="nowrap"><b>${esc(e.ref)}</b><div class="small muted">${fdate(e.enq_date)}</div><div class="small muted" title="${e.mail_at ? 'Time the customer\'s mail reached our inbox' : 'Time the enquiry was entered in the CRM'}">${(() => { const t = e.mail_at || e.created_at; if (!t) return '';
           const d = new Date(t), tm = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }), same = d.toDateString() === new Date(e.enq_date).toDateString();
@@ -1574,9 +1574,11 @@ async function viewEnquiries() {
         <td><span class="chip ${ENQ_C[e.status]}">${ENQ_L[e.status] || e.status}</span>${e.status === 'bp_created' ? `<div class="small"><a href="#/c/${encodeURIComponent(e.card_code)}">${esc(e.card_code)}</a></div>` : ''}
           ${canEdit() && ENQ_OPEN.includes(e.status) ? `<div style="margin-top:3px"><button class="btn sm sec" data-rg="${e.id}" title="Regret this enquiry and tell the customer by mail / WhatsApp">🙏 Regret</button></div>` : ''}
           ${e.status === 'order_received' ? '<div class="small muted">awaiting BP</div>' : ''}${e.status === 'rejected' ? `<div class="small muted">${esc(e.lost_reason || '')}</div>` : ''}${e.quote_value && e.status === 'quoted' ? `<div class="small muted">${inrShort(e.quote_value)}</div>` : ''}</td>
+        <td style="text-align:center">${noteBtn('enq', e.id, e.has_note)}</td>
         <td class="nowrap small">${e.next_follow ? `<span class="chip ${od ? 'bad' : 'info'}">${fdt(e.next_follow)}</span>` : (ENQ_OPEN.includes(e.status) ? '<span class="muted">not set</span>' : '')}</td></tr>`; }).join('')}</table>`
       : '<div class="card empty">No enquiries here yet.</div>';
     $$('[data-enq]').forEach(r => r.onclick = () => enquiryModal(+r.dataset.enq, d));
+    bindNoteBtns(() => viewEnquiries());
     $$('[data-rg]').forEach(b => b.onclick = async ev => { ev.stopPropagation(); await enquiryModal(+b.dataset.rg, d);
       if ($('#eRg')) $('#eRg').click(); else if ($('#eS')) { $('#eS').value = 'rejected'; $('#eS').dispatchEvent(new Event('change')); }
       if ($('#eRgM') && !$('#eRgM').disabled && $('#eE').value.trim()) { $('#eRgM').checked = true; $('#eRgM').onchange(); }
@@ -1944,8 +1946,7 @@ async function viewQuotes() {
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
         <td>${canEdit() && ['sent', 'expired', 'accepted', 'rejected'].includes(r.status) ? `<button class="chip ${QT_C[r.status]}" data-qconv="${r.id}" title="Click to mark converted / not converted" style="cursor:pointer;border:1px solid currentColor">${r.status === 'accepted' ? '✓ Converted' : r.status === 'rejected' ? '✗ Not converted' : (QT_L[r.status] || r.status) + ' · Converted? ▾'}</button>` : `<span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>`}${r.so_num ? `<div class="small" title="${esc(r.so_match || '')}" style="color:var(--ok)">✓ SAP SO ${esc(r.so_num)} · ${inrShort(r.so_total)}</div>` : ''}${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}${r.fu_at ? `<div class="small ${new Date(r.fu_at) < new Date() ? 'err' : ''}" title="Follow-up">📅 ${fdt(r.fu_at)}</div>` : ''}</td>
         <td class="nowrap small ${exp ? 'err' : ''}">${fdate(r.valid_until)}</td>
-        <td class="small" style="max-width:220px">${r.last_note ? `<div style="white-space:pre-wrap;max-height:3.9em;overflow:hidden" title="${esc(r.last_note.note)}">${r.last_note.how ? `<b>${esc(r.last_note.how)}:</b> ` : ''}${esc(r.last_note.note)}</div><div class="muted">${esc(staffName(r.last_note.by) || '')} · ${fdt(r.last_note.at)}</div>` : ''}
-          <button class="btn sm sec" data-qnote="${r.id}" style="margin-top:3px" title="What you spoke with the customer">📝 ${r.n_notes ? `Notes (${r.n_notes})` : canEdit() ? 'Add note' : 'Notes'}</button></td>
+        <td style="text-align:center">${noteBtn('quote', r.id, r.has_note)}</td>
         <td>${canEdit() && ['sent', 'accepted'].includes(r.status) ? `<button class="btn sm sec" data-qfu="${r.id}" title="Set the date and time to follow up — the quote owner gets a WhatsApp reminder" style="margin-bottom:4px">📅 ${r.fu_at ? 'Follow-up' : 'Fix Follow-up'}</button><br>` : ''}${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
       : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`);
     if ($('#qAllF')) $('#qAllF').onclick = e => { e.preventDefault(); $('#qs').value = 'all'; $('#qo').value = ''; draw(); };
@@ -1956,7 +1957,7 @@ async function viewQuotes() {
       try { await api('/api/crm', { action: 'quote_delete', id: +b.dataset.qdel }); toast(`${b.dataset.ref} deleted`); route(); } catch (err) { toast(err.message, 5000); }
     });
     $$('[data-qfu]').forEach(b => b.onclick = () => quoteFuModal(+b.dataset.qfu));
-    $$('[data-qnote]').forEach(b => b.onclick = e => { e.stopPropagation(); quoteNotesModal(+b.dataset.qnote, () => viewQuotes()); });
+    bindNoteBtns(() => viewQuotes());
     $$('[data-qview]').forEach(b => b.onclick = e => { e.stopPropagation(); quoteViewModal(+b.dataset.qview); });
     $$('[data-qdl]').forEach(b => b.onclick = e => e.stopPropagation());
     $$('[data-qtx]').forEach(b => b.onclick = async e => { e.stopPropagation(); const g = await api('/api/crm', { action: 'quote_get', id: +b.dataset.qtx }); const q = g.quote || g;
@@ -4393,6 +4394,36 @@ async function campaignView(id) {
     ws.eachRow((row, i) => { if (i > 1 && row.getCell(12).value) row.eachCell(x => x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2F0D9' } }); });
     const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `Campaign - ${c.name.replace(/[^\w -]+/g, '')}.xlsx`; a.click();
   };
+}
+// Notes column (Quotations / Enquiries): one note per row — + adds it, 👁 views it; editing keeps the earlier versions below with dates
+const noteBtn = (kind, id, has) => has ? `<button class="btn sm sec" data-rnote="${kind}:${id}" title="View the note" style="padding:2px 9px">👁</button>`
+  : canEdit() ? `<button class="btn sm sec" data-rnote="${kind}:${id}" title="Add a note" style="padding:2px 9px;font-weight:700">+</button>` : '<span class="muted">—</span>';
+const bindNoteBtns = done => $$('[data-rnote]').forEach(b => b.onclick = e => { e.stopPropagation(); const [k, id] = b.dataset.rnote.split(':'); rowNoteModal(k, +id, done); });
+async function rowNoteModal(kind, id, done) {
+  let d = await api('/api/crm', { action: 'row_note_get', kind, id }), changed = false;
+  const who = (by, at) => `${esc(staffName(by) || by || '')} · ${fdt(at)}`;
+  const paint = edit => {
+    const n = d.note;
+    $('#rnB').innerHTML = edit ? `<textarea id="rnT" rows="5" maxlength="3000" style="width:100%" placeholder="e.g. Spoke to Mr. Kumar — asked for ₹500/MT less, will confirm by Friday">${esc(n?.note || '')}</textarea>
+        <div class="err" id="rnE"></div><div class="acts" style="margin-top:6px"><span class="sp"></span>${n ? '<button class="btn sec" id="rnX">Cancel</button>' : ''}<button class="btn" id="rnS">Save</button></div>`
+      : `<div style="white-space:pre-wrap;background:#F7F9FC;border:1px solid #E5EAF0;border-radius:8px;padding:10px">${esc(n.note)}</div>
+        <div class="small muted" style="margin-top:4px">${n.history.length ? 'Last edited by ' : 'By '}${who(n.updated_by, n.updated_at)}</div>
+        ${canEdit() ? '<div class="acts" style="margin-top:6px"><span class="sp"></span><button class="btn sec" id="rnEd">✎ Edit</button></div>' : ''}`;
+    $('#rnH').innerHTML = n && n.history.length ? `<h3 style="margin:14px 0 4px">Edit history</h3>${n.history.map(h => `<div style="border-top:1px solid #EEF2F6;padding:7px 0">
+        <div class="small muted">${who(h.by, h.at)}</div><div class="small" style="white-space:pre-wrap;margin-top:2px">${esc(h.note)}</div></div>`).join('')}` : '';
+    if ($('#rnEd')) $('#rnEd').onclick = () => paint(true);
+    if ($('#rnX')) $('#rnX').onclick = () => paint(false);
+    if ($('#rnS')) { $('#rnT').focus(); $('#rnS').onclick = async () => {
+      const note = $('#rnT').value.trim(); if (!note) { $('#rnE').textContent = 'Write the note'; return; }
+      $('#rnS').disabled = true;
+      try { d = await api('/api/crm', { action: 'row_note_save', kind, id, note }); changed = true; toast('Note saved'); paint(false); }
+      catch (e) { $('#rnE').textContent = e.message; $('#rnS').disabled = false; }
+    }; }
+  };
+  modal(`<h2>Notes — ${esc(d.ref)}</h2><div id="rnB"></div><div id="rnH"></div>
+    <div class="acts"><span class="sp"></span><button class="btn sec" id="rnC">Close</button></div>`);
+  paint(!d.note);
+  $('#rnC').onclick = () => { closeModal(); if (changed && done) done(); };
 }
 // Notes on a quotation: what was spoken with the customer (call, WhatsApp, visit …); shared by all revisions of the quotation
 async function quoteNotesModal(id, done) {

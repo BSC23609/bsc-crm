@@ -9,6 +9,14 @@ const qnSchema = sql => (qnReady ||= (async () => {
   await sql`CREATE TABLE IF NOT EXISTS crm_quote_notes (id SERIAL PRIMARY KEY, base_ref TEXT NOT NULL, quote_id INT, how TEXT, note TEXT NOT NULL,
     created_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
   await sql`CREATE INDEX IF NOT EXISTS crm_quote_notes_b ON crm_quote_notes(base_ref, id)`;
+  // one note per quotation (by base_ref, shared by revisions) / per enquiry (by id), with its edit history (Dec 2026)
+  await sql`CREATE TABLE IF NOT EXISTS crm_row_notes (kind TEXT NOT NULL, rkey TEXT NOT NULL, note TEXT NOT NULL, history JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_by TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (kind, rkey))`;
+  // the earlier multi-note quotation notes become each quotation's note (oldest first), once
+  await sql`INSERT INTO crm_row_notes (kind, rkey, note, created_by, created_at, updated_by, updated_at)
+    SELECT 'quote', base_ref, string_agg(CASE WHEN how IS NOT NULL THEN how || ': ' ELSE '' END || note, E'\n\n' ORDER BY id),
+      (array_agg(created_by ORDER BY id))[1], MIN(created_at), (array_agg(created_by ORDER BY id DESC))[1], MAX(created_at)
+    FROM crm_quote_notes GROUP BY base_ref ON CONFLICT DO NOTHING`;
 })().catch(e => { qnReady = null; throw e; }));
 // Activities & follow-ups, leads pipeline, dashboard.
 import { claudeMessages } from './_ai.js';
@@ -723,6 +731,7 @@ export default route(async (req, res) => {
     return send(res, 200, { from, to, rows, pendingLeads: w.n, so });
   }
   if (b.action === 'enq_list') {
+    await qnSchema(sql);
     const rows = await sql`SELECT e.id, e.ref, e.enq_date, e.company, e.contact, e.phone, e.email, e.city, e.state, e.gstin, e.source, e.items, e.total_qty::float AS total_qty,
         e.required_by, e.status, e.quote_value::float AS quote_value, e.lost_reason, e.reject_note, e.po_ref, e.order_at, e.bp_at, e.owner_email, e.card_code, e.sap_status, e.match_basis, e.suggest_code, e.lead_id,
         e.created_by, e.created_at, e.updated_at, jsonb_array_length(e.transfers) AS transfers, COALESCE(e.transfers->0->>'from', e.owner_email) AS first_owner,
@@ -731,7 +740,8 @@ export default route(async (req, res) => {
         (SELECT MAX(a.created_at) FROM crm_activities a WHERE a.enquiry_id = e.id) AS last_activity,
         (SELECT COALESCE(m.mailbox, 'main') FROM crm_mail m JOIN crm_mail_party mp ON mp.id = m.party_id WHERE mp.enquiry_id = e.id ORDER BY m.received_at LIMIT 1) AS mailbox,
         (SELECT MAX((x->>'at')::timestamptz) FROM jsonb_array_elements(COALESCE(e.stage_log, '[]'::jsonb)) x WHERE x->>'status' = 'quoted') AS quoted_at,
-        (SELECT MAX(m.received_at) FROM crm_mail m JOIN crm_mail_party mp ON mp.id = m.party_id WHERE mp.enquiry_id = e.id AND m.received_at <= e.created_at + interval '5 minutes') AS mail_at
+        (SELECT MAX(m.received_at) FROM crm_mail m JOIN crm_mail_party mp ON mp.id = m.party_id WHERE mp.enquiry_id = e.id AND m.received_at <= e.created_at + interval '5 minutes') AS mail_at,
+        EXISTS (SELECT 1 FROM crm_row_notes n WHERE n.kind = 'enq' AND n.rkey = e.id::text) AS has_note
       FROM crm_enquiries e LEFT JOIN crm_customers c ON c.card_code = e.card_code LEFT JOIN crm_customers s2 ON s2.card_code = e.suggest_code
       WHERE ${bk}::text IS NULL OR e.broker = ${bk}
       ORDER BY e.enq_date DESC, e.id DESC LIMIT 3000`;
@@ -810,8 +820,7 @@ export default route(async (req, res) => {
         q.status, q.total::float AS total, q.subtotal::float AS subtotal, q.total_qty::float AS total_qty, q.owner_email, q.sent_at, q.decided_at, q.reject_reason,
         q.viewed_at, COALESCE(q.data_viewed, 0) AS views, q.sent_log, q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at,
         (SELECT COALESCE(a.follow_up_ts, a.follow_up_at::timestamptz) FROM crm_activities a WHERE a.quote_id = q.id AND NOT a.done ORDER BY a.id DESC LIMIT 1) AS fu_at,
-        (SELECT COUNT(*)::int FROM crm_quote_notes n WHERE n.base_ref = q.base_ref) AS n_notes,
-        (SELECT json_build_object('note', n.note, 'how', n.how, 'by', n.created_by, 'at', n.created_at) FROM crm_quote_notes n WHERE n.base_ref = q.base_ref ORDER BY n.id DESC LIMIT 1) AS last_note
+        EXISTS (SELECT 1 FROM crm_row_notes n WHERE n.kind = 'quote' AND n.rkey = COALESCE(q.base_ref, q.ref)) AS has_note
       FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id
       WHERE ${bk}::text IS NULL OR e.broker = ${bk} OR EXISTS (SELECT 1 FROM crm_leads l WHERE l.id = q.lead_id AND l.broker = ${bk})
       ORDER BY q.created_at DESC LIMIT 3000`;
@@ -854,6 +863,24 @@ export default route(async (req, res) => {
         VALUES (${q.card_code}, ${q.lead_id}, ${q.enquiry_id}, ${q.id}, 'call', ${subject}, ${cleanMulti(b.note, 500) || null}, ${d}, ${ts.toISOString()}, ${owner}, ${me.email})`;
     await audit(me.email, 'quote_followup', { id: q.id, ref: q.ref, at: ts.toISOString(), owner });
     return send(res, 200, { ok: true, at: ts.toISOString(), owner, rescheduled: !!open });
+  }
+  if (b.action === 'row_note_get' || b.action === 'row_note_save') {   // the Notes column on Quotations / Enquiries
+    await qnSchema(sql);
+    const kind = b.kind === 'enq' ? 'enq' : 'quote';
+    let rkey, ref;
+    if (kind === 'quote') { const [q] = await sql`SELECT ref, base_ref FROM crm_quotes WHERE id = ${Number(b.id)}`; if (!q) throw fail(404, 'Quotation not found'); rkey = q.base_ref || q.ref; ref = q.ref; }
+    else { const [e] = await sql`SELECT id, ref FROM crm_enquiries WHERE id = ${Number(b.id)}`; if (!e) throw fail(404, 'Enquiry not found'); rkey = String(e.id); ref = e.ref; }
+    if (b.action === 'row_note_save') {
+      if (!canEdit(me)) throw fail(403, 'Read-only access');
+      const note = cleanMulti(b.note, 3000); if (!note) throw fail(400, 'Write the note');
+      const who = me.email || me.key;
+      const [cur] = await sql`SELECT note, updated_by, updated_at FROM crm_row_notes WHERE kind = ${kind} AND rkey = ${rkey}`;
+      if (!cur) await sql`INSERT INTO crm_row_notes (kind, rkey, note, created_by, updated_by) VALUES (${kind}, ${rkey}, ${note}, ${who}, ${who})`;
+      else if (cur.note !== note) await sql`UPDATE crm_row_notes SET note = ${note}, updated_by = ${who}, updated_at = now(),
+          history = ${JSON.stringify([{ note: cur.note, by: cur.updated_by, at: cur.updated_at }])}::jsonb || history WHERE kind = ${kind} AND rkey = ${rkey}`;
+    }
+    const [n] = await sql`SELECT note, history, created_by, created_at, updated_by, updated_at FROM crm_row_notes WHERE kind = ${kind} AND rkey = ${rkey}`;
+    return send(res, 200, { ref, note: n || null });
   }
   if (['quote_notes', 'quote_note_add', 'quote_note_del'].includes(b.action)) {
     await qnSchema(sql);
