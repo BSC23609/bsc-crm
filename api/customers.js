@@ -60,6 +60,9 @@ async function receivablesNet() {
   }
   return { ...ar, rows: out };
 }
+// a bill as shown to the customer: invoice no., date, invoice amount, already paid, due amount, due date, days
+const billOut = r => ({ bill_no: r.bill_no, bill_date: r.bill_date, due_date: r.due_date, days: r.days, amount: r.amount,
+  inv_total: r.inv_total || null, paid: r.inv_total ? Math.max(0, Math.round((r.inv_total - r.amount) * 100) / 100) : null });
 async function receivables() {
   if (arCache && Date.now() - arCache.at < 60000) return arCache;
   const headers = { 'Cache-Control': 'no-cache' };
@@ -70,6 +73,19 @@ async function receivables() {
     branch: x.Branch, card_code: x.CardCode, name: x.CardName, bill_no: x.BillNo, bill_date: x.BillDate, due_date: x.DueDate,
     days: parseInt(x.DelayDays, 10) || 0, executive: x.Executive, amount: Number(x.Outstanding) || 0, mobile: x.Mobile, phone: x.Phone, email: x.Email
   }));
+  // the receivables file carries only the last digits of the invoice (DocNum 501015736 → "5736"): take the full invoice no. and the
+  // invoice amount from the SAP invoice push (same customer, same date, number ending in those digits)
+  try {
+    const codes = [...new Set(rows.map(r => r.card_code))], dates = [...new Set(rows.map(r => r.bill_date).filter(Boolean))];
+    const inv = codes.length ? await getSql()`SELECT card_code, data->>'InvoiceNo' AS no, data->>'DocNum' AS num, data->>'DocDate' AS d, (data->>'DocTotal')::float AS total
+      FROM crm_sap WHERE section = 'invoices' AND card_code = ANY(${codes}::text[]) AND data->>'DocDate' = ANY(${dates}::text[]) AND COALESCE(data->>'CANCELED', 'N') = 'N'` : [];
+    const by = new Map(); inv.forEach(i => { const k = i.card_code + '|' + i.d; (by.get(k) || by.set(k, []).get(k)).push(i); });
+    for (const r of rows) {
+      const bn = String(r.bill_no || '').trim(); if (!bn) continue;
+      const hit = (by.get(r.card_code + '|' + r.bill_date) || []).filter(i => String(i.num).endsWith(bn) || String(i.no).endsWith(bn));
+      if (hit.length === 1) { r.bill_short = bn; r.bill_no = hit[0].no || hit[0].num; r.inv_total = hit[0].total; }
+    }
+  } catch { /* keep the short numbers */ }
   arCache = { at: Date.now(), fetched: new Date().toISOString(), made: await arMadeAt(), rows };
   return arCache;
 }
@@ -93,7 +109,7 @@ async function arPreview(codes) {
     const mine = open.filter(r => r.card_code === code).map(r => ({ amt: (Number(r.data.DocTotal) || 0) - (Number(r.data.PaidToDate) || 0), days: Number(r.days) })).filter(r => r.amt > 0.5);
     const sapOverdue = mine.length ? mine.filter(r => r.days > 0).reduce((a, r) => a + r.amt, 0) : null;
     return { code, company: inv[0]?.name || code, amount, mode, notDue: mode === 'due' ? 0 : inv.filter(r => r.days <= 0).reduce((a, r) => a + r.amount, 0),
-      bills: due.map(r => ({ bill_no: r.bill_no, bill_date: r.bill_date, due_date: r.due_date, days: r.days, amount: r.amount })),
+      bills: due.map(billOut),
       sapOverdue, differs: sapOverdue != null && Math.abs(sapOverdue - amount) > 1 };
   });
   return { checkedAt: new Date().toISOString(), sapSyncedAt: st.at || null, sapStale: !!st.stale, items };
@@ -158,7 +174,7 @@ export default route(async (req, res) => {
         // Overdue bills (unpaid, past the due date) when there are any; otherwise every open bill, worded as "outstanding, due on …" (mode 'due').
         let due = inv.filter(r => r.days > 0 && r.amount > 0).sort((x, y) => y.days - x.days), mode = 'overdue';
         if (!due.length) { due = inv.filter(r => r.amount > 0).sort((x, y) => String(x.due_date).localeCompare(String(y.due_date))); mode = 'due'; }
-        const g = { company: inv[0].name, amount: due.reduce((a, r) => a + r.amount, 0), bills: due, maxDays: due.length ? due[0].days : 0, mode };
+        const g = { company: inv[0].name, amount: due.reduce((a, r) => a + r.amount, 0), bills: due.map(billOut), maxDays: due.length ? due[0].days : 0, mode };
         if (g.amount <= 0) return { code, company: g.company, ok: false, message: 'Nothing outstanding — no reminder sent' };
         const exp = b.expect && Number(b.expect[code]);
         if (exp && Math.abs(exp - g.amount) > 1) return { code, company: g.company, ok: false, changed: true, amount: g.amount,
@@ -171,7 +187,7 @@ export default route(async (req, res) => {
         const token = crypto.randomBytes(18).toString('base64url');
         const snap = { ref: `ST-${code}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`, code, company: g.company, amount: g.amount, mode,
           notDue: mode === 'due' ? 0 : inv.filter(r => r.days <= 0).reduce((a, r) => a + r.amount, 0), at: new Date().toISOString(),
-          bills: due.map(r => ({ bill_no: r.bill_no, bill_date: r.bill_date, due_date: r.due_date, days: r.days, amount: r.amount })) };
+          bills: due.map(billOut) };
         await sql`INSERT INTO crm_ar_statements (token, card_code, company, data, created_by) VALUES (${token}, ${code}, ${g.company}, ${JSON.stringify(snap)}::jsonb, ${me.email || me.key || null})`;
         const pdfUrl = `${appUrl()}/s/${token}.pdf`;
         const pdf = b.email === false ? null : await arStatementPdf(cfg, snap).catch(() => null);

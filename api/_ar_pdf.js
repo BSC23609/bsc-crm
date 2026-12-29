@@ -62,20 +62,20 @@ export function arStatementPdf(cfg, s) {
       .font('R').fillColor(INK).text(` is ${s.mode === 'due' ? 'outstanding' : 'overdue'} in your account with ${(C.companyName ? titleCase(C.companyName) : 'Bharat Steel (Chennai) Pvt. Ltd.').replace(/\.$/, '')}. ${s.mode === 'due' ? 'The open bills and their due dates are listed below.' : 'The bills past their due date are listed below.'}`);
     y = doc.y + 12;
 
-    const cols = [['Bill no.', 0.16, 'left'], ['Bill date', 0.2, 'left'], ['Due date', 0.2, 'left'], [s.mode === 'due' ? 'Due' : 'Days overdue', 0.2, 'right'], ['Outstanding', 0.24, 'right']].map(([h, f, a]) => [h, W * f, a]);
-    const thead = () => { doc.rect(L, y, W, 20).fill(NAVY); let x = L; cols.forEach(([h, w, a]) => { txt(h, x + 8, y + 6, { b: 1, s: 8.4, w: w - 16, a, c: '#FFFFFF' }); x += w; }); y += 20; };
+    const cols = [['Invoice no.', 0.15, 'left'], ['Invoice date', 0.13, 'left'], ['Invoice amount', 0.16, 'right'], ['Already paid', 0.15, 'right'], ['Due amount', 0.15, 'right'], ['Due date', 0.13, 'left'], [s.mode === 'due' ? 'Due' : 'Days overdue', 0.13, 'right']].map(([h, f, a]) => [h, W * f, a]);
+    const thead = () => { doc.rect(L, y, W, 20).fill(NAVY); let x = L; cols.forEach(([h, w, a]) => { txt(h, x + 6, y + 6, { b: 1, s: 7.8, w: w - 12, a, c: '#FFFFFF' }); x += w; }); y += 20; };
     thead();
     for (const bl of s.bills) {
       if (y > BOTTOM - 40) { doc.addPage(); y = head() + 6; thead(); }
       let x = L;
-      [[bl.bill_no], [dmy(bl.bill_date)], [dmy(bl.due_date)], s.mode === 'due' ? [bl.days === 0 ? 'today' : bl.days < 0 ? `in ${-bl.days}d` : `${bl.days}d late`] : [bl.days, { b: 1, c: RED }], [inr0(bl.amount)]].forEach(([v, o = {}], i) => {
-        txt(v, x + 8, y + 6, { s: 8.8, w: cols[i][1] - 16, a: cols[i][2], ...o }); x += cols[i][1]; });
+      [[bl.bill_no], [dmy(bl.bill_date)], [bl.inv_total ? inr0(bl.inv_total) : '-'], [bl.paid != null ? inr0(bl.paid) : '-'], [inr0(bl.amount), { b: 1 }], [dmy(bl.due_date)], s.mode === 'due' ? [bl.days === 0 ? 'today' : bl.days < 0 ? `in ${-bl.days}d` : `${bl.days}d late`] : [bl.days, { b: 1, c: RED }]].forEach(([v, o = {}], i) => {
+        txt(v, x + 6, y + 6, { s: 8.4, w: cols[i][1] - 12, a: cols[i][2], ...o }); x += cols[i][1]; });
       y += 20; hr(y, '#E3E8F0', 0.6);
     }
     if (y > BOTTOM - 40) { doc.addPage(); y = head() + 6; }
     doc.rect(L, y, W, 22).fill(SHADE);
     txt(s.mode === 'due' ? 'Total outstanding' : 'Total overdue', L + 8, y + 6, { b: 1, s: 9.5 });
-    txt(inr0(s.amount), L, y + 6, { b: 1, s: 10, w: W - 8, a: 'right', c: RED });
+    txt(inr0(s.amount), L, y + 6, { b: 1, s: 10, w: cols.slice(0, 5).reduce((a, c) => a + c[1], 0) - 6, a: 'right', c: RED });
     y += 28;
     txt(inWords(s.amount), L, y, { s: 8.2, w: W, c: MUTED }); y = doc.y + 6;
     if (s.notDue > 0) { txt(`Bills not yet due (not included above): ${inr0(s.notDue)}`, L, y, { s: 8.2, w: W, c: MUTED }); y = doc.y + 6; }

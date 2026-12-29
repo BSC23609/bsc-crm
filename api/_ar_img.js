@@ -55,20 +55,20 @@ export function arStatementPng(cfg, s) {
   y += 14;
 
   // bills table
-  const cols = [['Bill no.', 0.17, 'left'], ['Bill date', 0.2, 'left'], ['Due date', 0.2, 'left'], [s.mode === 'due' ? 'Due' : 'Days overdue', 0.19, 'right'], ['Outstanding', 0.24, 'right']].map(([h, f, a]) => [h, IW * f, a]);
-  const cell = (v, i, x, yy, o) => T(v, cols[i][2] === 'right' ? x + cols[i][1] - 14 : x + 14, yy, { ...o, a: cols[i][2] });
+  const cols = [['Invoice no.', 0.16, 'left'], ['Inv. date', 0.13, 'left'], ['Inv. amount', 0.155, 'right'], ['Paid', 0.145, 'right'], ['Due amount', 0.155, 'right'], ['Due date', 0.13, 'left'], [s.mode === 'due' ? 'Due' : 'Overdue', 0.125, 'right']].map(([h, f, a]) => [h, IW * f, a]);
+  const cell = (v, i, x, yy, o) => T(v, cols[i][2] === 'right' ? x + cols[i][1] - 8 : x + 8, yy, { ...o, a: cols[i][2] });
   el.push(`<rect x="${L}" y="${y}" width="${IW}" height="46" fill="${NAVY}"/>`);
-  { let x = L; cols.forEach(([h, w], i) => { cell(h, i, x, y + 30, { b: 1, s: 19, c: '#FFFFFF' }); x += w; }); }
+  { let x = L; cols.forEach(([h, w], i) => { cell(h, i, x, y + 30, { b: 1, s: 16, c: '#FFFFFF' }); x += w; }); }
   y += 46;
   s.bills.forEach((bl, n) => {
     if (n % 2) el.push(`<rect x="${L}" y="${y}" width="${IW}" height="44" fill="#FAFBFD"/>`);
     let x = L;
-    [[bl.bill_no], [dmy(bl.bill_date)], [dmy(bl.due_date)], s.mode === 'due' ? [bl.days === 0 ? 'today' : bl.days < 0 ? `in ${-bl.days}d` : `${bl.days}d late`] : [bl.days, { b: 1, c: RED }], [inr0(bl.amount)]].forEach(([v, o = {}], i) => { cell(v, i, x, y + 29, { s: 20, ...o }); x += cols[i][1]; });
+    [[bl.bill_no], [dmy(bl.bill_date)], [bl.inv_total ? inr0(bl.inv_total) : '-'], [bl.paid != null ? inr0(bl.paid) : '-'], [inr0(bl.amount), { b: 1 }], [dmy(bl.due_date)], s.mode === 'due' ? [bl.days === 0 ? 'today' : bl.days < 0 ? `in ${-bl.days}d` : `${bl.days}d late`] : [bl.days, { b: 1, c: RED }]].forEach(([v, o = {}], i) => { cell(v, i, x, y + 29, { s: 17, ...o }); x += cols[i][1]; });
     y += 44; hr(y, '#E3E8F0', 1.2);
   });
   el.push(`<rect x="${L}" y="${y}" width="${IW}" height="52" fill="${SHADE}"/>`);
   T(s.mode === 'due' ? 'Total outstanding' : 'Total overdue', L + 14, y + 34, { b: 1, s: 22 });
-  T(inr0(s.amount), R - 14, y + 34, { b: 1, s: 24, a: 'right', c: RED });
+  T(inr0(s.amount), L + cols.slice(0, 5).reduce((a, c) => a + c[1], 0) - 8, y + 34, { b: 1, s: 22, a: 'right', c: RED });
   y += 84;
   y = para(inWords(s.amount), y, { s: 18, c: MUTED });
   if (s.notDue > 0) y = para(`Bills not yet due (not included above): ${inr0(s.notDue)}`, y + 4, { s: 18, c: MUTED });

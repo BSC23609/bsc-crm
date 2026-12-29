@@ -490,12 +490,12 @@ export async function sendReminderEmail(to, g, logoUrl, pdf) {
   if (!emailReady()) return { ok: false, message: 'Email is not set up (SMTP_* or MS_* settings)' };
   const list = String(to || '').split(/[;,\s]+/).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
   if (!list.length) return { ok: false, message: 'No valid email address' };
-  const rows = g.bills.map(b => `<tr><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(b.bill_no)}</td><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(dmy(b.bill_date))}</td>
-    <td style="padding:6px 8px;border-bottom:1px solid #e3e8f0">${esc(dmy(b.due_date))}</td><td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;text-align:right;${b.days > 0 ? 'color:#B42318;font-weight:bold' : ''}">${g.mode === 'due' ? dueWhen(b) : b.days > 0 ? b.days : '-'}</td>
-    <td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;text-align:right">${inr(b.amount)}</td></tr>`).join('');
+  const td = (v, r, x = '') => `<td style="padding:6px 8px;border-bottom:1px solid #e3e8f0;${r ? 'text-align:right;' : ''}${x}">${v}</td>`;
+  const rows = g.bills.map(b => `<tr>${td(esc(b.bill_no))}${td(esc(dmy(b.bill_date)))}${td(b.inv_total ? inr(b.inv_total) : '-', 1)}${td(b.paid != null ? inr(b.paid) : '-', 1)}${td('<b>' + inr(b.amount) + '</b>', 1)}
+    ${td(esc(dmy(b.due_date)))}${td(g.mode === 'due' ? dueWhen(b) : b.days > 0 ? b.days : '-', 1, b.days > 0 ? 'color:#B42318;font-weight:bold' : '')}</tr>`).join('');
   const html = `<!doctype html><html><body style="margin:0;background:#F4F6F8;font-family:Arial,Helvetica,sans-serif;color:#1E1D1D">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F4F6F8;padding:24px 0"><tr><td align="center">
-<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden">
+<table role="presentation" width="720" cellpadding="0" cellspacing="0" style="max-width:720px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden">
   <tr><td style="height:6px;background:#0A2B66"></td></tr>
   <tr><td style="padding:22px 28px 6px"><img src="${esc(logoUrl)}" alt="Bharat Steel (Chennai) Pvt. Ltd." height="44" style="display:block;height:44px"></td></tr>
   <tr><td style="padding:10px 28px 0;font-size:15px;line-height:1.55">
@@ -503,14 +503,14 @@ export async function sendReminderEmail(to, g, logoUrl, pdf) {
     <p style="margin:0 0 12px">This is a gentle reminder that an amount of <b style="color:#B42318">${inr(g.amount)}</b> ${g.mode === 'due' ? 'is outstanding in your account with Bharat Steel (Chennai) Pvt. Ltd. The open bills and their due dates are listed below.' : 'is overdue in your account with Bharat Steel (Chennai) Pvt. Ltd. The bills past their due date are listed below.'}</p>
   </td></tr>
   <tr><td style="padding:4px 28px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;border-collapse:collapse">
-    <tr style="background:#0A2B66;color:#ffffff"><th align="left" style="padding:7px 8px">Bill no.</th><th align="left" style="padding:7px 8px">Bill date</th><th align="left" style="padding:7px 8px">Due date</th><th align="right" style="padding:7px 8px">${g.mode === 'due' ? 'Due' : 'Days overdue'}</th><th align="right" style="padding:7px 8px">Outstanding</th></tr>
+    <tr style="background:#0A2B66;color:#ffffff">${[['Invoice no.', 'left'], ['Invoice date', 'left'], ['Invoice amount', 'right'], ['Already paid', 'right'], ['Due amount', 'right'], ['Due date', 'left'], [g.mode === 'due' ? 'Due' : 'Days overdue', 'right']].map(([h, a]) => `<th align="${a}" style="padding:7px 8px">${h}</th>`).join('')}</tr>
     ${rows}
-    <tr><td colspan="4" style="padding:8px;font-weight:bold;border-top:2px solid #0A2B66">${g.mode === 'due' ? 'Total outstanding' : 'Total overdue'}</td><td style="padding:8px;text-align:right;font-weight:bold;border-top:2px solid #0A2B66">${inr(g.amount)}</td></tr>
+    <tr><td colspan="4" style="padding:8px;font-weight:bold;border-top:2px solid #0A2B66">${g.mode === 'due' ? 'Total outstanding' : 'Total overdue'}</td><td style="padding:8px;text-align:right;font-weight:bold;color:#B42318;border-top:2px solid #0A2B66">${inr(g.amount)}</td><td colspan="2" style="border-top:2px solid #0A2B66"></td></tr>
   </table></td></tr>
   <tr><td style="padding:16px 28px 24px;font-size:14px;line-height:1.55">${g.mode === 'due' ? 'Kindly arrange the payment on or before the due date' : 'Kindly arrange the payment at the earliest'} and share the payment details by reply to this email. Please ignore this reminder if the payment has already been made.<br><br>For any clarification call 044 6791 7800 or WhatsApp <a href="https://wa.me/919500680093" style="color:#01578C">+91 95006 80093</a>.<br><br>Regards,<br><b>Accounts – Bharat Steel (Chennai) Pvt. Ltd.</b></td></tr>
   <tr><td style="background:#F4F6F8;padding:14px 28px;font-size:11.5px;color:#5b6475;line-height:1.5">No.147, Survey No. 133, Thirunilai Village, Ponneri Taluk, Chennai - 600103 · 044 6791 7800 · info@bharatsteels.in · www.bharatsteels.in</td></tr>
 </table></td></tr></table></body></html>`;
-  const text = `${reminderText(g)}\n\n${g.bills.map(b => `${b.bill_no}  dt ${dmy(b.bill_date)}  due ${dmy(b.due_date)}  ${inr(b.amount)}${g.mode === 'due' ? `  (due ${dueWhen(b)})` : b.days > 0 ? `  (${b.days} days overdue)` : ''}`).join('\n')}\n\nRegards,\nAccounts – Bharat Steel (Chennai) Pvt. Ltd.`;
+  const text = `${reminderText(g)}\n\n${g.bills.map(b => `${b.bill_no}  dt ${dmy(b.bill_date)}${b.inv_total ? `  invoice ${inr(b.inv_total)}  paid ${inr(b.paid)}` : ''}  due ${inr(b.amount)} on ${dmy(b.due_date)}${g.mode === 'due' ? `  (due ${dueWhen(b)})` : b.days > 0 ? `  (${b.days} days overdue)` : ''}`).join('\n')}\n\nRegards,\nAccounts – Bharat Steel (Chennai) Pvt. Ltd.`;
   try {
     const from = env('SMTP_FROM', 'info@bharatsteels.in');
     const cc = env('AR_REMINDER_CC');
