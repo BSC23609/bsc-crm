@@ -54,12 +54,21 @@ export default route(async (req, res) => {
     // /s/sample.pdf: a made-up statement, used as the sample document when creating the WATI template
     // /s/sample-due.png: the same, worded for bills not yet overdue (sample for the bsc_payment_due_image template)
     const sample = t === 'sample-due' ? { data: { ref: 'ST-SAMPLE', code: 'C00000', company: 'ABC STEELS PVT LTD', amount: 80000, mode: 'due', notDue: 0, at: new Date().toISOString(),
-      bills: [{ bill_no: '2637', bill_date: '2026-11-04', due_date: new Date().toISOString().slice(0, 10), days: 0, amount: 50000 }, { bill_no: '2714', bill_date: '2026-11-20', due_date: new Date(Date.now() + 16 * 864e5).toISOString().slice(0, 10), days: -16, amount: 30000 }] } }
+      bills: [{ bill_no: '501012637', bill_date: '2026-11-04', due_date: new Date().toISOString().slice(0, 10), days: 0, amount: 50000, inv_total: 250000, paid: 200000 }, { bill_no: '501012714', bill_date: '2026-11-20', due_date: new Date(Date.now() + 16 * 864e5).toISOString().slice(0, 10), days: -16, amount: 30000, inv_total: 30000, paid: 0 }] } }
       : t === 'sample' ? { data: { ref: 'ST-SAMPLE', code: 'C00000', company: 'ABC STEELS PVT LTD', amount: 80000, notDue: 0, at: new Date().toISOString(),
-      bills: [{ bill_no: '2637', bill_date: '2026-09-01', due_date: '2026-10-01', days: 61, amount: 50000 }, { bill_no: '2714', bill_date: '2026-10-05', due_date: '2026-11-04', days: 27, amount: 30000 }] } } : null;
+      bills: [{ bill_no: '501012637', bill_date: '2026-09-01', due_date: '2026-10-01', days: 61, amount: 50000, inv_total: 250000, paid: 200000 }, { bill_no: '501012714', bill_date: '2026-10-05', due_date: '2026-11-04', days: 27, amount: 30000, inv_total: 30000, paid: 0 }] } } : null;
     const [st] = sample ? [sample] : /^[A-Za-z0-9_-]{16,40}$/.test(t) ? await getSql()`SELECT data FROM crm_ar_statements WHERE token = ${t}` : [];
     if (!st) { res.statusCode = 404; res.setHeader('Content-Type', 'text/plain; charset=utf-8'); return res.end('Statement not found'); }
     if (!sample) await getSql()`UPDATE crm_ar_statements SET views = views + 1 WHERE token = ${t}`.catch(() => null);
+    // statements sent before 29 Dec 2026 carry only the last digits of the invoice: fill in the full no. and amounts from SAP
+    if (!sample && (st.data.bills || []).some(b => !b.inv_total)) try {
+      const bl = st.data.bills, dates = [...new Set(bl.map(b => b.bill_date))];
+      const inv = await getSql()`SELECT data->>'InvoiceNo' AS no, data->>'DocNum' AS num, data->>'DocDate' AS d, (data->>'DocTotal')::float AS total FROM crm_sap
+        WHERE section = 'invoices' AND card_code = ${st.data.code} AND data->>'DocDate' = ANY(${dates}::text[]) AND COALESCE(data->>'CANCELED', 'N') = 'N'`;
+      for (const b of bl) { if (b.inv_total) continue; const bn = String(b.bill_no || '');
+        const h = inv.filter(i => i.d === b.bill_date && (String(i.num).endsWith(bn) || String(i.no).endsWith(bn)));
+        if (h.length === 1) Object.assign(b, { bill_no: h[0].no || h[0].num, inv_total: h[0].total, paid: Math.max(0, Math.round((h[0].total - b.amount) * 100) / 100) }); }
+    } catch { /* show it as it was */ }
     if (png) {   // picture of the statement: the WhatsApp image header
       const img = arStatementPng(await loadConfig(), st.data);
       res.statusCode = 200; res.setHeader('Content-Type', 'image/png'); res.setHeader('Cache-Control', 'private, max-age=3600');

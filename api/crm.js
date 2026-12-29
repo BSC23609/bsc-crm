@@ -1257,8 +1257,8 @@ export default route(async (req, res) => {
       if (email) results.push({ via: 'email', to: email, ...(await sendKycEmail({ to: email, name: me.name || 'Test', company, url: base + '/kyc', logoUrl: logo })) });
     } else if (kind === 'ar') {
       const g = { company, amount: 80000, maxDays: 45, bills: [
-        { bill_no: 'TEST/0001', bill_date: '2026-09-01', due_date: '2026-10-01', days: 45, amount: 50000 },
-        { bill_no: 'TEST/0002', bill_date: '2026-10-05', due_date: '2026-11-04', days: 11, amount: 30000 }] };
+        { bill_no: '501010001', bill_date: '2026-09-01', due_date: '2026-10-01', days: 45, amount: 50000, inv_total: 250000, paid: 200000 },
+        { bill_no: '501010002', bill_date: '2026-10-05', due_date: '2026-11-04', days: 11, amount: 30000, inv_total: 30000, paid: 0 }] };
       // test statement PDF too, so the PDF template can be checked once WATI approves it
       const token = crypto.randomBytes(18).toString('base64url');
       const snap = { ref: 'ST-TEST', code: 'TEST', company, amount: g.amount, notDue: 0, at: new Date().toISOString(), bills: g.bills };
