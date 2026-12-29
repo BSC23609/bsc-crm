@@ -1945,10 +1945,10 @@ async function viewQuotes() {
         <td><b>${esc(r.company)}</b><div class="small muted">${esc([r.contact, r.city].filter(Boolean).join(' · '))}</div></td>
         <td class="small">${esc((r.lines || []).slice(0, 2).map(l => l.description).join('; '))}${r.n_lines > 2 ? ` +${r.n_lines - 2} more` : ''}</td>
         <td class="r">${r.total_qty ? num(r.total_qty).toLocaleString('en-IN') : ''}</td><td class="r b">${inrShort(r.total)}</td><td class="small">${esc(staffName(r.owner_email))}</td>
-        <td>${canEdit() && ['sent', 'expired', 'accepted', 'rejected'].includes(r.status) ? `<button class="chip ${QT_C[r.status]}" data-qconv="${r.id}" title="Click to mark converted / not converted" style="cursor:pointer;border:1px solid currentColor">${r.status === 'accepted' ? '✓ Converted' : r.status === 'rejected' ? '✗ Not converted' : (QT_L[r.status] || r.status) + ' · Converted? ▾'}</button>` : `<span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>`}${r.so_num ? `<div class="small" title="${esc(r.so_match || '')}" style="color:var(--ok)">✓ SAP SO ${esc(r.so_num)} · ${inrShort(r.so_total)}</div>` : ''}${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}${r.fu_at ? `<div class="small ${new Date(r.fu_at) < new Date() ? 'err' : ''}" title="Follow-up">📅 ${fdt(r.fu_at)}</div>` : ''}</td>
+        <td>${canEdit() && ['sent', 'expired', 'accepted', 'rejected'].includes(r.status) ? `<button class="chip ${QT_C[r.status]}" data-qconv="${r.id}" title="Click to mark converted / not converted" style="cursor:pointer;border:1px solid currentColor">${r.status === 'accepted' ? '✓ Converted' : r.status === 'rejected' ? '✗ Not converted' : (QT_L[r.status] || r.status) + ' · Converted? ▾'}</button>` : `<span class="chip ${QT_C[r.status]}">${QT_L[r.status] || r.status}</span>`}${r.so_num ? `<div class="small" title="${esc(r.so_match || '')}" style="color:var(--ok)">✓ SAP SO ${esc(r.so_num)} · ${inrShort(r.so_total)}</div>` : ''}${r.views ? `<div class="small muted" title="Customer opened the PDF link">👁 viewed ${fdt(r.viewed_at)}</div>` : ''}${r.status === 'rejected' && r.reject_reason ? `<div class="small muted">${esc(r.reject_reason)}</div>` : ''}${r.fu_at ? `<div class="small ${new Date(r.fu_at) < new Date() ? 'err' : ''}" title="Follow-up">📅 ${fdt(r.fu_at)}</div>` : ''}${(r.revive_log || []).length ? (() => { const v = r.revive_log[r.revive_log.length - 1]; return `<div class="small muted" title="${esc(r.revive_log.map(x => fdt(x.at) + ' · ' + (staffName(x.by) || x.by) + ': ' + x.reason).join('\n'))}">♻ revived ${fdate(v.at)} by ${esc(staffName(v.by) || v.by)}${r.revive_log.length > 1 ? ` (${r.revive_log.length}×)` : ''}: ${esc(v.reason).slice(0, 60)}</div>`; })() : ''}</td>
         <td class="nowrap small ${exp ? 'err' : ''}">${fdate(r.valid_until)}</td>
         <td style="text-align:center">${noteBtn('quote', r.id, r.has_note)}</td>
-        <td>${canEdit() && ['sent', 'accepted'].includes(r.status) ? `<button class="btn sm sec" data-qfu="${r.id}" title="Set the date and time to follow up — the quote owner gets a WhatsApp reminder" style="margin-bottom:4px">📅 ${r.fu_at ? 'Follow-up' : 'Fix Follow-up'}</button><br>` : ''}${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
+        <td>${canEdit() && ['sent', 'accepted'].includes(r.status) ? `<button class="btn sm sec" data-qfu="${r.id}" title="Set the date and time to follow up — the quote owner gets a WhatsApp reminder" style="margin-bottom:4px">📅 ${r.fu_at ? 'Follow-up' : 'Fix Follow-up'}</button><br>` : ''}${canEdit() && r.status === 'expired' ? `<button class="btn sm" data-qrvv="${r.id}" title="Bring this expired quotation back to Sent with a new validity date — give the reason" style="margin-bottom:4px">♻ Revive</button><br>` : ''}${canEdit() && r.status !== 'superseded' ? `<button class="btn sm sec" data-qrev="${r.id}" title="Make a new version (${esc(r.ref)}-R…) and keep this one on record">↻ Revise</button>` : ''}${isAdmin() ? ` <button class="btn sm danger" data-qdel="${r.id}" data-ref="${esc(r.ref)}" title="Delete this quotation for good (admin)">🗑</button>` : ''}</td></tr>`; }).join('')}</table></div>`
       : `<div class="empty">No quotations here yet.${canEdit() ? ' Click <b>+ New quotation</b>, <b>From enquiry</b> or <b>Read PDF / photo</b>.' : ''}</div>`);
     if ($('#qAllF')) $('#qAllF').onclick = e => { e.preventDefault(); $('#qs').value = 'all'; $('#qo').value = ''; draw(); };
     $$('[data-qid]').forEach(r => r.onclick = e => { if (!e.target.closest('button') && !e.target.closest('[data-qlog]')) openQuote(+r.dataset.qid); });
@@ -1958,6 +1958,7 @@ async function viewQuotes() {
       try { await api('/api/crm', { action: 'quote_delete', id: +b.dataset.qdel }); toast(`${b.dataset.ref} deleted`); route(); } catch (err) { toast(err.message, 5000); }
     });
     $$('[data-qfu]').forEach(b => b.onclick = () => quoteFuModal(+b.dataset.qfu));
+    $$('[data-qrvv]').forEach(b => b.onclick = e => { e.stopPropagation(); const q = d.rows.find(r => r.id === +b.dataset.qrvv); if (q) quoteReviveModal(q, () => viewQuotes(), d.defaults?.validityDays); });
     bindNoteBtns(() => viewQuotes());
     $$('[data-qview]').forEach(b => b.onclick = e => { e.stopPropagation(); quoteViewModal(+b.dataset.qview); });
     $$('[data-qdl]').forEach(b => b.onclick = e => e.stopPropagation());
@@ -4405,6 +4406,25 @@ async function campaignView(id) {
     ws.getRow(1).eachCell(x => { x.font = { bold: true, color: { argb: 'FFFFFFFF' } }; x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0A2B66' } }; }); ws.views = [{ state: 'frozen', ySplit: 1 }];
     ws.eachRow((row, i) => { if (i > 1 && row.getCell(12).value) row.eachCell(x => x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2F0D9' } }); });
     const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = `Campaign - ${c.name.replace(/[^\w -]+/g, '')}.xlsx`; a.click();
+  };
+}
+// Revive an expired quotation: reason + new valid-until date → back to Sent (the reason is kept on the quotation and in its activity)
+function quoteReviveModal(q, done, vd) {
+  const days = Number(vd) || 3, def = addDays(today(), Math.max(days, 1));
+  const REASONS = ['Customer still interested', 'Customer asked for more time', 'Rates still valid', 'Waiting for PO / approval', 'Price negotiation going on'];
+  modal(`<h2>♻ Revive ${esc(q.ref)}</h2><p class="small muted">${esc(q.company)} · ${inrShort(q.total)} · expired on ${fdate(q.valid_until)}. It goes back to <b>Sent</b> with the new validity.</p>
+    <div class="f"><label>Reason for reviving</label><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">${REASONS.map(x => `<button class="btn sm sec" data-rvr="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+      <textarea id="rvR" rows="3" maxlength="500" placeholder="e.g. Customer called, will place the PO this week at the same rate"></textarea></div>
+    <div class="fg"><div class="f" style="max-width:220px"><label>New valid until</label><input type="date" id="rvU" min="${today()}" value="${def}"></div></div>
+    <div class="err" id="rvE"></div>
+    <div class="acts"><span class="sp"></span><button class="btn sec" id="rvC">Cancel</button><button class="btn" id="rvS">♻ Revive quotation</button></div>`);
+  $$('[data-rvr]').forEach(b => b.onclick = () => { const t = $('#rvR'); t.value = t.value.trim() ? t.value.trim() + ' — ' + b.dataset.rvr : b.dataset.rvr; t.focus(); });
+  $('#rvC').onclick = closeModal;
+  $('#rvS').onclick = async () => {
+    const reason = $('#rvR').value.trim(); if (!reason) { $('#rvE').textContent = 'Write the reason for reviving it'; return; }
+    $('#rvS').disabled = true;
+    try { const r = await api('/api/crm', { action: 'quote_revive', id: q.id, reason, valid_until: $('#rvU').value }); closeModal(); toast(`${q.ref} revived — valid till ${fdate(r.valid_until)}`); if (done) done(); }
+    catch (e) { $('#rvE').textContent = e.message; $('#rvS').disabled = false; }
   };
 }
 // Notes column (Quotations / Enquiries): one note per row — + adds it, 👁 views it; editing keeps the earlier versions below with dates

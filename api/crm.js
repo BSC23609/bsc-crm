@@ -9,6 +9,7 @@ const qnSchema = sql => (qnReady ||= (async () => {
   await sql`CREATE TABLE IF NOT EXISTS crm_quote_notes (id SERIAL PRIMARY KEY, base_ref TEXT NOT NULL, quote_id INT, how TEXT, note TEXT NOT NULL,
     created_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
   await sql`CREATE INDEX IF NOT EXISTS crm_quote_notes_b ON crm_quote_notes(base_ref, id)`;
+  await sql`ALTER TABLE crm_quotes ADD COLUMN IF NOT EXISTS revive_log JSONB NOT NULL DEFAULT '[]'::jsonb`;   // expired → revived (who, when, why, new validity)
   // one note per quotation (by base_ref, shared by revisions) / per enquiry (by id), with its edit history (Dec 2026)
   await sql`CREATE TABLE IF NOT EXISTS crm_row_notes (kind TEXT NOT NULL, rkey TEXT NOT NULL, note TEXT NOT NULL, history JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_by TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (kind, rkey))`;
@@ -820,7 +821,7 @@ export default route(async (req, res) => {
         q.status, q.total::float AS total, q.subtotal::float AS subtotal, q.total_qty::float AS total_qty, q.owner_email, q.sent_at, q.decided_at, q.reject_reason,
         q.viewed_at, COALESCE(q.data_viewed, 0) AS views, q.sent_log, q.so_num, q.so_date, q.so_total::float AS so_total, q.so_match, jsonb_array_length(q.lines) AS n_lines, q.lines, q.created_at, q.updated_at,
         (SELECT COALESCE(a.follow_up_ts, a.follow_up_at::timestamptz) FROM crm_activities a WHERE a.quote_id = q.id AND NOT a.done ORDER BY a.id DESC LIMIT 1) AS fu_at,
-        EXISTS (SELECT 1 FROM crm_row_notes n WHERE n.kind = 'quote' AND n.rkey = COALESCE(q.base_ref, q.ref)) AS has_note
+        EXISTS (SELECT 1 FROM crm_row_notes n WHERE n.kind = 'quote' AND n.rkey = COALESCE(q.base_ref, q.ref)) AS has_note, q.revive_log
       FROM crm_quotes q LEFT JOIN crm_enquiries e ON e.id = q.enquiry_id
       WHERE ${bk}::text IS NULL OR e.broker = ${bk} OR EXISTS (SELECT 1 FROM crm_leads l WHERE l.id = q.lead_id AND l.broker = ${bk})
       ORDER BY q.created_at DESC LIMIT 3000`;
@@ -1536,6 +1537,22 @@ export default route(async (req, res) => {
   }
   if (b.action === 'quote_status') {
     try { await setQuoteStatus(sql, me, Number(b.id), String(b.status), b.reason); return send(res, 200, { ok: true }); } catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (b.action === 'quote_revive') {   // an expired quotation brought back to Sent with a new validity date and the reason
+    if (!canEdit(me)) throw fail(403, 'Read-only access');
+    await qnSchema(sql);
+    const [q] = await sql`SELECT id, ref, status, valid_until, company, card_code, lead_id, enquiry_id FROM crm_quotes WHERE id = ${Number(b.id)}`;
+    if (!q) throw fail(404, 'Quotation not found');
+    if (q.status !== 'expired') throw fail(400, `${q.ref} is not expired`);
+    const reason = cleanMulti(b.reason, 500); if (!reason) throw fail(400, 'Write the reason for reviving it');
+    const until = String(b.valid_until || ''), todayIst = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(until) || until < todayIst) throw fail(400, 'Pick the new "valid until" date (today or later)');
+    const who = me.email || me.key, entry = { at: new Date().toISOString(), by: who, reason, from: q.valid_until, to: until };
+    await sql`UPDATE crm_quotes SET status = 'sent', valid_until = ${until}, updated_at = now(), revive_log = COALESCE(revive_log, '[]'::jsonb) || ${JSON.stringify([entry])}::jsonb WHERE id = ${q.id}`;
+    await sql`INSERT INTO crm_activities (card_code, lead_id, enquiry_id, quote_id, type, subject, notes, done, owner_email, created_by)
+      VALUES (${q.card_code}, ${q.lead_id}, ${q.enquiry_id}, ${q.id}, 'note', ${'Quotation ' + q.ref + ' revived – valid till ' + until}, ${reason}, true, ${who}, ${who})`.catch(() => null);
+    await audit(who, 'quote_revive', { ref: q.ref, until, reason });
+    return send(res, 200, { ok: true, valid_until: until });
   }
   if (b.action === 'quote_revise') {
     try { return send(res, 200, await reviseQuote(sql, me, Number(b.id), b.to_type || null)); } catch (e) { return send(res, 400, { error: e.message }); }
