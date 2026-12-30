@@ -1523,7 +1523,7 @@ export default route(async (req, res) => {
     } catch (e) { return send(res, 400, { error: e.message }); }
   }
   if (b.action === 'quote_send') {
-    try { return send(res, 200, await sendQuote(sql, await loadConfig(), me, Number(b.id), b)); } catch (e) { return send(res, 400, { error: e.message }); }
+    try { return send(res, 200, await sendQuote(sql, await loadConfig(), me, Number(b.id), b)); } catch (e) { return send(res, 400, { error: e.message, ...(e.confirmOther ? { confirm_other: true } : {}) }); }
   }
   if (b.action === 'quote_delete') {   // admin: remove a wrong / test quotation for good
     if (!isAdmin(me)) throw fail(403, 'Only an admin can delete a quotation');

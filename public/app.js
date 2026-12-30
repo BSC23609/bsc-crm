@@ -2639,13 +2639,13 @@ async function sendQuoteModal(id) {
     if (q.status === 'draft') { try { await api('/api/crm', { action: 'quote_status', id: q.id, status: 'sent' }); } catch {} }
     $('#sqR').innerHTML = '<div class="banner ok small">Opened WhatsApp — quotation marked <b>Sent</b>.</div>' + quoteFuHtml(q, r.followup); bindQuoteFu(q);
   };
-  let sqForce = false;
+  let sqForce = false, sqOther = false;
   $('#sqGo').onclick = async () => {
     if ($('#sqGo').dataset.sent && !confirm('This quotation was just sent. Send it to the customer AGAIN?')) return;
     $('#sqErr').textContent = ''; $('#sqGo').disabled = true; const label = $('#sqGo').textContent; $('#sqGo').textContent = 'Sending… please wait';
     try {
-      const x = await api('/api/crm', { action: 'quote_send', id, force: sqForce || !!$('#sqGo').dataset.sent, send_email: $('#sqE').checked, send_wa: $('#sqW').checked, email: $('#sqEm').value, phone: $('#sqPh').value, phone2: $('#sqPh2').value });
-      sqForce = false;
+      const x = await api('/api/crm', { action: 'quote_send', id, force: sqForce || !!$('#sqGo').dataset.sent, send_email: $('#sqE').checked, send_wa: $('#sqW').checked, email: $('#sqEm').value, phone: $('#sqPh').value, phone2: $('#sqPh2').value, other_ok: sqOther });
+      sqForce = false; sqOther = false;
       $('#sqR').innerHTML = x.results.map(m => `<div class="banner ${m.ok ? 'ok' : m.dup ? 'warn' : 'bad'} small" style="margin-bottom:6px">${m.ok ? '✅' : m.dup ? '⏸️' : '⚠️'} ${esc(m.message)}</div>`).join('')
         + (x.results.some(m => m.dup) ? `<p class="small"><a href="#" id="sqAgain">Send it again anyway</a></p>` : '')
         + (x.results.some(m => m.ok) ? `<p class="small">Quotation marked <b>Sent</b>${q.enquiry_id ? '; its enquiry moved to <b>Quote shared</b>' : ''}.</p>${quoteFuHtml(q, r.followup)}` : '');
@@ -2653,7 +2653,12 @@ async function sendQuoteModal(id) {
       if (!x.results.length) $('#sqErr').textContent = 'Tick email and/or WhatsApp';
       if ($('#sqAgain')) $('#sqAgain').onclick = e => { e.preventDefault(); if (!confirm('Send this quotation to the customer AGAIN?')) return; sqForce = true; delete $('#sqGo').dataset.sent; $('#sqGo').click(); };
       if (x.results.some(m => m.ok)) { $('#sqGo').dataset.sent = '1'; $('#sqGo').textContent = '✓ Sent — send again?'; $('#sqGo').classList.add('sec'); $('#sqGo').disabled = false; return; }
-    } catch (e) { $('#sqErr').textContent = e.message; }
+    } catch (e) {
+      if (e.data?.confirm_other) {   // going to a different company: stop and say so; sending anyway needs a typed confirmation
+        $('#sqErr').innerHTML = `<div class="banner bad small" style="margin:6px 0">🛑 <b>Not sent.</b> ${esc(e.message)}</div><a href="#" id="sqOth" class="small">It is the same customer — send anyway</a>`;
+        $('#sqOth').onclick = ev => { ev.preventDefault(); if (prompt(`Type SEND to send ${q.ref} (made out to ${q.company}) to this address / number anyway.`) !== 'SEND') return; sqOther = true; $('#sqGo').click(); };
+      } else $('#sqErr').textContent = e.message;
+    }
     $('#sqGo').disabled = false; $('#sqGo').textContent = label;
   };
 }

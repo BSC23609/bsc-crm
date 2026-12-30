@@ -289,6 +289,32 @@ export async function sendQuote(sql, cfg, me, id, opt) {
   const mob = x => { const d = phoneDigits(x); return /^[6-9][0-9]{9}$/.test(d || '') ? d : null; };   // Indian 10-digit mobile only
   const mainNums = String(opt.phone || '').split(/[,;/\n]+/).map(mob).filter(Boolean);   // "98410 12345," or two numbers in the main box both work
   const to = { email: emailOk(opt.email) ? String(opt.email).trim() : q.email, phone: mainNums[0] || q.phone };
+  // the quotation is made out to one company: stop it going to another company's email / number by mistake (Dec 2026 — a quotation
+  // for BCIM went to EEYA Metal). A different person at the same company (same mail domain / same company name) is fine.
+  if (!opt.other_ok) {
+    const norm = x => String(x || '').toLowerCase().replace(/\b(m\/s\.?|pvt|private|ltd|limited|llp|the|and|co|company|india|engineering|engineers|industries)\b/g, '').replace(/[^a-z0-9]/g, '');
+    const same = c => { const a = norm(c), b = norm(q.company); return !!a && !!b && (a === b || a.startsWith(b.slice(0, 6)) || b.startsWith(a.slice(0, 6))); };
+    const PUB = /^(gmail|googlemail|yahoo|ymail|rediffmail|rediff|hotmail|outlook|live|msn|icloud|aol|zoho|proton(mail)?|gmx|mail)\./i, dom = e => String(e || '').toLowerCase().split('@')[1] || '';
+    const owners = async (email, phone) => (await sql`SELECT DISTINCT company FROM (
+        SELECT company FROM crm_enquiries WHERE ${email || ''} <> '' AND lower(email) = ${String(email || '').toLowerCase()}
+        UNION ALL SELECT company FROM crm_mail_party WHERE ${email || ''} <> '' AND lower(email) = ${String(email || '').toLowerCase()}
+        UNION ALL SELECT name AS company FROM crm_customers WHERE ${email || ''} <> '' AND lower(email) LIKE ${'%' + String(email || '').toLowerCase() + '%'}
+        UNION ALL SELECT company FROM crm_enquiries WHERE ${phone || ''} <> '' AND right(regexp_replace(COALESCE(phone, ''), '\D', '', 'g'), 10) = ${String(phone || '').slice(-10)}
+        UNION ALL SELECT name AS company FROM crm_customers WHERE ${phone || ''} <> '' AND right(regexp_replace(COALESCE(phone, ''), '\D', '', 'g'), 10) = ${String(phone || '').slice(-10)}
+      ) x WHERE company IS NOT NULL LIMIT 5`).map(r => r.company);
+    const why = [];
+    if (opt.send_email && to.email && String(to.email).toLowerCase() !== String(q.email || '').toLowerCase()) {
+      const other = (await owners(to.email, null)).filter(c => !same(c));
+      const domDiff = q.email && !PUB.test(dom(to.email)) && dom(to.email) !== dom(q.email);
+      if (other.length) why.push(`the email ${to.email} belongs to ${other[0]}`);
+      else if (domDiff) why.push(`the email ${to.email} is not at ${q.company}'s mail domain (@${dom(q.email)})`);
+    }
+    if (opt.send_wa && mainNums[0] && mainNums[0] !== phoneDigits(q.phone)?.slice(-10)) {
+      const other = (await owners(null, mainNums[0])).filter(c => !same(c));
+      if (other.length) why.push(`the mobile ${mainNums[0]} belongs to ${other[0]}`);
+    }
+    if (why.length) { const e = new Error(`This quotation is made out to ${q.company}${q.contact ? ' (' + q.contact + ')' : ''}, but ${why.join(' and ')}. A quotation for another customer must be made on that customer — open their enquiry or mail and make a new quotation.`); e.confirmOther = true; throw e; }
+  }
   const link = `${appUrl()}/q/${q.token}`;
   const out = [];
   // the same quotation already went to the same address in the last 15 minutes: don't send it again unless the person confirmed ("Send again")
