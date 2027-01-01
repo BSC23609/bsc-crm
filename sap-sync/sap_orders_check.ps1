@@ -44,8 +44,9 @@ function SlCall($method, $path, $json){
   $req = [Net.HttpWebRequest]::Create("$Sl/$path"); $req.Method = $method; $req.Timeout = 120000; $req.ContentType = 'application/json; charset=utf-8'; $req.Accept = 'application/json'
   if ($script:ck) { $req.Headers.Add('Cookie', $script:ck) }
   if ($json) { $b = [Text.Encoding]::UTF8.GetBytes($json); $req.ContentLength = $b.Length; $s = $req.GetRequestStream(); $s.Write($b, 0, $b.Length); $s.Close() } elseif ($method -ne 'GET') { $req.ContentLength = 0 }
-  try { $resp = $req.GetResponse() } catch [Net.WebException] {
-    $r = $_.Exception.Response; if (-not $r) { throw $_.Exception.Message }
+  try { $resp = $req.GetResponse() } catch {
+    $ex = $_.Exception; while ($ex.InnerException -and -not $ex.Response) { $ex = $ex.InnerException }
+    $r = $ex.Response; if (-not $r) { throw $ex.Message }
     $t = (New-Object IO.StreamReader($r.GetResponseStream())).ReadToEnd(); $m = "HTTP $([int]$r.StatusCode): $t"
     try { $j = $t | ConvertFrom-Json; if ($j.error.message.value) { $m = $j.error.message.value } elseif ($j.error.message) { $m = [string]$j.error.message } } catch {}
     throw $m }
