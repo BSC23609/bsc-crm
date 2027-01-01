@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import { route, send, readBody, getSql, panOf } from './_lib.js';
 import { bpCheck } from './_mail.js';
+import { pullSapOrders, sapOrderResult, sapOutSchema, recheckSapOrders } from './_sapout.js';
 
 const d = v => (v ? String(v).slice(0, 10) : null);
 const num = v => Number(v) || 0;
@@ -134,6 +135,16 @@ export default route(async (req, res) => {
     return send(res, 200, { ok: true });
   }
 
+  // SAP Orders: the SAP server (sap_orders.ps1) takes converted quotations to post, and reports each result
+  if (b.section === 'orders_out_pull') return send(res, 200, { ok: true, jobs: await pullSapOrders(sql, String(b.company_db || '').slice(0, 60)) });
+  if (b.section === 'orders_out_result') return send(res, 200, await sapOrderResult(sql, b));
+  if (b.section === 'orders_out_error') {
+    await sapOutSchema(sql);
+    await sql`INSERT INTO crm_sap_out_poll (id, at, company_db, ok, message) VALUES (1, now(), ${String(b.company_db || '').slice(0, 60) || null}, false, ${String(b.message || 'failed').slice(0, 500)})
+      ON CONFLICT (id) DO UPDATE SET at = now(), ok = false, message = EXCLUDED.message`;
+    return send(res, 200, { ok: true });
+  }
+
   if (b.section === 'done') {
     const counts = b.counts || {};
     // Feedback that arrived before its invoice reached the CRM: match it now.
@@ -154,11 +165,12 @@ export default route(async (req, res) => {
     // enquiries waiting for their BP: move to "BP created" once the customer is in SAP
     let bp = null; try { bp = await bpCheck(sql); } catch (e) { bp = { error: e.message }; }
     let won = null; try { const { matchQuoteOrders } = await import('./_quotes.js'); won = await matchQuoteOrders(sql); } catch (e) { won = { error: e.message }; console.error('quote SO match', e); }
+    let sapOut = null; try { const { loadConfig } = await import('./_lib.js'); sapOut = await recheckSapOrders(sql, await loadConfig()); } catch (e) { sapOut = { error: e.message }; }
     const msg = Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ') || 'ok';
     await sql`INSERT INTO crm_sync (id, at, ok, message, count, full_at) VALUES (1, now(), true, ${msg}, ${num(counts.customers) || null}, ${b.full ? new Date().toISOString() : null})
               ON CONFLICT (id) DO UPDATE SET at = now(), ok = true, message = EXCLUDED.message,
                 count = COALESCE(EXCLUDED.count, crm_sync.count), full_at = COALESCE(EXCLUDED.full_at, crm_sync.full_at)`;
-    return send(res, 200, { ok: true, feedbackMatched: matched, bp, won });
+    return send(res, 200, { ok: true, feedbackMatched: matched, bp, won, sapOut });
   }
 
   const rows = Array.isArray(b.rows) ? b.rows : [];

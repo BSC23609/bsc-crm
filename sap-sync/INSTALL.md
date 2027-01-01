@@ -39,3 +39,37 @@ customer's balance and the open orders. Force a full run any time with `-Full`.
 - The CRM header shows the time of the last SAP update. If the task stops for 45 minutes, or a run fails, the CRM shows a
   warning banner with the error.
 - Stop: `schtasks /End /TN "BSC CRM Refresh"`. Remove: `schtasks /Delete /TN "BSC CRM Refresh" /F`.
+
+---
+
+# CRM → SAP: converted quotations into SAP (sap_orders.ps1, Jan 2027)
+
+When a quotation is marked **✓ Converted** in the CRM, it is queued on the CRM's **SAP Orders** screen. This task, on the SAP server,
+picks it up every 2 minutes and posts it through the SAP **Service Layer** — as a **Sales Order draft** by default (the team opens
+Drafts in SAP, checks it and clicks Add), or straight as a Sales Order if an admin switches that on in the CRM. The SAP document number,
+or SAP's error message, shows on the SAP Orders screen. A quotation is never posted twice (it checks SAP for "CRM <quotation no>" in Remarks).
+
+## 1. File
+Copy `sap_orders.ps1` to `C:\scripts\`.
+
+## 2. config.ini — add four lines (start with the TEST company)
+
+    sl_url=https://localhost:50000/b1s/v1
+    sl_company_db=TestBSC_211226
+    sl_user=<SAP user the CRM posts as>
+    sl_password=<that SAP user's password>
+
+The password stays only in this file — never send it by mail or chat. When the test drafts look right, change
+`sl_company_db=BSC_FINAL`.
+
+## 3. First run by hand (after marking one test quotation converted)
+
+    powershell -ExecutionPolicy Bypass -File C:\scripts\sap_orders.ps1
+
+Watch `C:\scripts\sap_orders.log`: `QT-26-xxxx -> Drafts DocNum nnn` means it worked.
+
+## 4. Every 2 minutes
+
+    schtasks /Create /TN "BSC CRM SAP Orders" /RU SYSTEM /RL HIGHEST /SC MINUTE /MO 2 /F /TR "powershell -NoProfile -ExecutionPolicy Bypass -File C:\scripts\sap_orders.ps1"
+
+It does nothing (and takes a second) when no quotation is waiting.

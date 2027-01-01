@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { tripsApi, tripSchema } from './_trips.js';
 import { campaignsApi, campSchema } from './_campaigns.js';
 import { stockMis } from './_stockmis.js';
+import { sapOutSchema, sapOutCfg, queueSapOrder, dropSapOrder, sapOrdersList } from './_sapout.js';
 let tripReady = null, campReady = null, qnReady = null;
 // notes on a quotation (what was discussed with the customer) — kept per quotation family (base_ref), so revisions share them
 const qnSchema = sql => (qnReady ||= (async () => {
@@ -1514,6 +1515,10 @@ export default route(async (req, res) => {
       if (!b.id && !b.enquiry_id && b.create_enquiry) b.enquiry_id = await enquiryFromQuote(sql, me, b);
       const r = await saveQuote(sql, cfg, me, b);
       await quoteLead(sql, me, r.id).catch(() => null);
+      // a converted quotation edited before it reached SAP: its SAP row is built again from the new lines
+      await sapOutSchema(sql);
+      if ((await sql`SELECT 1 FROM crm_sap_out WHERE quote_id = ${r.id} AND status IN ('needs_fix', 'waiting_bp', 'queued', 'failed')`).length)
+        await queueSapOrder(sql, cfg, r.id, { who: me.email }).catch(() => null);
       if (Number(b.mail_party_id)) {
         await sql`UPDATE crm_mail_party SET quote_id = ${r.id}, enquiry_id = COALESCE(${b.enquiry_id || null}::int, enquiry_id), updated_at = now() WHERE id = ${Number(b.mail_party_id)}`;
         const [ml] = b.mail_id ? await sql`SELECT id FROM crm_mail WHERE id = ${String(b.mail_id)} AND party_id = ${Number(b.mail_party_id)}` : [];
@@ -1535,8 +1540,35 @@ export default route(async (req, res) => {
     await audit(me.email, 'quote_delete', { ref: q.ref, company: q.company });
     return send(res, 200, { ok: true, ref: q.ref });
   }
+  if (b.action === 'sapout_list') return send(res, 200, { ...(await sapOrdersList(sql, { status: b.status })), settings: sapOutCfg(await loadConfig()), admin: isAdmin(me) });
+  if (b.action === 'sapout_send') {   // ➜ Send to SAP (a converted quotation), or send again after fixing it
+    if (!canEdit(me)) throw fail(403, 'Read-only access');
+    try { const r = await queueSapOrder(sql, await loadConfig(), Number(b.quote_id), { who: me.email, mode: isAdmin(me) ? b.mode : undefined });
+      await audit(me.email, 'sapout_send', { quote: r.quote_ref, status: r.status });
+      return send(res, 200, { ok: true, status: r.status, problems: r.problems, mode: r.mode }); } catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (b.action === 'sapout_cancel') {
+    if (!canEdit(me)) throw fail(403, 'Read-only access');
+    const [o] = await sql`SELECT quote_id, status FROM crm_sap_out WHERE id = ${Number(b.id)}`;
+    if (!o) return send(res, 404, { error: 'Not found' });
+    if (!['needs_fix', 'waiting_bp', 'queued', 'failed'].includes(o.status)) return send(res, 400, { error: o.status === 'posted' ? 'Already in SAP — cancel or close it in SAP' : 'It is being sent right now' });
+    await dropSapOrder(sql, o.quote_id, me.email, clean(b.reason, 120) || 'cancelled by user'); await audit(me.email, 'sapout_cancel', { id: Number(b.id) });
+    return send(res, 200, { ok: true });
+  }
+  if (b.action === 'sapout_settings') {
+    if (!isAdmin(me)) return send(res, 403, { error: 'Admins only' });
+    const v = { auto: !!b.auto, mode: b.mode === 'order' ? 'order' : 'draft' };
+    await sql`UPDATE crm_config SET data = jsonb_set(data, '{sapOrders}', ${JSON.stringify(v)}::jsonb), updated_at = now(), updated_by = ${me.email} WHERE id = 1`;
+    await audit(me.email, 'sapout_settings', v); return send(res, 200, { ok: true, settings: v });
+  }
+  if (b.action === 'sapout_quote') {   // the quotation screen: this quotation's SAP state
+    await sapOutSchema(sql);
+    const [o] = await sql`SELECT id, status, mode, doc_num, error, problems FROM crm_sap_out WHERE quote_id = ${Number(b.quote_id)} AND status <> 'cancelled' ORDER BY id DESC LIMIT 1`;
+    return send(res, 200, { row: o || null });
+  }
   if (b.action === 'quote_status') {
-    try { await setQuoteStatus(sql, me, Number(b.id), String(b.status), b.reason); return send(res, 200, { ok: true }); } catch (e) { return send(res, 400, { error: e.message }); }
+    try { const sap = await setQuoteStatus(sql, me, Number(b.id), String(b.status), b.reason);
+      return send(res, 200, { ok: true, sap: sap && !sap.sapError ? { status: sap.status, problems: sap.problems, mode: sap.mode } : sap }); } catch (e) { return send(res, 400, { error: e.message }); }
   }
   if (b.action === 'quote_revive') {   // an expired quotation brought back to Sent with a new validity date and the reason
     if (!canEdit(me)) throw fail(403, 'Read-only access');

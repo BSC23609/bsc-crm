@@ -367,7 +367,7 @@ function sapWarn(s) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, conversion: viewConversion, master: viewMaster, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin, visits: viewVisits, campaigns: viewCampaigns, stock: viewStock };
+const ROUTES = { '': viewDash, customers: viewCustomers, c: viewCustomer, followups: viewFollowups, enq: viewEnquiries, quotes: viewQuotes, conversion: viewConversion, master: viewMaster, leads: viewLeads, leadteam: viewLeadTeam, kyc: viewKyc, feedback: viewFeedback, ar: viewAR, mail: viewMail, admin: viewAdmin, visits: viewVisits, campaigns: viewCampaigns, stock: viewStock, sapout: viewSapOrders };
 const BROKER_ROUTES = ['leads', 'enq', 'quotes'];
 function route() {
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
@@ -2543,8 +2543,9 @@ function convModal(q) {
     if (!v) return $('#cvE').textContent = 'Pick converted or not converted';
     if (v === st && v !== 'rejected') return closeModal();
     if (v === 'rejected' && $('#cvR').value === 'Other' && !$('#cvO').value.trim()) { $('#cvO').focus(); return $('#cvE').textContent = 'Type the exact details'; }
-    try { await api('/api/crm', { action: 'quote_status', id: q.id, status: v, reason: v === 'rejected' ? ($('#cvR').value === 'Other' ? 'Other – ' + $('#cvO').value.trim() : $('#cvR').value) : null });
-      toast(v === 'accepted' ? 'Marked converted' : v === 'rejected' ? 'Marked not converted' : 'Back to undecided'); closeModal(); route(); } catch (e) { $('#cvE').textContent = e.message; }
+    try { const r = await api('/api/crm', { action: 'quote_status', id: q.id, status: v, reason: v === 'rejected' ? ($('#cvR').value === 'Other' ? 'Other – ' + $('#cvO').value.trim() : $('#cvR').value) : null });
+      closeModal(); route();
+      if (v === 'accepted' && r.sap) sapQueuedNote(q.ref, r.sap); else toast(v === 'accepted' ? 'Marked converted' : v === 'rejected' ? 'Marked not converted' : 'Back to undecided'); } catch (e) { $('#cvE').textContent = e.message; }
   };
 }
 
@@ -2553,9 +2554,10 @@ async function quoteViewModal(id, ed = canEdit()) {
   modal(`<h2 style="margin-bottom:4px">${esc(q.ref)} — ${esc(q.company || '')} <span class="chip">${esc(QT_L[q.status] || q.status)}</span></h2>
     <p class="small muted" style="margin:0 0 8px"><b>${inr2(q.total)}</b> incl. GST · valid till ${fdate(q.valid_until)} · check the PDF below before sending.</p>
     <iframe src="${esc(path)}" title="${esc(q.ref)} PDF" style="width:100%;height:72vh;border:1px solid #d9dee7;border-radius:8px;background:#f4f6f8"></iframe>
-    <div class="err" id="qvErr"></div>
+    <div class="err" id="qvErr"></div><div class="small" id="qvSap"></div>
     <div class="acts">
       <button class="btn sec" id="qvBack">← Back to edit</button><span class="sp"></span>
+      ${ed && q.status === 'accepted' ? '<button class="btn sec" id="qvToSap" title="Put this converted quotation into SAP as a sales order">➜ Send to SAP</button>' : ''}
       <a class="btn sec" href="${esc(q.link)}" target="_blank" rel="noopener">Open in new tab</a>
       <button class="btn sec" id="qvSo">⤓ SAP SO Excel</button>
       ${ed && q.status !== 'draft' ? '<button class="btn sec" id="qvFu">📅 Follow-up</button>' : ''}
@@ -2566,6 +2568,11 @@ async function quoteViewModal(id, ed = canEdit()) {
   $('#qvBack').onclick = () => openQuote(id);
   if ($('#qvFu')) $('#qvFu').onclick = () => quoteFuModal(id);
   $('#qvSo').onclick = () => sapSoXlsx(q).catch(e => { $('#qvErr').textContent = e.message; });
+  if (q.status === 'accepted') api('/api/crm', { action: 'sapout_quote', quote_id: q.id }).then(r => { const o = r.row, el = $('#qvSap'); if (!el) return;
+    if (q.so_num && !o) el.innerHTML = `SAP: <span class="chip ok">SO ${esc(q.so_num)}</span>`;
+    else if (o) { el.innerHTML = `SAP: ${sapOutChip(o)}${o.doc_num ? ` <b>${o.mode === 'order' ? 'Sales Order' : 'Draft'} ${esc(o.doc_num)}</b>` : ''}${o.error ? ` <span class="err">${esc(o.error)}</span>` : ''}${(o.problems || []).length && o.status !== 'posted' ? `<ul style="margin:4px 0 0 18px">${o.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''} <a href="#/sapout" onclick="closeModal()">SAP Orders →</a>`;
+      if (['posted', 'sending', 'queued'].includes(o.status) && $('#qvToSap')) $('#qvToSap').remove(); } }).catch(() => {});
+  if ($('#qvToSap')) $('#qvToSap').onclick = async () => { $('#qvErr').textContent = ''; try { const r = await api('/api/crm', { action: 'sapout_send', quote_id: q.id }); closeModal(); sapQueuedNote(q.ref, r); } catch (e) { $('#qvErr').textContent = e.message; } };
   $('#qvPrint').onclick = () => printPdf('/q/' + q.token + '?print=' + Date.now(), q.link);
   if ($('#qvSend')) $('#qvSend').onclick = () => sendQuoteModal(id);
 }
@@ -5130,4 +5137,55 @@ function mediumDraw(el, rows) {
       ${meds.map(([m, c]) => tr(m, c)).join('')}${tr('Total', T, true)}</table></div>
     <p class="small muted" style="margin:8px 0 0">Medium = where the enquiry came from. Click a medium to list its enquiries below. Online leads still waiting in To validate are not counted until forwarded.</p>`;
   [...el.querySelectorAll('[data-mmed]')].forEach(t => t.onclick = () => { const sel = $('#mMed'); if (!sel) return; sel.value = t.dataset.mmed; sel.dispatchEvent(new Event('change')); $('#mL')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+}
+
+
+/* ---------------- SAP Orders (Jan 2027): a converted quotation goes into SAP by itself ----------------
+   ✓ Converted → queued here → the SAP server (sap_orders.ps1, every 2 min) posts it through the Service Layer as a Sales Order draft
+   (or a Sales Order, per the Admin setting) → the SAP document number (or SAP's error) shows here. */
+const SO_ST = { queued: ['Waiting to go', 'info'], sending: ['Sending…', 'info'], posted: ['In SAP', 'ok'], failed: ['SAP refused', 'bad'],
+  needs_fix: ['Needs fixing', 'warn'], waiting_bp: ['Waiting for BP', 'warn'], cancelled: ['Cancelled', ''] };
+function sapOutChip(o) { const [l, c] = SO_ST[o.status] || [o.status, '']; return `<span class="chip ${c}">${esc(l)}</span>`; }
+function sapQueuedNote(ref, r) {
+  const m = r.mode === 'order' ? 'Sales Order' : 'Sales Order draft';
+  if (r.sapError) return toast(`Marked converted — not sent to SAP: ${r.sapError}`, 8000);
+  if (r.status === 'queued') return toast(`Marked converted — ${ref} goes into SAP as a ${m} within 2 minutes (see SAP Orders).`, 7000);
+  modal(`<h2>${esc(ref)} — ${r.status === 'waiting_bp' ? 'waiting for the customer\'s BP in SAP' : 'fix these before it can go to SAP'}</h2>
+    <ul class="small">${(r.problems || []).map(p => `<li>${esc(p)}</li>`).join('')}</ul>
+    <p class="small muted">${r.status === 'waiting_bp' ? 'Once the BP is created in SAP, the quotation goes in by itself at the next SAP refresh.' : 'Edit the quotation and save — it is checked again and goes to SAP by itself once it is complete.'}</p>
+    <div class="acts"><a class="btn sec" href="#/sapout" onclick="closeModal()">SAP Orders</a><span class="sp"></span><button class="btn" onclick="closeModal()">OK</button></div>`);
+}
+const SOV = { st: '' };
+async function viewSapOrders() {
+  const main = $('#main'); main.innerHTML = '<p class="muted">Loading…</p>';
+  const d = await api('/api/crm', { action: 'sapout_list', status: SOV.st }), set = d.settings || {}, c = d.counts || {};
+  const poll = d.poll ? `SAP server last checked ${fdt(d.poll.at)}${d.poll.company_db ? ` · company <b>${esc(d.poll.company_db)}</b>` : ''}${Date.now() - Date.parse(d.poll.at) > 15 * 60e3 ? ' <span class="chip bad">not checking — is the "BSC CRM SAP Orders" task running?</span>' : ''}`
+    : '<span class="chip warn">The SAP server has not checked yet — set up sap_orders.ps1 on the SAP server</span>';
+  const tabs = [['', 'All'], ['needs_fix', 'Needs fixing'], ['waiting_bp', 'Waiting for BP'], ['failed', 'SAP refused'], ['queued', 'Waiting to go'], ['posted', 'In SAP']];
+  main.innerHTML = `<div class="toolbar"><h1 style="margin:0">SAP Orders</h1><span class="sp"></span><span class="small muted">${poll}</span></div>
+    <p class="small muted" style="margin:0 0 10px">A quotation marked <b>✓ Converted</b> goes into SAP as a <b>${set.mode === 'order' ? 'Sales Order' : 'Sales Order draft'}</b>${set.auto === false ? ' when someone clicks ➜ Send to SAP on it' : ' by itself'}. Customer, items, quantity (MT), rate, tax code, warehouse 11, Form, MOU, grade and size are filled the same way as the SAP SO Excel.</p>
+    ${d.admin ? `<div class="card" style="padding:8px 12px;margin-bottom:10px;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><b class="small">Admin</b>
+      <label class="small"><input type="checkbox" id="soAuto" ${set.auto !== false ? 'checked' : ''}> Send by itself when a quotation is marked converted</label>
+      <label class="small">Post as <select id="soMode"><option value="draft" ${set.mode !== 'order' ? 'selected' : ''}>Sales Order draft (team checks &amp; adds in SAP)</option><option value="order" ${set.mode === 'order' ? 'selected' : ''}>Sales Order</option></select></label>
+      <button class="btn sm" id="soSave">Save</button><span class="small" id="soMsg"></span></div>` : ''}
+    <div class="toolbar" style="gap:6px;flex-wrap:wrap">${tabs.map(([k, l]) => `<button class="btn sm ${SOV.st === k ? '' : 'sec'}" data-st="${k}">${esc(l)}${k && c[k] ? ` (${c[k]})` : ''}</button>`).join('')}</div>
+    <div class="tw"><table><thead><tr><th>Quotation</th><th>Customer</th><th class="r">Lines</th><th class="r">Qty (MT)</th><th class="r">Value</th><th>Status</th><th>SAP document</th><th>Details</th><th></th></tr></thead><tbody>
+    ${d.rows.length ? d.rows.map(o => `<tr>
+      <td><a href="#" data-q="${o.quote_id}">${esc(o.quote_ref || '')}</a><div class="small muted">${fdt(o.created_at)}${o.auto ? ' · auto' : ''}</div></td>
+      <td>${esc(o.company || '')}<div class="small muted">${esc(o.card_code || 'no BP yet')}</div></td>
+      <td class="r">${o.nlines || 0}</td><td class="r">${num(o.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 })}</td><td class="r">${inr2(o.total)}</td>
+      <td>${sapOutChip(o)}<div class="small muted">${o.mode === 'order' ? 'Sales Order' : 'Draft'}</div></td>
+      <td>${o.doc_num ? `<b>${esc(o.doc_num)}</b><div class="small muted">${esc(o.company_db || '')} · ${fdt(o.posted_at)}</div>` : '—'}</td>
+      <td class="small" style="max-width:420px">${o.error ? `<div class="${o.status === 'posted' ? 'muted' : 'err'}">${esc(o.error)}</div>` : ''}${o.status !== 'posted' && (o.problems || []).length ? `<ul style="margin:0;padding-left:16px">${o.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}</td>
+      <td style="white-space:nowrap">${canEdit() && ['failed', 'needs_fix', 'waiting_bp'].includes(o.status) ? `<button class="btn sm sec" data-again="${o.quote_id}" title="Check the quotation again and send it">↻ Send again</button> ` : ''}${canEdit() && ['failed', 'needs_fix', 'waiting_bp', 'queued'].includes(o.status) ? `<button class="btn sm sec" data-cancel="${o.id}">✕</button>` : ''}</td></tr>`).join('')
+      : '<tr><td colspan="9" class="muted">Nothing here yet — mark a quotation ✓ Converted and it shows up here.</td></tr>'}
+    </tbody></table></div>`;
+  $$('[data-st]').forEach(b => b.onclick = () => { SOV.st = b.dataset.st; viewSapOrders(); });
+  $$('[data-q]').forEach(a => a.onclick = e => { e.preventDefault(); quoteViewModal(Number(a.dataset.q)); });
+  $$('[data-again]').forEach(b => b.onclick = async () => { b.disabled = true; try { const r = await api('/api/crm', { action: 'sapout_send', quote_id: Number(b.dataset.again) });
+    toast(r.status === 'queued' ? 'Queued — goes to SAP within 2 minutes' : 'Still needs fixing — see the details', 5000); viewSapOrders(); } catch (e) { toast(e.message, 6000); b.disabled = false; } });
+  $$('[data-cancel]').forEach(b => b.onclick = async () => { if (!confirm('Take this quotation out of the SAP queue? (It will not go to SAP.)')) return;
+    try { await api('/api/crm', { action: 'sapout_cancel', id: Number(b.dataset.cancel) }); viewSapOrders(); } catch (e) { toast(e.message, 6000); } });
+  if ($('#soSave')) $('#soSave').onclick = async () => { try { await api('/api/crm', { action: 'sapout_settings', auto: $('#soAuto').checked, mode: $('#soMode').value });
+    $('#soMsg').innerHTML = '<span style="color:var(--ok)">✓ Saved</span>'; setTimeout(viewSapOrders, 700); } catch (e) { $('#soMsg').innerHTML = `<span class="err">${esc(e.message)}</span>`; } };
 }

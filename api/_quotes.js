@@ -222,6 +222,13 @@ export async function setQuoteStatus(sql, me, id, status, reason) {
     const { bpCheck } = await import('./_mail.js'); await bpCheck(sql).catch(() => null);
   }
   await audit(me.email, 'quote_status', { ref: q.ref, status, reason });
+  // SAP Orders: a converted quotation goes to SAP by itself (Admin can switch this off); undoing the conversion takes it out of the queue
+  const so = await import('./_sapout.js');
+  if (status === 'accepted' && q.status !== 'accepted') {
+    const { loadConfig } = await import('./_lib.js'); const cfg = await loadConfig();
+    if (so.sapOutCfg(cfg).auto) { try { return await so.queueSapOrder(sql, cfg, id, { who: me.email, auto: true }); } catch (e) { return { sapError: e.message }; } }
+  } else if (status !== 'accepted') await so.dropSapOrder(sql, id, me.email, 'quotation marked ' + status);
+  return null;
 }
 
 export async function loadQuote(sql, where) {
