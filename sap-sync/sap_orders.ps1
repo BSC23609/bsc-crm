@@ -63,7 +63,7 @@ function SlError($e){
 # 1. work from the CRM
 try { $r = Crm @{ section = 'orders_out_pull'; company_db = $Db } } catch { L "CRM not reachable: $($_.Exception.Message)"; exit 1 }
 $jobs = @($r.jobs)
-if (-not $jobs.Count) { exit 0 }
+if (-not $jobs.Count) { Write-Host "Connected to the CRM - no converted quotations waiting for SAP."; exit 0 }
 L "$($jobs.Count) quotation(s) to post into $Db"
 
 # 2. SAP line user fields by their label (Form, Nos, RATE, MOU, Item Grade, Thickness, Width, Length, Loc.) -> U_ field names
