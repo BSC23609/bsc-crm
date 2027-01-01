@@ -32,6 +32,13 @@ const r3 = v => Math.round(v * 1000) / 1000, r2 = v => Math.round(v * 100) / 100
 export const QFORMS = ['Bend', 'Std/Full Length', 'Cut Length', 'Coil', 'Sheet/Plate', 'Cut to Length'];   // same list as SAP (and the quotation screen)
 const sapForm = v => { const k = String(v || '').toLowerCase().replace(/[^a-z]/g, ''); return QFORMS.find(f => f.toLowerCase().replace(/[^a-z]/g, '') === k) || ''; };
 const qtyText = v => { const s = String(v ?? '').replace(/\s/g, '').replace(',', '.'); const i = s.indexOf('.'); return i < 0 ? s : s.slice(0, i + 1) + s.slice(i + 1).replace(/[.,]/g, ''); };
+// No Form on the line or in the SAP item master: take it from the item name where it is clear (coil, plate/sheet, section)
+const formFromName = (name, ftext) => { const n = String(name || '').toUpperCase();
+  if (/\bCOILS?\b/.test(n)) return 'Coil';
+  if (/\b(PLATES?|SHEETS?|CHEQUERED|PLT)\b/.test(n)) return 'Sheet/Plate';
+  if (/\b(ISMB|ISMC|ISA|ISLB|NPB|WPB|UB|UC|ANGLES?|CHANNELS?|BEAMS?|JOISTS?|FLATS?|ROUNDS?|SQUARES?|RSJ|HEA|HEB|PIPES?|TUBES?)\b/.test(n))
+    return /^\s*x?\s*\d{3,5}\b/i.test(String(ftext || '')) ? 'Cut to Length' : 'Std/Full Length';
+  return ''; };
 const MOUS = ['JSW H.R.COIL', 'OTHERS', 'RINL ROUNDS', 'RINL STRL', 'RINL TMT', 'SAIL H.R.PLATE', 'SAIL HR COIL', 'SAIL P.M.PLATE', 'SAIL STRUCTURAL', 'SAIL TMT', 'TATA', 'TENDER', 'TMT-EQR', 'NMDC'];
 const ist = (d = new Date()) => new Date(d.getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
 
@@ -78,7 +85,7 @@ export async function buildSapOrder(sql, q) {
     if (!(qty > 0)) problems.push(`Line ${n} (${nm}): quantity is missing`);
     const rate = num(l.rate), d = num(l.disc), net = d ? r2(rate * (1 - d / 100)) : rate;
     if (!(rate > 0)) problems.push(`Line ${n} (${nm}): rate is missing`);
-    const form = QFORMS.includes(l.form) ? l.form : sapForm(it.form_type);
+    const form = QFORMS.includes(l.form) ? l.form : sapForm(it.form_type) || formFromName(`${it.name || ''} ${l.description || ''}`, l.ftext);
     if (!form) problems.push(`Line ${n} (${nm}): pick the Form (Std/Full Length, Cut to Length, Coil, Sheet/Plate…) — SAP needs it`);
     const cut = String(l.ftext || '').match(/^\s*x?\s*(\d{3,5})\b/i);
     const udf = { Form: form || null, Nos: l.nos !== '' && l.nos != null ? num(l.nos) : 0, RATE: rate * k, 'Loc.': 'Chennai',
