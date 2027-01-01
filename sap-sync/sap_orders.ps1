@@ -40,6 +40,23 @@ public class TrustAll : ICertificatePolicy { public bool CheckValidationResult(S
 "@ }
 [Net.ServicePointManager]::CertificatePolicy = New-Object TrustAll
 
+
+# Service Layer calls through .NET directly, with SAP's session cookie set by hand (PowerShell's own cookie handling drops it -> "Invalid session")
+$script:ck = ''
+function SlCall($method, $path, $json){
+  $req = [Net.HttpWebRequest]::Create("$Sl/$path"); $req.Method = $method; $req.Timeout = 120000; $req.ContentType = 'application/json; charset=utf-8'; $req.Accept = 'application/json'
+  if ($script:ck) { $req.Headers.Add('Cookie', $script:ck) }
+  if ($json) { $b = [Text.Encoding]::UTF8.GetBytes($json); $req.ContentLength = $b.Length; $s = $req.GetRequestStream(); $s.Write($b, 0, $b.Length); $s.Close() } elseif ($method -ne 'GET') { $req.ContentLength = 0 }
+  try { $resp = $req.GetResponse() } catch [Net.WebException] {
+    $r = $_.Exception.Response; if (-not $r) { throw $_.Exception.Message }
+    $t = (New-Object IO.StreamReader($r.GetResponseStream())).ReadToEnd(); $m = "HTTP $([int]$r.StatusCode): $t"
+    try { $j = $t | ConvertFrom-Json; if ($j.error.message.value) { $m = $j.error.message.value } elseif ($j.error.message) { $m = [string]$j.error.message } } catch {}
+    throw $m }
+  $set = $resp.Headers['Set-Cookie']; $t = (New-Object IO.StreamReader($resp.GetResponseStream())).ReadToEnd(); $resp.Close()
+  if ($path -eq 'Login') { $parts = @(); foreach ($n in 'B1SESSION', 'ROUTEID') { if ($set -match "$n=([^;,]+)") { $parts += "$n=$($matches[1])" } }; $script:ck = $parts -join '; ' }
+  if ($t) { return ($t | ConvertFrom-Json) }
+}
+
 $Run = "so-" + (Get-Date -Format 'yyyyMMddHHmmss')
 function Crm($body){
   $body.run = $Run
@@ -73,11 +90,8 @@ catch { L "Could not read SAP user fields (CUFD): $($_.Exception.Message) - line
 
 # 3. Service Layer sign-in
 $ws = $null
-try { $login = Invoke-RestMethod -Method Post -Uri "$Sl/Login" -ContentType 'application/json' -SessionVariable ws `
-        -Body (@{ CompanyDB = $Db; UserName = $ini.sl_user; Password = $ini.sl_password } | ConvertTo-Json) -TimeoutSec 60
-      # send the session cookie by hand: PowerShell does not always pass SAP's cookie on to the next call (401 Unauthorized)
-      $ck = "B1SESSION=$($login.SessionId)"; $rt = @($ws.Cookies.GetCookies($Sl)) | Where-Object { $_.Name -eq 'ROUTEID' } | Select-Object -First 1
-      if ($rt) { $ck += "; ROUTEID=$($rt.Value)" }; $SH = @{ Cookie = $ck } }
+try { $login = SlCall 'POST' 'Login' (@{ CompanyDB = $Db; UserName = $ini.sl_user; Password = $ini.sl_password } | ConvertTo-Json)
+      if (-not $script:ck) { $script:ck = "B1SESSION=$($login.SessionId)" } }
 catch { $msg = "SAP Service Layer sign-in failed: " + (SlError $_); L $msg
   try { Crm @{ section = 'orders_out_error'; company_db = $Db; message = $msg } | Out-Null } catch {}
   foreach($j in $jobs){ try { Crm @{ section = 'orders_out_result'; id = $j.id; ok = $false; company_db = $Db; error = $msg } | Out-Null } catch {} }
@@ -108,7 +122,7 @@ foreach($j in $jobs){
     $doc['DocumentLines'] = $lines
     $path = if($draft){ "Drafts" } else { "Orders" }
     $json = $doc | ConvertTo-Json -Depth 8
-    $res = Invoke-RestMethod -Method Post -Uri "$Sl/$path" -Headers $SH -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 120
+    $res = SlCall 'POST' $path $json
     $warn = if($skipped.Count){ "SAP has no line field named: " + (($skipped | Select-Object -Unique) -join ', ') } else { $null }
     Crm @{ section = 'orders_out_result'; id = $j.id; ok = $true; doc_entry = $res.DocEntry; doc_num = [string]$res.DocNum; company_db = $Db; warning = $warn } | Out-Null
     L "$ref -> $path DocNum $($res.DocNum) (DocEntry $($res.DocEntry))$(if($warn){' - ' + $warn})"
@@ -117,5 +131,5 @@ foreach($j in $jobs){
     try { Crm @{ section = 'orders_out_result'; id = $j.id; ok = $false; company_db = $Db; error = $msg } | Out-Null } catch { L "could not report to CRM: $($_.Exception.Message)" }
   }
 }
-try { Invoke-RestMethod -Method Post -Uri "$Sl/Logout" -Headers $SH -TimeoutSec 30 | Out-Null } catch {}
+try { SlCall 'POST' 'Logout' $null | Out-Null } catch {}
 L "Done."

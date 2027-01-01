@@ -37,6 +37,23 @@ public class TrustAll : ICertificatePolicy { public bool CheckValidationResult(S
 "@ }
 [Net.ServicePointManager]::CertificatePolicy = New-Object TrustAll
 
+
+# Service Layer calls through .NET directly, with SAP's session cookie set by hand (PowerShell's own cookie handling drops it -> "Invalid session")
+$script:ck = ''
+function SlCall($method, $path, $json){
+  $req = [Net.HttpWebRequest]::Create("$Sl/$path"); $req.Method = $method; $req.Timeout = 120000; $req.ContentType = 'application/json; charset=utf-8'; $req.Accept = 'application/json'
+  if ($script:ck) { $req.Headers.Add('Cookie', $script:ck) }
+  if ($json) { $b = [Text.Encoding]::UTF8.GetBytes($json); $req.ContentLength = $b.Length; $s = $req.GetRequestStream(); $s.Write($b, 0, $b.Length); $s.Close() } elseif ($method -ne 'GET') { $req.ContentLength = 0 }
+  try { $resp = $req.GetResponse() } catch [Net.WebException] {
+    $r = $_.Exception.Response; if (-not $r) { throw $_.Exception.Message }
+    $t = (New-Object IO.StreamReader($r.GetResponseStream())).ReadToEnd(); $m = "HTTP $([int]$r.StatusCode): $t"
+    try { $j = $t | ConvertFrom-Json; if ($j.error.message.value) { $m = $j.error.message.value } elseif ($j.error.message) { $m = [string]$j.error.message } } catch {}
+    throw $m }
+  $set = $resp.Headers['Set-Cookie']; $t = (New-Object IO.StreamReader($resp.GetResponseStream())).ReadToEnd(); $resp.Close()
+  if ($path -eq 'Login') { $parts = @(); foreach ($n in 'B1SESSION', 'ROUTEID') { if ($set -match "$n=([^;,]+)") { $parts += "$n=$($matches[1])" } }; $script:ck = $parts -join '; ' }
+  if ($t) { return ($t | ConvertFrom-Json) }
+}
+
 # 2. CRM
 W "`n2. CRM ($Crm)" 'Cyan'
 try {
@@ -72,15 +89,13 @@ if ($sqlOk) {
 # 4. Service Layer sign-in
 W "`n4. SAP Service Layer ($Sl)" 'Cyan'
 try {
-  $login = Invoke-RestMethod -Method Post -Uri "$Sl/Login" -ContentType 'application/json' -SessionVariable ws `
-    -Body (@{ CompanyDB = $Db; UserName = $ini.sl_user; Password = $ini.sl_password } | ConvertTo-Json) -TimeoutSec 60
-  $ck = "B1SESSION=$($login.SessionId)"; $rt = @($ws.Cookies.GetCookies($Sl)) | Where-Object { $_.Name -eq 'ROUTEID' } | Select-Object -First 1
-  if ($rt) { $ck += "; ROUTEID=$($rt.Value)" }; $SH = @{ Cookie = $ck }
+  $login = SlCall 'POST' 'Login' (@{ CompanyDB = $Db; UserName = $ini.sl_user; Password = $ini.sl_password } | ConvertTo-Json)
+  if (-not $script:ck) { $script:ck = "B1SESSION=$($login.SessionId)" }
   OK "signed in to $Db as $($ini.sl_user)"
-  try { $x = Invoke-RestMethod -Uri "$Sl/Warehouses('11')?`$select=WarehouseCode,WarehouseName" -Headers $SH -TimeoutSec 30; OK "Service Layer can read SAP (warehouse 11 = $($x.WarehouseName))" } catch { INFO "read test: $($_.Exception.Message)" }
-  try { Invoke-RestMethod -Method Post -Uri "$Sl/Logout" -Headers $SH -TimeoutSec 20 | Out-Null } catch {}
+  try { $x = SlCall 'GET' "Warehouses('11')?`$select=WarehouseCode,WarehouseName" $null; OK "Service Layer can read SAP (warehouse 11 = $($x.WarehouseName))" } catch { INFO "read test: $($_.Exception.Message)" }
+  try { SlCall 'POST' 'Logout' $null | Out-Null } catch {}
 } catch {
-  $msg = $_.Exception.Message; try { $sr = New-Object IO.StreamReader($_.Exception.Response.GetResponseStream()); $j = $sr.ReadToEnd() | ConvertFrom-Json; if ($j.error.message.value) { $msg = $j.error.message.value } } catch {}
+  $msg = $_.Exception.Message
   BAD "sign-in failed: $msg"
   INFO "if it cannot connect at all, try sl_url=https://10.10.250.13:50000/b1s/v1"
 }
