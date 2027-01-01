@@ -73,8 +73,11 @@ catch { L "Could not read SAP user fields (CUFD): $($_.Exception.Message) - line
 
 # 3. Service Layer sign-in
 $ws = $null
-try { Invoke-RestMethod -Method Post -Uri "$Sl/Login" -ContentType 'application/json' -SessionVariable ws `
-        -Body (@{ CompanyDB = $Db; UserName = $ini.sl_user; Password = $ini.sl_password } | ConvertTo-Json) -TimeoutSec 60 | Out-Null }
+try { $login = Invoke-RestMethod -Method Post -Uri "$Sl/Login" -ContentType 'application/json' -SessionVariable ws `
+        -Body (@{ CompanyDB = $Db; UserName = $ini.sl_user; Password = $ini.sl_password } | ConvertTo-Json) -TimeoutSec 60
+      # send the session cookie by hand: PowerShell does not always pass SAP's cookie on to the next call (401 Unauthorized)
+      $ck = "B1SESSION=$($login.SessionId)"; $rt = @($ws.Cookies.GetCookies($Sl)) | Where-Object { $_.Name -eq 'ROUTEID' } | Select-Object -First 1
+      if ($rt) { $ck += "; ROUTEID=$($rt.Value)" }; $SH = @{ Cookie = $ck } }
 catch { $msg = "SAP Service Layer sign-in failed: " + (SlError $_); L $msg
   try { Crm @{ section = 'orders_out_error'; company_db = $Db; message = $msg } | Out-Null } catch {}
   foreach($j in $jobs){ try { Crm @{ section = 'orders_out_result'; id = $j.id; ok = $false; company_db = $Db; error = $msg } | Out-Null } catch {} }
@@ -105,7 +108,7 @@ foreach($j in $jobs){
     $doc['DocumentLines'] = $lines
     $path = if($draft){ "Drafts" } else { "Orders" }
     $json = $doc | ConvertTo-Json -Depth 8
-    $res = Invoke-RestMethod -Method Post -Uri "$Sl/$path" -WebSession $ws -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 120
+    $res = Invoke-RestMethod -Method Post -Uri "$Sl/$path" -Headers $SH -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 120
     $warn = if($skipped.Count){ "SAP has no line field named: " + (($skipped | Select-Object -Unique) -join ', ') } else { $null }
     Crm @{ section = 'orders_out_result'; id = $j.id; ok = $true; doc_entry = $res.DocEntry; doc_num = [string]$res.DocNum; company_db = $Db; warning = $warn } | Out-Null
     L "$ref -> $path DocNum $($res.DocNum) (DocEntry $($res.DocEntry))$(if($warn){' - ' + $warn})"
@@ -114,5 +117,5 @@ foreach($j in $jobs){
     try { Crm @{ section = 'orders_out_result'; id = $j.id; ok = $false; company_db = $Db; error = $msg } | Out-Null } catch { L "could not report to CRM: $($_.Exception.Message)" }
   }
 }
-try { Invoke-RestMethod -Method Post -Uri "$Sl/Logout" -WebSession $ws -TimeoutSec 30 | Out-Null } catch {}
+try { Invoke-RestMethod -Method Post -Uri "$Sl/Logout" -Headers $SH -TimeoutSec 30 | Out-Null } catch {}
 L "Done."

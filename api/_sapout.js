@@ -39,6 +39,9 @@ const formFromName = (name, ftext) => { const n = String(name || '').toUpperCase
   if (/\b(ISMB|ISMC|ISA|ISLB|NPB|WPB|UB|UC|ANGLES?|CHANNELS?|BEAMS?|JOISTS?|FLATS?|ROUNDS?|SQUARES?|RSJ|HEA|HEB|PIPES?|TUBES?)\b/.test(n))
     return /^\s*x?\s*\d{3,5}\b/i.test(String(ftext || '')) ? 'Cut to Length' : 'Std/Full Length';
   return ''; };
+const lev = (a, b) => { const d = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) { let p = d[0]; d[0] = i; for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, p + (a[i - 1] === b[j - 1] ? 0 : 1)); p = t; } }
+  return d[b.length]; };
 const MOUS = ['JSW H.R.COIL', 'OTHERS', 'RINL ROUNDS', 'RINL STRL', 'RINL TMT', 'SAIL H.R.PLATE', 'SAIL HR COIL', 'SAIL P.M.PLATE', 'SAIL STRUCTURAL', 'SAIL TMT', 'TATA', 'TENDER', 'TMT-EQR', 'NMDC'];
 const ist = (d = new Date()) => new Date(d.getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
 
@@ -59,6 +62,12 @@ export async function buildSapOrder(sql, q) {
       const hits = await sql`SELECT card_code, name, slp_code, frozen, in_sap FROM crm_customers WHERE in_sap AND NOT frozen
         AND regexp_replace(regexp_replace(lower(name), '\\m(private|pvt|limited|ltd|llp|m/s|the)\\M', '', 'g'), '[^a-z0-9]', '', 'g') = ${key} LIMIT 3`;
       if (hits.length === 1) card = hits[0];
+      else if (!hits.length && key.length >= 10) {   // a typing slip in one of the two names (e.g. SAP's "METFRAA STEEL BUIDINGS"): at most 2 letters different, one customer only
+        const near = await sql`SELECT card_code, name, slp_code, frozen, in_sap, regexp_replace(regexp_replace(lower(name), '\\m(private|pvt|limited|ltd|llp|m/s|the)\\M', '', 'g'), '[^a-z0-9]', '', 'g') AS k
+          FROM crm_customers WHERE in_sap AND NOT frozen AND card_code NOT LIKE 'BSV%' AND lower(regexp_replace(name, '[^A-Za-z0-9]', '', 'g')) LIKE ${key.slice(0, 5) + '%'} LIMIT 200`;
+        const ok = near.filter(r => Math.abs(r.k.length - key.length) <= 2 && lev(r.k, key) <= 2);
+        if (ok.length === 1) card = ok[0];
+      }
     }
   }
   let waitBp = false;

@@ -72,11 +72,13 @@ if ($sqlOk) {
 # 4. Service Layer sign-in
 W "`n4. SAP Service Layer ($Sl)" 'Cyan'
 try {
-  Invoke-RestMethod -Method Post -Uri "$Sl/Login" -ContentType 'application/json' -SessionVariable ws `
-    -Body (@{ CompanyDB = $Db; UserName = $ini.sl_user; Password = $ini.sl_password } | ConvertTo-Json) -TimeoutSec 60 | Out-Null
+  $login = Invoke-RestMethod -Method Post -Uri "$Sl/Login" -ContentType 'application/json' -SessionVariable ws `
+    -Body (@{ CompanyDB = $Db; UserName = $ini.sl_user; Password = $ini.sl_password } | ConvertTo-Json) -TimeoutSec 60
+  $ck = "B1SESSION=$($login.SessionId)"; $rt = @($ws.Cookies.GetCookies($Sl)) | Where-Object { $_.Name -eq 'ROUTEID' } | Select-Object -First 1
+  if ($rt) { $ck += "; ROUTEID=$($rt.Value)" }; $SH = @{ Cookie = $ck }
   OK "signed in to $Db as $($ini.sl_user)"
-  try { $x = Invoke-RestMethod -Uri "$Sl/Warehouses('11')?`$select=WarehouseCode,WarehouseName" -WebSession $ws -TimeoutSec 30; OK "Service Layer can read SAP (warehouse 11 = $($x.WarehouseName))" } catch { INFO "read test: $($_.Exception.Message)" }
-  try { Invoke-RestMethod -Method Post -Uri "$Sl/Logout" -WebSession $ws -TimeoutSec 20 | Out-Null } catch {}
+  try { $x = Invoke-RestMethod -Uri "$Sl/Warehouses('11')?`$select=WarehouseCode,WarehouseName" -Headers $SH -TimeoutSec 30; OK "Service Layer can read SAP (warehouse 11 = $($x.WarehouseName))" } catch { INFO "read test: $($_.Exception.Message)" }
+  try { Invoke-RestMethod -Method Post -Uri "$Sl/Logout" -Headers $SH -TimeoutSec 20 | Out-Null } catch {}
 } catch {
   $msg = $_.Exception.Message; try { $sr = New-Object IO.StreamReader($_.Exception.Response.GetResponseStream()); $j = $sr.ReadToEnd() | ConvertFrom-Json; if ($j.error.message.value) { $msg = $j.error.message.value } } catch {}
   BAD "sign-in failed: $msg"
