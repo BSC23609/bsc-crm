@@ -46,8 +46,16 @@ export async function buildSapOrder(sql, q) {
     [card] = await sql`SELECT card_code, name, slp_code, frozen, in_sap FROM crm_customers WHERE in_sap AND upper(gstin) = ${String(q.gstin).toUpperCase().trim()}
       ORDER BY frozen, last_invoice DESC NULLS LAST LIMIT 1`;
   }
+  if ((!card || !card.in_sap) && q.company) {   // same company name as one SAP customer (ignoring case, spaces, dots, "Pvt Ltd" / "Private Limited")
+    const key = String(q.company).toLowerCase().replace(/\b(private|pvt|limited|ltd|llp|m\/s|the)\b/g, '').replace(/[^a-z0-9]/g, '');
+    if (key.length >= 4) {
+      const hits = await sql`SELECT card_code, name, slp_code, frozen, in_sap FROM crm_customers WHERE in_sap AND NOT frozen
+        AND regexp_replace(regexp_replace(lower(name), '\\m(private|pvt|limited|ltd|llp|m/s|the)\\M', '', 'g'), '[^a-z0-9]', '', 'g') = ${key} LIMIT 3`;
+      if (hits.length === 1) card = hits[0];
+    }
+  }
   let waitBp = false;
-  if (!card || !card.in_sap) { waitBp = true; problems.push(`${q.company || 'The customer'} has no Business Partner in SAP yet${q.gstin ? ` (GSTIN ${q.gstin})` : ''} — it goes to SAP by itself once the BP is created`); }
+  if (!card || !card.in_sap) { waitBp = true; problems.push(`${q.company || 'The customer'} has no Business Partner in SAP yet${q.gstin ? ` (GSTIN ${q.gstin})` : ''} — it goes to SAP by itself once the BP is created (or edit the quotation and pick the customer from the SAP list)`); }
   else if (card.frozen) problems.push(`Customer ${card.card_code} is frozen / inactive in SAP`);
 
   const lines = (q.lines || []).filter(l => String(l.description || '').trim() || l.item_code);
