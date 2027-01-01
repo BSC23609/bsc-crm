@@ -53,7 +53,7 @@ function drBind(id, f, draw) {
 }
 
 const daysSince = v => (v ? Math.floor((Date.parse(today()) - Date.parse(d10(v))) / 864e5) : null);
-const canEdit = () => S.me && (S.me.role === 'admin' || S.me.role === 'sales');
+const canEdit = () => S.me && (S.me.role === 'admin' || S.me.role === 'sales' || S.me.role === 'fieldvisit');   // fieldvisit only ever sees the Field visits screen
 const isAdmin = () => S.me && S.me.role === 'admin';
 const waLink = (phone, text) => { let p = String(phone || '').replace(/\D/g, ''); if (p.length === 10) p = '91' + p; return `https://wa.me/${p}?text=${encodeURIComponent(text)}`; };
 // Public address used in every link given to customers (APP_URL, default https://crm.bharatsteels.in)
@@ -315,15 +315,16 @@ function showChange(current) {
 }
 async function start() {
   $('#login').classList.add('hidden'); $('#shell').classList.remove('hidden');
-  $('#who').innerHTML = `${esc(S.me.name || S.me.email || S.me.emp_code)} · ${esc(S.me.role === 'broker' ? 'own leads' : S.me.role)} · <a href="#" id="chpw" style="color:inherit">Change password</a>`;
+  $('#who').innerHTML = `${esc(S.me.name || S.me.email || S.me.emp_code)} · ${esc(S.me.role === 'broker' ? 'own leads' : S.me.role === 'fieldvisit' ? 'field visits' : S.me.role)} · <a href="#" id="chpw" style="color:inherit">Change password</a>`;
   $('#chpw').onclick = e => { e.preventDefault(); changePwModal(); };
   $('#navAdmin').classList.toggle('hidden', !isAdmin());
   if ($('#navCamp')) $('#navCamp').classList.toggle('hidden', !isAdmin());
   // "Own leads only" (VB): the normal Leads / Enquiries / Quotation screens, read-only, with only his own records (the server filters them)
-  const bk = S.me.role === 'broker';
-  $$('#nav a').forEach(a => a.classList.toggle('hidden', bk ? !BROKER_ROUTES.includes(a.dataset.r) : ['navAdmin', 'navCamp'].includes(a.id) && !isAdmin()));
-  $('.gsearch').classList.toggle('hidden', bk);
+  const bk = S.me.role === 'broker', fvo = S.me.role === 'fieldvisit';   // fvo: "Field visits only" account — that one screen
+  $$('#nav a').forEach(a => a.classList.toggle('hidden', fvo ? a.dataset.r !== 'visits' : bk ? !BROKER_ROUTES.includes(a.dataset.r) : ['navAdmin', 'navCamp'].includes(a.id) && !isAdmin()));
+  $('.gsearch').classList.toggle('hidden', bk || fvo);
   if (bk && !BROKER_ROUTES.includes(location.hash.replace(/^#\/?/, '').split(/[/?]/)[0])) location.hash = '#/leads';
+  if (fvo && location.hash.replace(/^#\/?/, '').split(/[/?]/)[0] !== 'visits') location.hash = '#/visits';
   S.meta = await api('/api/crm', { action: 'meta' });
   route();
   refreshBadges();
@@ -341,7 +342,7 @@ function changePwModal() {
 }
 $('#logout').onclick = async () => { await api('/api/auth', { action: 'logout' }); S.me = null; showLogin(); };
 async function refreshBadges() {
-  if (S.me?.role === 'broker') return;
+  if (S.me?.role === 'broker' || S.me?.role === 'fieldvisit') return;
   try {
     const [fu, k, fb] = await Promise.all([api('/api/crm', { action: 'activities', due: true, mine: S.me.role === 'sales' }), api('/api/kyc', { action: 'list' }), api('/api/feedback', { action: 'list' })]);
     const due = fu.rows.filter(a => d10(a.follow_up_at) <= today()).length;
@@ -372,6 +373,7 @@ const BROKER_ROUTES = ['leads', 'enq', 'quotes'];
 function route() {
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
   if (S.me?.role === 'broker' && !BROKER_ROUTES.includes(path.split('/')[0])) { location.hash = '#/leads'; return; }
+  if (S.me?.role === 'fieldvisit' && path.split('/')[0] !== 'visits') { location.hash = '#/visits'; return; }
   S.hq = new URLSearchParams(qs || '');
   const parts = path.split('/');
   const fn = ROUTES[parts[0]] || viewDash;
@@ -486,7 +488,7 @@ setInterval(async () => {
 }, 10000);
 // Lists reload their data (keeping the scroll position)
 async function refreshList() {
-  if (!S.me || busy() || S.me.role === 'broker') return;
+  if (!S.me || busy() || S.me.role === 'broker' || S.me.role === 'fieldvisit') return;
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?'); const p0 = path.split('/')[0];
   if (!AUTO_VIEWS.includes(p0) || new URLSearchParams(qs || '').get('id')) return;
   // someone using the screen right now (typed, clicked or scrolled in the last 3 minutes, or in a search box): leave it alone —
@@ -1423,7 +1425,7 @@ function profileModal(code, p, done) {
 }
 
 /* ---------------- activities ---------------- */
-const staffName = k => { const x = (S.meta?.quoteStaff || S.meta?.staff || []).find(s => s.email === k); return x ? (x.name || k) : (k || ''); };
+const staffName = k => { const x = [...(S.meta?.quoteStaff || S.meta?.staff || []), ...(S.meta?.others || [])].find(s => s.email === k); return x ? (x.name || k) : (k || ''); };
 const hhmm = ts => { if (!ts) return ''; const d = new Date(new Date(ts).getTime() + 330 * 60000); return d.toISOString().slice(11, 16); };
 const istDate = ts => new Date(new Date(ts).getTime() + 330 * 60000).toISOString().slice(0, 10);
 const fuWhen = a => a.follow_up_ts ? `${fdate(istDate(a.follow_up_ts))}, ${new Date(a.follow_up_ts).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })}` : fdate(a.follow_up_at);
@@ -3728,7 +3730,7 @@ async function viewAdmin() {
       <div class="tw"><table><tr><th>Emp No</th><th>Name</th><th>Designation / Dept</th><th>Mobile (WhatsApp) / Landline</th><th>Email</th><th>Role</th><th>SAP sales employee</th><th>Active</th><th></th></tr>${u.users.map(x => `<tr>
         <td class="nowrap b">${esc(x.emp_code || '—')}</td><td>${inp(x, 'name', x.name, '170px')}</td><td class="small">${inp(x, 'designation', x.designation, '150px')}<div class="muted">${esc(x.dept || '')}</div></td>
         <td>${inp(x, 'mobile', x.mobile, '110px')}<div style="margin-top:3px">${inp(x, 'landline', x.landline, '110px').replace('<input', '<input placeholder="Landline"')}</div></td><td class="small">${esc(x.email || '—')}</td>
-        <td><select data-u="${x.id}" data-k="role">${opts([['admin', 'Admin'], ['sales', 'Sales'], ['viewer', 'Viewer'], ['broker', 'Own leads only']], x.role, null)}</select></td><td><select data-u="${x.id}" data-k="slp_code">${opts(slpOpts, x.slp_code, '—')}</select></td>
+        <td><select data-u="${x.id}" data-k="role">${opts([['admin', 'Admin'], ['sales', 'Sales'], ['viewer', 'Viewer'], ['broker', 'Own leads only'], ['fieldvisit', 'Field visits only']], x.role, null)}</select></td><td><select data-u="${x.id}" data-k="slp_code">${opts(slpOpts, x.slp_code, '—')}</select></td>
         <td><input type="checkbox" data-u="${x.id}" data-k="active" ${x.active ? 'checked' : ''}>${x.must_change ? '<div class="small muted nowrap">not signed in yet</div>' : ''}</td><td class="nowrap"><button class="btn sm sec" data-reset="${x.id}">Reset password</button> ${x.id !== S.me.id ? `<button class="btn sm danger" data-udel="${x.id}">Delete</button>` : ''}</td></tr>`).join('')}</table></div>
       <p class="small muted">Roles: <b>Admin</b> everything incl. users and settings · <b>Sales</b> view everything, log activity, manage leads, review ledger forms and feedback · <b>Viewer</b> read only (bank account numbers hidden).</p></div>`;
     $$('[data-u]').forEach(el => el.onchange = async () => {
@@ -3756,7 +3758,7 @@ async function viewAdmin() {
       modal(`<h2>Add user</h2><div class="fg"><div class="f"><label>Emp No</label><input id="nC" placeholder="BSC/017"></div><div class="f"><label>Name</label><input id="nN"></div>
         <div class="f"><label>Designation</label><input id="nD"></div><div class="f"><label>Dept</label><input id="nDp"></div>
         <div class="f"><label>Mobile (WhatsApp)</label><input id="nM" placeholder="98xxxxxxxx"></div><div class="f"><label>Email (optional)</label><input id="nE" type="email"></div>
-        <div class="f"><label>Role</label><select id="nR">${opts([['sales', 'Sales'], ['admin', 'Admin'], ['viewer', 'Viewer']], 'sales', null)}</select></div><div class="f"><label>SAP sales employee</label><select id="nS">${opts(slpOpts, '', '—')}</select></div></div>
+        <div class="f"><label>Role</label><select id="nR">${opts([['sales', 'Sales'], ['admin', 'Admin'], ['viewer', 'Viewer'], ['fieldvisit', 'Field visits only']], 'sales', null)}</select></div><div class="f"><label>SAP sales employee</label><select id="nS">${opts(slpOpts, '', '—')}</select></div></div>
         <div class="err" id="nErr"></div><div class="acts"><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn" id="nGo">Add</button></div>`);
       $('#nGo').onclick = async () => { try { const r = await api('/api/users', { action: 'add', emp_code: $('#nC').value, name: $('#nN').value, designation: $('#nD').value, dept: $('#nDp').value, mobile: $('#nM').value, email: $('#nE').value, role: $('#nR').value, slp_code: $('#nS').value });
         modal(`<h2>User added</h2><p>They sign in with their employee code${$('#nE').value ? ', email' : ''} or mobile and the starting password <code style="font-size:16px">${esc(r.password)}</code>, then choose their own.</p><div class="acts"><button class="btn sec" id="nDone">Close</button></div>`); $('#nDone').onclick = () => { closeModal(); viewAdmin(); }; }
@@ -4138,7 +4140,7 @@ async function viewVisits() {
         <td class="small">${esc(r.purpose || '')}${r.product ? `<div class="muted">${esc(r.product)}${r.est_mt ? ' · ' + r.est_mt + ' MT/month' : ''}</div>` : ''}</td>
         <td class="small" style="max-width:340px;white-space:pre-line">${esc((r.discussion || '').slice(0, 220))}${(r.discussion || '').length > 220 ? '…' : ''}${r.outcome ? `<div class="muted">➜ ${esc(r.outcome.slice(0, 120))}</div>` : ''}</td>
         <td class="small">${esc(staffName(r.by_email))}</td>
-        <td class="small">${r.lead_id ? `<a href="#/leads?id=${r.lead_id}" data-stop="1">#${r.lead_id}</a>${r.new_lead ? ' <span class="chip info">new</span>' : ''}${r.lead_stage ? `<div class="muted">${STAGE_L[r.lead_stage] || r.lead_stage}</div>` : ''}` : '—'}</td>
+        <td class="small">${r.lead_id ? `${S.me.role === 'fieldvisit' ? `#${r.lead_id}` : `<a href="#/leads?id=${r.lead_id}" data-stop="1">#${r.lead_id}</a>`}${r.new_lead ? ' <span class="chip info">new</span>' : ''}${r.lead_stage ? `<div class="muted">${STAGE_L[r.lead_stage] || r.lead_stage}</div>` : ''}` : '—'}</td>
         <td class="small nowrap">${r.follow_up_at ? fdate(r.follow_up_at) : '—'}</td></tr>`).join('')}</table></div>`
       : '<div class="empty">No visits in this period.' + (canEdit() ? ' Click + Record visit to log one.' : '') + '</div>';
     $$('#vT2 tr[data-v]').forEach(tr => tr.onclick = e => { if (e.target.closest('[data-stop]')) return; visitModal(d.rows.find(r => r.id === +tr.dataset.v), viewVisits); });

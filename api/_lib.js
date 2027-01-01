@@ -143,7 +143,7 @@ async function presetWatiOwners(sql) {
   const [row] = await sql`SELECT data FROM crm_config WHERE id = 1`;
   const w = row?.data?.wati || {};
   if (w.ownersManual || w.ownerSetup?.done) return;
-  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker')`;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker', 'fieldvisit')`;
   // any word of the name counts, so "S Swetha" and "Swetha S" both match (initials are skipped)
   const words = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 1);
   const cats = (Array.isArray(w.categories) && w.categories.length ? w.categories : DEFAULT_CFG.wati.categories).map(c => ({ ...c }));
@@ -168,7 +168,7 @@ async function presetGeneralOwners(sql) {
   const [row] = await sql`SELECT data FROM crm_config WHERE id = 1`;
   const w = row?.data?.wati || {};
   if (w.generalSetup?.done || (!w.generalSetup && (w.generalOwners || []).length)) return;   // done, or someone already chose by hand
-  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker')`;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker', 'fieldvisit')`;
   // any word of the name counts, so "S Swetha" and "Swetha S" both match (initials are skipped)
   const words = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 1);
   const owners = [], missing = [];
@@ -676,6 +676,12 @@ export function ensureSchema() {
     }
     const [mvb2] = await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_user_vb_name', 'done') ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (mvb2) await sql`UPDATE crm_users SET name = 'Venkatesh Babu' WHERE role = 'broker' AND (lower(email) = 'vb@bharatsteels.in' OR upper(emp_code) = 'BSC-VB') AND name = 'VB'`;
+    // Jan 2027: Ganapathy (G2S/058) — "Field visits only" account, common password (changed at first sign-in); once only
+    const [mg] = n > 0 ? await sql`INSERT INTO crm_mail_state (key, value) VALUES ('migr_user_g2s058', 'done') ON CONFLICT (key) DO NOTHING RETURNING key` : [];
+    if (mg) {
+      const up = await sql`UPDATE crm_users SET role = 'fieldvisit', active = true WHERE upper(emp_code) = 'G2S/058' RETURNING id`;
+      if (!up.length) await sql`INSERT INTO crm_users (emp_code, name, role, pw_hash, must_change) VALUES ('G2S/058', 'Ganapathy', 'fieldvisit', ${hashPassword(commonPassword())}, true)`;
+    }
   })().catch(e => { _ready = null; throw e; });
   return _ready;
 }
@@ -762,9 +768,10 @@ export async function findUser(id) {
                              OR (${digits.length === 10} AND mobile = ${digits}) ORDER BY active DESC LIMIT 1`;
   return u || null;
 }
-export const canEdit = u => u && (u.role === 'admin' || u.role === 'sales');
+export const canEdit = u => u && (u.role === 'admin' || u.role === 'sales' || u.role === 'fieldvisit');   // fieldvisit: only reaches the Field visits actions (crm.js)
 export const isAdmin = u => u && u.role === 'admin';
 export const isBroker = u => u && u.role === 'broker';
+export const isVisitOnly = u => u && u.role === 'fieldvisit';   // "Field visits only" account (Jan 2027, e.g. Ganapathy G2S/058)
 // Owner of everything that comes through a broker (his leads, his mails): Aarthi
 export async function brokerOwner(sql) {
   const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role IN ('admin', 'sales') ORDER BY id`;
@@ -834,7 +841,7 @@ export function fail(status, message) { const e = new Error(message); e.status =
 export async function needUser(req, { edit = false, admin = false, broker = false } = {}) {
   const me = await currentUser(req);
   if (!me) throw fail(401, 'Please sign in');
-  if (me.role === 'broker' && !broker) throw fail(403, 'Not available for this account');
+  if ((me.role === 'broker' || me.role === 'fieldvisit') && !broker) throw fail(403, 'Not available for this account');
   if (admin && !isAdmin(me)) throw fail(403, 'Admins only');
   if (edit && !canEdit(me)) throw fail(403, 'You have view-only access');
   return me;

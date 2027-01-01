@@ -37,7 +37,7 @@ export async function previousOwner(sql, x) {
       OR (length($4) >= 6 AND trim(regexp_replace(lower(company), '[^a-z0-9]+', ' ', 'g')) = $4))
     ORDER BY at DESC LIMIT 5`, [p10, email, card, co]);
   if (!rows.length) return null;
-  const live = new Set((await sql.query(`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active AND role <> 'broker'`)).map(r => r.k));
+  const live = new Set((await sql.query(`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active AND role NOT IN ('broker', 'fieldvisit')`)).map(r => r.k));
   return rows.map(r => r.owner_email).find(o => live.has(o)) || null;
 }
 
@@ -49,7 +49,7 @@ export async function channelOwner(sql, cfg, kind) {
   const set = cfg?.wati?.[kind + 'Owner'];
   // Dec 2026: every mail into info@ goes to Varsha — "off" is not allowed for mail any more
   if (set === '' && kind !== 'mail') return null;
-  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY id`;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker', 'fieldvisit') ORDER BY id`;
   if (set && staff.some(u => u.k === set)) return set;
   const want = CH_DEFAULT[kind];
   const hit = staff.filter(u => String(u.name || '').toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/).includes(want));

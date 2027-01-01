@@ -55,7 +55,7 @@ async function classify(m, body, files) {
 // Who actually sent a mail from the shared info@ box: the salesperson's name in the sign-off ("Regards, Venkatesh Prasad").
 // Matched against the staff list — the longest full name found in the last part of the mail's own text wins.
 async function staffNames(sql) {
-  return (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') AND COALESCE(name, '') <> ''`)
+  return (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker', 'fieldvisit') AND COALESCE(name, '') <> ''`)
     .map(u => ({ k: u.k, n: String(u.name).toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim() })).filter(u => u.n.length >= 4);
 }
 function signerOf(body, staff) {

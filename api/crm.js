@@ -26,7 +26,7 @@ import { runOutsideScan, markOutsideQuoted } from './_outside.js';
 import { histStart, histTick, histStatus, histReport, histSales } from './_history.js';
 import { exportRegister, registerStatus, buildRegister } from './_register.js';
 import { waitUntil as regWait } from '@vercel/functions';
-import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES, isBroker, isBrokerKey, brokerOwner } from './_lib.js';
+import { route, send, readBody, getSql, needUser, audit, loadConfig, fail, clean, cleanMulti, phoneDigits, canEdit, isAdmin, gstinProblem, SEGMENTS, BUYER_TYPES, USAGE, REG_TYPES, isBroker, isVisitOnly, isBrokerKey, brokerOwner } from './_lib.js';
 import { sapStatus, summary } from './_sap.js';
 import { emailReady, whatsappReady, appUrl, sendEnquiryRegret, sendCustomerRegret, sendLeadAssigned, sendKycWhatsApp, sendKycEmail, sendReminderWhatsApp, sendReminderEmail, sendFeedbackWhatsApp, sendFeedbackEmail } from './_notify.js';
 import { gstLookup, gstPoll, gstFromPaste } from './_gst.js';
@@ -165,12 +165,25 @@ export default route(async (req, res) => {
         WHERE q.id = ${Number(b.id)} AND (e.broker = ${bk} OR l.broker = ${bk})`).length) return send(res, 404, { error: 'Quotation not found' });
   }
 
+  // "Field visits only" accounts: the Field visits screen (visits, visiting-card OCR, photos, fuel-km trips) and nothing else; they see and log only their own visits
+  let fv = null;
+  if (isVisitOnly(me)) {
+    fv = me.email || (me.emp_code ? 'emp:' + String(me.emp_code).toLowerCase() : 'uid:' + me.id);
+    if (b.action === 'meta') return send(res, 200, { staff: [{ email: fv, name: me.name || me.emp_code, role: me.role }], quoteStaff: [{ email: fv, name: me.name || me.emp_code, role: me.role }], products: (await loadConfig()).products, stages: STAGES, appUrl: appUrl() });
+    if (!['visits', 'visit_lookup', 'visit_save', 'visit_files', 'visit_ocr', 'lead_file_add'].includes(b.action)) return send(res, 403, { error: 'Not available for this account' });
+    if (b.action === 'lead_file_add' && !(Number(b.visit_id) && (await sql`SELECT 1 FROM crm_visits WHERE id = ${Number(b.visit_id)} AND lead_id = ${Number(b.id)} AND (by_email = ${fv} OR created_by = ${me.email || fv})`).length))
+      return send(res, 403, { error: 'Photos can only be added to your own visits' });
+    if (b.action === 'visit_save') { b.by_email = fv; if (b.id && !(await sql`SELECT 1 FROM crm_visits WHERE id = ${Number(b.id)} AND (by_email = ${fv} OR created_by = ${me.email || fv})`).length) return send(res, 403, { error: 'Only your own visits' }); }
+    if (b.action === 'visit_files' && b.id && !(await sql`SELECT 1 FROM crm_visits WHERE id = ${Number(b.id)} AND (by_email = ${fv} OR created_by = ${me.email || fv})`).length) return send(res, 404, { error: 'Visit not found' });
+  }
+
   if (b.action === 'meta') {   // lists the screens need
     const cfg = await loadConfig();
-    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role, designation, dept FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name, email`;
+    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role, designation, dept FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker', 'fieldvisit') ORDER BY name, email`;
     // own-leads accounts (VB) are not salespeople for leads / enquiries, but a quotation can be in their name
     const quoteOnly = bk ? [] : await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role, designation, dept FROM crm_users WHERE active AND role = 'broker' ORDER BY name`;
-    return send(res, 200, { quoteStaff: [...staff, ...quoteOnly], segments: SEGMENTS, buyerTypes: BUYER_TYPES, usage: USAGE, regTypes: REG_TYPES, stages: STAGES, types: TYPES,
+    const others = bk ? [] : await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name FROM crm_users WHERE role = 'fieldvisit'`;   // names only (owner of their visit leads)
+    return send(res, 200, { others, quoteStaff: [...staff, ...quoteOnly], segments: SEGMENTS, buyerTypes: BUYER_TYPES, usage: USAGE, regTypes: REG_TYPES, stages: STAGES, types: TYPES,
       sources: cfg.leadSources, products: cfg.products, lostReasons: cfg.lostReasons, rejectReasons: cfg.rejectReasons, discountPerTon: cfg.discountPerTon,
       dormantDays: cfg.dormantDays, lowScore: cfg.lowScore, staff, sapConnected: (await sapStatus()).connected, emailReady: emailReady(), whatsappReady: whatsappReady(), appUrl: appUrl() });
   }
@@ -287,7 +300,8 @@ export default route(async (req, res) => {
   if (b.action === 'visits') {
     const from = dateOrNull(b.from) || new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), to = dateOrNull(b.to) || new Date(Date.now() + 864e5).toISOString().slice(0, 10);
     const rows = await sql`SELECT v.*, v.est_mt::float AS est_mt, l.stage AS lead_stage, l.company AS lead_company FROM crm_visits v LEFT JOIN crm_leads l ON l.id = v.lead_id
-      WHERE (v.visit_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${from}::date AND ${to}::date ORDER BY v.visit_at DESC LIMIT 2000`;
+      WHERE (v.visit_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ${from}::date AND ${to}::date AND (${!fv} OR v.by_email = ${fv} OR v.created_by = ${me.email || fv})
+      ORDER BY v.visit_at DESC LIMIT 2000`;
     const cfg = await loadConfig();
     return send(res, 200, { rows, from, to, purposes: VISIT_PURPOSES, products: cfg.products });
   }
@@ -546,7 +560,7 @@ export default route(async (req, res) => {
     return send(res, 200, { ok: true });
   }
   if (b.action === 'staff') {   // people to assign work to
-    const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name, email`;
+    const rows = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS email, name, role FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker', 'fieldvisit') ORDER BY name, email`;
     return send(res, 200, { rows });
   }
 
@@ -952,7 +966,7 @@ export default route(async (req, res) => {
     if (b.action === 'lead_keep') {   // genuine, but not an enquiry yet → stays a lead on the Leads screen, for the validator herself or another salesperson (no follow-up set)
       const owner = clean(b.owner, 160) || me.email;
       const [u] = await sql`SELECT name, role, mobile FROM crm_users WHERE active AND COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}`;
-      if (!u || ['viewer', 'broker'].includes(u.role)) throw fail(400, 'Pick who the lead is for');
+      if (!u || ['viewer', 'broker', 'fieldvisit'].includes(u.role)) throw fail(400, 'Pick who the lead is for');
       const company = clean(b.company, 200) || l.company, note = clean(b.note, 500) || null;
       await sql`UPDATE crm_leads SET review = NULL, review_by = ${me.email}, review_at = now(), owner_email = ${owner}, company = ${company},
           category = ${clean(b.category, 40) || l.category || null}, updated_at = now() WHERE id = ${l.id}`;
@@ -966,7 +980,7 @@ export default route(async (req, res) => {
     // forward → owner + enquiry
     const owner = clean(b.owner, 160);
     const [u] = owner ? await sql`SELECT name, role FROM crm_users WHERE active AND COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) = ${owner}` : [];
-    if (!u || ['viewer', 'broker'].includes(u.role)) throw fail(400, 'Pick the salesperson to forward to');
+    if (!u || ['viewer', 'broker', 'fieldvisit'].includes(u.role)) throw fail(400, 'Pick the salesperson to forward to');
     const company = clean(b.company, 200) || l.company;
     const category = clean(b.category, 40) || l.category || null;
     await sql`UPDATE crm_leads SET review = NULL, review_by = ${me.email}, review_at = now(), owner_email = ${owner}, company = ${company}, category = ${category},
@@ -1217,7 +1231,7 @@ export default route(async (req, res) => {
     const from = dateOrNull(b.from) || new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 8) + '01';
     const to = dateOrNull(b.to) || new Date(Date.now() + 330 * 6e4).toISOString().slice(0, 10);
     const F = `${from}T00:00:00+05:30`, T = `${to}T23:59:59+05:30`;
-    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, designation FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name`;
+    const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name, designation FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker', 'fieldvisit') ORDER BY name`;
     const keys = staff.map(s => s.k);
     const q = async (text, args) => Object.fromEntries((await sql.query(text, args)).map(r => [r.k, r]));
     const own = await q(`SELECT owner_email AS k, COUNT(*) FILTER (WHERE stage NOT IN ('won','lost'))::int AS open, COUNT(*) FILTER (WHERE stage = 'new')::int AS untouched,
@@ -1277,7 +1291,7 @@ export default route(async (req, res) => {
     return send(res, 200, { results });
   }
   if (b.action === 'mail_reread') {   // admin: read again; any staff user: "Make enquiry" on a PO mail
-    if (!isAdmin(me) && !(b.enquiry && !['viewer', 'broker'].includes(me.role))) throw fail(403, 'Admins only');
+    if (!isAdmin(me) && !(b.enquiry && !['viewer', 'broker', 'fieldvisit'].includes(me.role))) throw fail(403, 'Admins only');
     return send(res, 200, await rereadMail(b.id, { enquiry: !!b.enquiry }));
   }
   if (b.action === 'mail_sync') {
@@ -1615,7 +1629,7 @@ export default route(async (req, res) => {
       qty: Math.max(0, Number(x.qty) || 0), unit: ['MT', 'Kg', 'Nos', 'Sheets', 'Coils', 'Mtr'].includes(x.unit) ? x.unit : 'MT' })).filter(x => x.product);
     if (!items.length) return send(res, 400, { error: 'Add at least one product line' });
     const total = items.reduce((a, x) => a + (x.unit === 'MT' ? x.qty : x.unit === 'Kg' ? x.qty / 1000 : 0), 0);
-    const staffKeys = (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker')`).map(r => r.k);
+    const staffKeys = (await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker', 'fieldvisit')`).map(r => r.k);
     let owner = clean(b.owner_email, 120).toLowerCase() || me.email;
     if (!staffKeys.includes(owner)) return send(res, 400, { error: 'Pick the enquiry owner from the staff list' });
     const transferTo = clean(b.transfer_to, 120).toLowerCase();
@@ -1896,7 +1910,7 @@ async function validationQueue(sql, cfg, me) {
         ORDER BY 5 DESC LIMIT 4) x) AS related
     FROM crm_leads l WHERE l.review = 'pending' ORDER BY l.created_at DESC LIMIT 300`);
   const rejected = await sql`SELECT id, company, phone, email, review, lost_reason, review_by, review_at FROM crm_leads WHERE review IN ('spam', 'not_bsc', 'regret') AND review_at > now() - interval '30 days' ORDER BY review_at DESC LIMIT 100`;
-  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') ORDER BY name`;
+  const staff = await sql`SELECT COALESCE(email, 'emp:' || lower(emp_code), 'uid:' || id) AS k, name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker', 'fieldvisit') ORDER BY name`;
   const set = Array.isArray(cfg.wati.forwardTo) && cfg.wati.forwardTo.length ? cfg.wati.forwardTo : null;
   const forwardTo = set ? staff.filter(u => set.includes(u.k))
     : FORWARD_NAMES.flatMap(n => staff.filter(u => String(u.name || '').toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/).includes(n)));

@@ -82,7 +82,7 @@ async function verdict(m, dir, body, files) {
 }
 
 async function signerNames(sql) {
-  return (await sql`SELECT name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker') AND COALESCE(name, '') <> ''`)
+  return (await sql`SELECT name FROM crm_users WHERE active AND role NOT IN ('viewer', 'broker', 'fieldvisit') AND COALESCE(name, '') <> ''`)
     .map(u => ({ name: u.name, n: String(u.name).toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim() })).filter(u => u.n.length >= 4);
 }
 function signer(body, staff) {

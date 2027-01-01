@@ -27,6 +27,12 @@ async function openFile(req, res) {
 export default route(async (req, res) => {
   const sql = getSql();
   const me0 = await currentUser(req), me = me0 && me0.role === 'broker' ? null : me0;   // broker accounts: no files
+  if (me && me.role === 'fieldvisit') {   // "Field visits only": may open the photos / files of field visits, nothing else
+    if (req.method !== 'GET' || query(req).get('qr')) return send(res, 403, { error: 'Not available for this account' });
+    const [f] = await sql`SELECT doc_type FROM crm_files WHERE id = ${Number(query(req).get('id'))}`;
+    if (!f || !String(f.doc_type || '').startsWith('visit:')) return send(res, 403, { error: 'Not available for this account' });
+    return openFile(req, res);
+  }
   if (req.method === 'GET' && query(req).get('qr')) {
     // Public QR image of a personal ledger-form link (used as the WhatsApp message picture). Only while the link is open.
     const t = String(query(req).get('qr')).replace(/\.png$/i, '');
