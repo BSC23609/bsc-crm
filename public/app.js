@@ -1907,7 +1907,7 @@ async function viewQuotes() {
     </div>
     <div class="toolbar"><input type="search" id="qq" placeholder="Search company, quote no., enquiry, item" value="${esc(QF.q)}">
       <select id="qs">${opts([['all', 'All quotations'], ['open', 'Open (draft + sent)'], ['draft', 'Draft'], ['sent', 'Sent'], ['accepted', 'Converted'], ['rejected', 'Not converted'], ['expired', 'Expired'], ['manual', 'Entered on enquiry only (no PDF)']], QF.stage, null)}</select>
-      <select id="qo">${opts([['', 'All owners'], ...S.meta.staff.map(x => [x.email, x.name || x.email])], QF.owner, null)}</select>
+      <select id="qo">${opts([['', 'All owners'], ...(S.meta.quoteStaff || S.meta.staff).map(x => [x.email, x.name || x.email])], QF.owner, null)}</select>
       ${drBox('qd', QF, DR_PAST, 'Quotation date')}<button class="btn sm sec" id="qClr" title="Clear the search and filters">✕ Clear</button>
       <span class="small muted" id="qcnt"></span><span class="sp"></span>
       <button class="btn sec" id="qx">Export Excel</button>${S.me.role === 'broker' ? '' : '<a class="btn sec" href="#/conversion">📈 Conversion</a>'}
