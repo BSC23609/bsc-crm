@@ -1199,7 +1199,9 @@ async function viewMail() {
         <td class="small"><b>${esc(m.subject || '(no subject)')}</b><div>${esc(m.summary || '')}</div>${prodText(m.products) ? `<div class="muted">${esc(prodText(m.products))}</div>` : ''}
           ${att(m).length ? `<div class="muted">${att(m).map(n => `📎 ${esc(n)}`).join(' ')}</div>` : ''}</td>
         <td>${sapOf(m)}</td>
-        <td class="small">${m.enquiry_ref ? `<div>📋 ${esc(m.enquiry_ref)} · ${esc(ENQ_L[m.enquiry_status] || m.enquiry_status || '')}</div>` : ''}${m.lead_id ? `<div><a href="#/leads?id=${m.lead_id}">Lead</a></div>` : ''}</td>
+        <td class="small">${m.enquiry_ref ? `<div>📋 ${esc(m.enquiry_ref)} · ${esc(ENQ_L[m.enquiry_status] || m.enquiry_status || '')}</div>` : ''}${m.lead_id ? `<div><a href="#/leads?id=${m.lead_id}">Lead</a></div>` : ''}
+          ${m.note_text ? `<div style="margin-top:4px;background:#FFF8E6;border:1px solid #F1E2B8;border-radius:6px;padding:3px 6px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(m.note_text)}">📝 ${esc(m.note_text)}</div>` : ''}
+          ${m.note_text || canEdit() ? `<div style="margin-top:4px"><button class="btn sm sec" data-rnote="${m.enquiry_id ? 'enq:' + m.enquiry_id : 'mail:' + esc(m.id)}" title="${m.note_text ? 'View / edit the note' : 'Add a note — e.g. customer not reachable, or kept open on purpose'}">${m.note_text ? '👁 Note' : '＋ Note'}</button></div>` : ''}</td>
         <td class="acts-col">${m.party_id ? mailActs({ ...m, id: m.party_id, mail: m.id }) : ''}${canEdit() ? `<div style="margin-top:4px"><button class="btn sm sec" data-ms="${esc(m.id)}" title="Not a real enquiry: move it to Spam (and stop mails from this sender)">🚫 Spam</button></div>` : ''}</td></tr>`).join('')}</table></div>`
       : `<div class="card empty">${MF.q ? 'No enquiry mail matches your search.' : 'No enquiry mails yet.'}</div>`;
     $$('#mBody [data-party]').forEach(t => t.onclick = e => { if (!e.target.closest('a,button')) partyModal(+t.dataset.party, viewMail); });
@@ -1207,6 +1209,7 @@ async function viewMail() {
     bindMailTxt();
     $$('#mBody [data-mr]').forEach(b => b.onclick = () => regretModal(+b.dataset.mr, viewMail, b.dataset.mm));
     $$('#mBody [data-ms]').forEach(b => b.onclick = e => { e.stopPropagation(); spamModal(b.dataset.ms, r.rows.find(x => String(x.id) === b.dataset.ms), viewMail); });
+    bindNoteBtns(() => drawEnq());
     $$('#mBody [data-oq]').forEach(a => a.onclick = e => { e.preventDefault(); openQuote(+a.dataset.oq); });
   };
   const drawSpam = async () => {
@@ -1577,7 +1580,7 @@ async function viewEnquiries() {
         <td><span class="chip ${ENQ_C[e.status]}">${ENQ_L[e.status] || e.status}</span>${e.status === 'bp_created' ? `<div class="small"><a href="#/c/${encodeURIComponent(e.card_code)}">${esc(e.card_code)}</a></div>` : ''}
           ${canEdit() && ENQ_OPEN.includes(e.status) ? `<div style="margin-top:3px"><button class="btn sm sec" data-rg="${e.id}" title="Regret this enquiry and tell the customer by mail / WhatsApp">🙏 Regret</button></div>` : ''}
           ${e.status === 'order_received' ? '<div class="small muted">awaiting BP</div>' : ''}${e.status === 'rejected' ? `<div class="small muted">${esc(e.lost_reason || '')}</div>` : ''}${e.quote_value && e.status === 'quoted' ? `<div class="small muted">${inrShort(e.quote_value)}</div>` : ''}</td>
-        <td style="text-align:center">${noteBtn('enq', e.id, e.has_note)}</td>
+        <td style="text-align:center">${noteBtn('enq', e.id, e.has_note)}${e.note_text ? `<div class="small muted" style="max-width:150px;margin:3px auto 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(e.note_text)}">${esc(e.note_text)}</div>` : ''}</td>
         <td class="nowrap small">${e.next_follow ? `<span class="chip ${od ? 'bad' : 'info'}">${fdt(e.next_follow)}</span>` : (ENQ_OPEN.includes(e.status) ? '<span class="muted">not set</span>' : '')}</td></tr>`; }).join('')}</table>`
       : '<div class="card empty">No enquiries here yet.</div>';
     $$('[data-enq]').forEach(r => r.onclick = () => enquiryModal(+r.dataset.enq, d));
@@ -4444,19 +4447,23 @@ function quoteReviveModal(q, done, vd) {
 // Notes column (Quotations / Enquiries): one note per row — + adds it, 👁 views it; editing keeps the earlier versions below with dates
 const noteBtn = (kind, id, has) => has ? `<button class="btn sm sec" data-rnote="${kind}:${id}" title="View the note" style="padding:2px 9px">👁</button>`
   : canEdit() ? `<button class="btn sm sec" data-rnote="${kind}:${id}" title="Add a note" style="padding:2px 9px;font-weight:700">+</button>` : '<span class="muted">—</span>';
-const bindNoteBtns = done => $$('[data-rnote]').forEach(b => b.onclick = e => { e.stopPropagation(); const [k, id] = b.dataset.rnote.split(':'); rowNoteModal(k, +id, done); });
+const bindNoteBtns = done => $$('[data-rnote]').forEach(b => b.onclick = e => { e.stopPropagation(); const i = b.dataset.rnote.indexOf(':'), k = b.dataset.rnote.slice(0, i), id = b.dataset.rnote.slice(i + 1); rowNoteModal(k, k === 'mail' ? id : +id, done); });
+// quick reasons for an enquiry that stays open (Jan 2027)
+const NOTE_PICKS = ['📵 Customer not reachable', '⏸ Kept open intentionally', '⏳ Waiting for customer reply', '📞 Call back later'];
 async function rowNoteModal(kind, id, done) {
   let d = await api('/api/crm', { action: 'row_note_get', kind, id }), changed = false;
   const who = (by, at) => `${esc(staffName(by) || by || '')} · ${fdt(at)}`;
   const paint = edit => {
     const n = d.note;
-    $('#rnB').innerHTML = edit ? `<textarea id="rnT" rows="5" maxlength="3000" style="width:100%" placeholder="e.g. Spoke to Mr. Kumar — asked for ₹500/MT less, will confirm by Friday">${esc(n?.note || '')}</textarea>
+    $('#rnB').innerHTML = edit ? `${kind !== 'quote' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${NOTE_PICKS.map((p, i) => `<button class="btn sm sec" data-np="${i}">${esc(p)}</button>`).join('')}</div>` : ''}<textarea id="rnT" rows="5" maxlength="3000" style="width:100%" placeholder="e.g. Called twice, no answer — will try again Monday / Kept open: customer finalising the project">${esc(n?.note || '')}</textarea>
         <div class="err" id="rnE"></div><div class="acts" style="margin-top:6px"><span class="sp"></span>${n ? '<button class="btn sec" id="rnX">Cancel</button>' : ''}<button class="btn" id="rnS">Save</button></div>`
       : `<div style="white-space:pre-wrap;background:#F7F9FC;border:1px solid #E5EAF0;border-radius:8px;padding:10px">${esc(n.note)}</div>
         <div class="small muted" style="margin-top:4px">${n.history.length ? 'Last edited by ' : 'By '}${who(n.updated_by, n.updated_at)}</div>
         ${canEdit() ? '<div class="acts" style="margin-top:6px"><span class="sp"></span><button class="btn sec" id="rnEd">✎ Edit</button></div>' : ''}`;
     $('#rnH').innerHTML = n && n.history.length ? `<h3 style="margin:14px 0 4px">Edit history</h3>${n.history.map(h => `<div style="border-top:1px solid #EEF2F6;padding:7px 0">
         <div class="small muted">${who(h.by, h.at)}</div><div class="small" style="white-space:pre-wrap;margin-top:2px">${esc(h.note)}</div></div>`).join('')}` : '';
+    $$('#rnB [data-np]').forEach(b => b.onclick = () => { const t = $('#rnT'), line = `${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}: ${NOTE_PICKS[+b.dataset.np].replace(/^\S+\s/, '')} – `;
+      t.value = t.value.trim() ? t.value.trimEnd() + '\n' + line : line; t.focus(); t.setSelectionRange(t.value.length, t.value.length); });
     if ($('#rnEd')) $('#rnEd').onclick = () => paint(true);
     if ($('#rnX')) $('#rnX').onclick = () => paint(false);
     if ($('#rnS')) { $('#rnT').focus(); $('#rnS').onclick = async () => {

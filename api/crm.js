@@ -617,6 +617,12 @@ export default route(async (req, res) => {
       if (q) { r.quote_id = q.id; r.quote_ref = q.ref; r.quote_status = q.status; }
       else if (r.quote_id && e) { r.quote_id = null; r.quote_ref = null; r.quote_status = null; }   // the company's quotation is for another of its requests
     }
+    // Notes (Jan 2027): a mail row shows its enquiry's note; a mail without an enquiry keeps a note of its own
+    await qnSchema(sql);
+    const nk = rows.length ? await sql`SELECT kind, rkey, left(note, 160) AS note FROM crm_row_notes WHERE (kind = 'mail' AND rkey = ANY(${ids}))
+      OR (kind = 'enq' AND rkey = ANY(${rows.filter(r => r.enquiry_id).map(r => String(r.enquiry_id))}))` : [];
+    const nm = new Map(nk.map(n => [n.kind + ':' + n.rkey, n.note]));
+    for (const r of rows) r.note_text = (r.enquiry_id && nm.get('enq:' + r.enquiry_id)) || nm.get('mail:' + r.id) || null;
     return send(res, 200, { rows });
   }
   /* ---------------- spam ---------------- */
@@ -757,7 +763,8 @@ export default route(async (req, res) => {
         (SELECT COALESCE(m.mailbox, 'main') FROM crm_mail m JOIN crm_mail_party mp ON mp.id = m.party_id WHERE mp.enquiry_id = e.id ORDER BY m.received_at LIMIT 1) AS mailbox,
         (SELECT MAX((x->>'at')::timestamptz) FROM jsonb_array_elements(COALESCE(e.stage_log, '[]'::jsonb)) x WHERE x->>'status' = 'quoted') AS quoted_at,
         (SELECT MAX(m.received_at) FROM crm_mail m JOIN crm_mail_party mp ON mp.id = m.party_id WHERE mp.enquiry_id = e.id AND m.received_at <= e.created_at + interval '5 minutes') AS mail_at,
-        EXISTS (SELECT 1 FROM crm_row_notes n WHERE n.kind = 'enq' AND n.rkey = e.id::text) AS has_note
+        EXISTS (SELECT 1 FROM crm_row_notes n WHERE n.kind = 'enq' AND n.rkey = e.id::text) AS has_note,
+        (SELECT left(n.note, 160) FROM crm_row_notes n WHERE n.kind = 'enq' AND n.rkey = e.id::text) AS note_text
       FROM crm_enquiries e LEFT JOIN crm_customers c ON c.card_code = e.card_code LEFT JOIN crm_customers s2 ON s2.card_code = e.suggest_code
       WHERE ${bk}::text IS NULL OR e.broker = ${bk}
       ORDER BY e.enq_date DESC, e.id DESC LIMIT 3000`;
@@ -887,9 +894,11 @@ export default route(async (req, res) => {
   }
   if (b.action === 'row_note_get' || b.action === 'row_note_save') {   // the Notes column on Quotations / Enquiries
     await qnSchema(sql);
-    const kind = b.kind === 'enq' ? 'enq' : 'quote';
+    const kind = ['enq', 'mail'].includes(b.kind) ? b.kind : 'quote';
     let rkey, ref;
-    if (kind === 'quote') { const [q] = await sql`SELECT ref, base_ref FROM crm_quotes WHERE id = ${Number(b.id)}`; if (!q) throw fail(404, 'Quotation not found'); rkey = q.base_ref || q.ref; ref = q.ref; }
+    if (kind === 'mail') {   // a mail with no enquiry yet (e.g. customer not reachable, kept open on purpose)
+      const [m] = await sql`SELECT id, subject, from_email FROM crm_mail WHERE id::text = ${String(b.id)}`; if (!m) throw fail(404, 'Mail not found'); rkey = String(m.id); ref = m.subject || m.from_email;
+    } else if (kind === 'quote') { const [q] = await sql`SELECT ref, base_ref FROM crm_quotes WHERE id = ${Number(b.id)}`; if (!q) throw fail(404, 'Quotation not found'); rkey = q.base_ref || q.ref; ref = q.ref; }
     else { const [e] = await sql`SELECT id, ref FROM crm_enquiries WHERE id = ${Number(b.id)}`; if (!e) throw fail(404, 'Enquiry not found'); rkey = String(e.id); ref = e.ref; }
     if (b.action === 'row_note_save') {
       if (!canEdit(me)) throw fail(403, 'Read-only access');
